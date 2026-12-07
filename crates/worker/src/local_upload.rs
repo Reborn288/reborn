@@ -197,7 +197,7 @@ impl WorkerContext {
             o.queued.store(false, Ordering::Relaxed);
         }
         let plan = self.plan_accounts_only(false, job.account.as_deref())?;
-        let engine = self.engine(&plan, true)?;
+        let engine = self.engine(&plan, true, false)?;
 
         let accounted = Arc::new(std::sync::Mutex::new((0u64, 0u64)));
         let started = std::time::Instant::now();

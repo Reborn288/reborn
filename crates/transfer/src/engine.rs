@@ -227,6 +227,7 @@ pub struct Engine {
     /// (including PAR2 volumes) and across jobs when shared by the caller.
     pub pool: Arc<NntpPool>,
     shared_pool: bool,
+    conn_gate: Option<Arc<Semaphore>>,
 }
 
 /// How a file is posted: a data file from a source, or an in-memory PAR2
@@ -235,6 +236,8 @@ struct FileMode {
     publish_name: Option<String>,
     allow_par2: bool,
     upload_sink: Option<Arc<Progress>>,
+    on_prefetch: Option<crate::job::OnFinalize>,
+    on_read_done: Option<crate::job::OnFinalize>,
 }
 
 impl FileMode {
@@ -242,6 +245,8 @@ impl FileMode {
         publish_name: None,
         allow_par2: true,
         upload_sink: None,
+        on_prefetch: None,
+        on_read_done: None,
     };
 }
 
@@ -302,6 +307,7 @@ struct Ctx {
     account_limits: Vec<usize>,
     poster_accounts: Vec<usize>,
     pool: Arc<NntpPool>,
+    conn_gate: Option<Arc<Semaphore>>,
     store: CheckpointStore,
     limits: Arc<Limits>,
     control: TransferControl,
@@ -411,6 +417,7 @@ impl Engine {
             limits,
             pool: Arc::new(NntpPool::new()),
             shared_pool: false,
+            conn_gate: None,
         })
     }
 
@@ -419,6 +426,13 @@ impl Engine {
     pub fn with_pool(mut self, pool: Arc<NntpPool>) -> Self {
         self.pool = pool;
         self.shared_pool = true;
+        self
+    }
+
+    /// Bounds concurrent posting for jobs using the same account and pool.
+    /// Jobs with a connection split use the split's own connection tokens.
+    pub fn with_connection_gate(mut self, gate: Arc<Semaphore>) -> Self {
+        self.conn_gate = Some(gate);
         self
     }
 
@@ -435,8 +449,46 @@ impl Engine {
         control: &TransferControl,
         progress: Arc<Progress>,
     ) -> Result<FileOutcome, TransferError> {
-        self.transfer_file_inner(input, FileMode::DATA, control, progress)
+        self.transfer_file_with_prefetch(input, control, progress, None)
             .await
+    }
+
+    /// Like [`Engine::transfer_file`], firing `on_prefetch` once the reader
+    /// reaches the prefetch threshold (immediately for small files, or at ~85%
+    /// for larger ones) so the worker can prepare the next job well before the
+    /// PAR2 tail starts.
+    pub(crate) async fn transfer_file_with_prefetch(
+        &self,
+        input: FileInput,
+        control: &TransferControl,
+        progress: Arc<Progress>,
+        on_prefetch: Option<crate::job::OnFinalize>,
+    ) -> Result<FileOutcome, TransferError> {
+        self.transfer_file_with_hooks(input, control, progress, on_prefetch, None)
+            .await
+    }
+
+    /// Fires `on_read_done` after the source has been consumed and all
+    /// segments have been queued, before waiting for posting or PAR2.
+    pub async fn transfer_file_with_hooks(
+        &self,
+        input: FileInput,
+        control: &TransferControl,
+        progress: Arc<Progress>,
+        on_prefetch: Option<crate::job::OnFinalize>,
+        on_read_done: Option<crate::job::OnFinalize>,
+    ) -> Result<FileOutcome, TransferError> {
+        self.transfer_file_inner(
+            input,
+            FileMode {
+                on_prefetch,
+                on_read_done,
+                ..FileMode::DATA
+            },
+            control,
+            progress,
+        )
+        .await
     }
 
     /// Posts an in-memory PAR 2.0 volume (`<base>.par2` or `<base>.volX+Y.par2`)
@@ -471,6 +523,8 @@ impl Engine {
                     publish_name: Some(name),
                     allow_par2: false,
                     upload_sink: Some(upload_sink),
+                    on_prefetch: None,
+                    on_read_done: None,
                 },
                 control,
                 par2_progress,
@@ -795,6 +849,8 @@ impl Engine {
             publish_name: publish_name_override,
             allow_par2,
             upload_sink,
+            on_prefetch,
+            on_read_done,
         } = mode;
         // Acquiring the job's identity refreshes retention before loading
         // any checkpoint rows that the transfer will use.
@@ -888,6 +944,11 @@ impl Engine {
             account_limits: self.accounts.iter().map(|a| a.connections).collect(),
             poster_accounts: poster_accounts(&self.accounts),
             pool: Arc::clone(&self.pool),
+            conn_gate: if self.cfg.split.is_none() {
+                self.conn_gate.clone()
+            } else {
+                None
+            },
             store: self.store.clone(),
             limits: Arc::clone(&self.limits),
             control: control.clone(),
@@ -967,8 +1028,20 @@ impl Engine {
             let ev_tx = ev_tx.clone();
             let rec = rec.clone();
             let source = Arc::clone(&input.source);
+            let on_prefetch = on_prefetch.clone();
             tokio::spawn(async move {
-                let r = read_loop(&ctx, source, rec, job_tx, ev_tx.clone(), budget).await;
+                let r = read_loop(
+                    &ctx,
+                    source,
+                    rec,
+                    job_tx,
+                    queue_depth,
+                    ev_tx.clone(),
+                    budget,
+                    on_prefetch,
+                    on_read_done,
+                )
+                .await;
                 if let Err(e) = &r
                     && !matches!(e, TransferError::Cancelled)
                 {
@@ -1026,8 +1099,8 @@ impl Engine {
 
         // Collector: batch segment confirmations and advance the contiguous
         // checkpoint off the NNTP posting hot path.
-        const CONFIRM_BATCH_MAX: usize = 32;
-        const CONFIRM_FLUSH_INTERVAL: Duration = Duration::from_millis(200);
+        const CONFIRM_BATCH_MAX: usize = 64;
+        const CONFIRM_FLUSH_INTERVAL: Duration = Duration::from_millis(500);
         let mut contiguous = rec.confirmed_contiguous;
         let mut pending: BTreeMap<u64, (Sha256State, u32)> = BTreeMap::new();
         let mut pending_confirms: Vec<(u64, u64)> = Vec::with_capacity(CONFIRM_BATCH_MAX);
@@ -1341,14 +1414,54 @@ fn is_sanitizable_media_file(name: &str, media_info: Option<&MediaProbeInfo>) ->
     })
 }
 
-#[allow(clippy::type_complexity)]
+/// Maximum segments planned in one SQLite transaction when `job_tx` already
+/// has buffered work for posters (cuts WAL write amplification ~16x without
+/// stalling cold starts or slow downloads).
+const PLAN_BATCH_MAX: usize = 16;
+
+/// Files at or below this size trigger next-job prefetch immediately on the
+/// first segment so short files never stall waiting for AllDebrid resolution.
+const EARLY_PREFETCH_SMALL_FILE_BYTES: u64 = 300 * 1024 * 1024;
+
+async fn flush_planned(
+    ctx: &Ctx,
+    pending: &mut Vec<(SegJob, SegmentRecord)>,
+    job_tx: &mpsc::Sender<SegJob>,
+) -> Result<(), TransferError> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let batch: Vec<(SegJob, SegmentRecord)> = std::mem::take(pending);
+    let segs: Vec<SegmentRecord> = batch.iter().map(|(_, s)| s.clone()).collect();
+    let id = ctx.file_id.clone();
+    let planned = ctx
+        .store
+        .run(move |s| s.plan_segments_batch(&id, &segs))
+        .await?;
+    for ((mut job, _), rec) in batch.into_iter().zip(planned) {
+        job.message_id = rec.message_id;
+        let waited = std::time::Instant::now();
+        if job_tx.send(job).await.is_err() {
+            return Err(TransferError::Cancelled);
+        }
+        if let Some(split) = &ctx.cfg.split {
+            split.record_blocked(waited.elapsed());
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 async fn read_loop(
     ctx: &Ctx,
     source: Arc<dyn ByteSource>,
     rec: FileRecord,
     job_tx: mpsc::Sender<SegJob>,
+    queue_depth: usize,
     ev_tx: mpsc::UnboundedSender<Event>,
     budget: Arc<Semaphore>,
+    mut on_prefetch: Option<crate::job::OnFinalize>,
+    on_read_done: Option<crate::job::OnFinalize>,
 ) -> Result<
     (
         String,
@@ -1476,7 +1589,7 @@ async fn read_loop(
                         "PAR2 capped by max_ram_bytes"
                     );
                 }
-                let (tx, mut rx) = mpsc::channel::<Bytes>(2);
+                let (tx, mut rx) = mpsc::channel::<Bytes>(16);
                 let stop_par2 = ctx.stop.clone();
                 let handle = tokio::task::spawn_blocking(move || {
                     while let Some(chunk) = rx.blocking_recv() {
@@ -1529,7 +1642,20 @@ async fn read_loop(
             .collect()
     };
 
+    let prefetch_at = if ctx.size <= EARLY_PREFETCH_SMALL_FILE_BYTES {
+        start_idx
+    } else {
+        (ctx.total.saturating_mul(85) / 100).max(start_idx)
+    };
+    let mut pending_plan: Vec<(SegJob, SegmentRecord)> = Vec::with_capacity(PLAN_BATCH_MAX);
+    let flush_queue_threshold = queue_depth / 2;
+
     for idx in start_idx..ctx.total {
+        if idx >= prefetch_at
+            && let Some(cb) = on_prefetch.take()
+        {
+            cb();
+        }
         wait_unpaused(ctx).await;
         if ctx.stop.is_cancelled() {
             return Err(TransferError::Cancelled);
@@ -1702,7 +1828,8 @@ async fn read_loop(
                 }
             }
         }
-        let (message_id, needs_stat) = match existing {
+        let file_crc32 = (idx + 1 == ctx.total).then(|| crc.clone().finalize());
+        match existing {
             Some(s) if s.crc32 != seg_crc => {
                 return Err(TransferError::SourceChanged(format!(
                     "segment {} differs from what was planned",
@@ -1710,6 +1837,7 @@ async fn read_loop(
                 )));
             }
             Some(s) if s.confirmed => {
+                flush_planned(ctx, &mut pending_plan, &job_tx).await?;
                 let _ = ev_tx.send(Event::Confirmed {
                     idx,
                     len: len as u64,
@@ -1719,7 +1847,27 @@ async fn read_loop(
                 });
                 continue;
             }
-            Some(s) => (s.message_id, true),
+            Some(s) => {
+                flush_planned(ctx, &mut pending_plan, &job_tx).await?;
+                let job = SegJob {
+                    idx,
+                    offset: idx * seg_size,
+                    data: seg_bytes,
+                    crc32: seg_crc,
+                    message_id: s.message_id,
+                    needs_stat: true,
+                    file_crc32,
+                    snapshot,
+                    _permit: permit,
+                };
+                let waited = std::time::Instant::now();
+                if job_tx.send(job).await.is_err() {
+                    return Err(TransferError::Cancelled);
+                }
+                if let Some(split) = &ctx.cfg.split {
+                    split.record_blocked(waited.elapsed());
+                }
+            }
             None => {
                 let domain = if ctx.cfg.obfuscation.is_per_article() {
                     ctx.identity
@@ -1733,40 +1881,47 @@ async fn read_loop(
                     .map_err(|e| TransferError::Config(e.to_string()))?;
                 let seg = SegmentRecord {
                     idx,
-                    message_id: mid,
+                    message_id: mid.clone(),
                     offset: idx * seg_size,
                     len: len as u64,
                     crc32: seg_crc,
                     article_bytes: None,
                     confirmed: false,
                 };
-                let id = ctx.file_id.clone();
-                let planned = ctx.store.run(move |s| s.plan_segment(&id, &seg)).await?;
-                (planned.message_id, false)
+                let job = SegJob {
+                    idx,
+                    offset: idx * seg_size,
+                    data: seg_bytes,
+                    crc32: seg_crc,
+                    message_id: mid,
+                    needs_stat: false,
+                    file_crc32,
+                    snapshot,
+                    _permit: permit,
+                };
+                pending_plan.push((job, seg));
+                // Flush immediately whenever the poster queue has spare room
+                // (cold start, small files, slow source) so posters never wait;
+                // otherwise coalesce up to PLAN_BATCH_MAX segments per commit.
+                if pending_plan.len() >= PLAN_BATCH_MAX
+                    || idx + 1 == ctx.total
+                    || job_tx.capacity() > flush_queue_threshold
+                {
+                    flush_planned(ctx, &mut pending_plan, &job_tx).await?;
+                }
             }
-        };
-        let file_crc32 = (idx + 1 == ctx.total).then(|| crc.clone().finalize());
-        let job = SegJob {
-            idx,
-            offset: idx * seg_size,
-            data: seg_bytes,
-            crc32: seg_crc,
-            message_id,
-            needs_stat,
-            file_crc32,
-            snapshot,
-            _permit: permit,
-        };
-        let waited = std::time::Instant::now();
-        if job_tx.send(job).await.is_err() {
-            return Err(TransferError::Cancelled);
-        }
-        if let Some(split) = &ctx.cfg.split {
-            split.record_blocked(waited.elapsed());
         }
     }
-    drop(job_tx);
-    drop(par2_tx);
+    flush_planned(ctx, &mut pending_plan, &job_tx).await?;
+    // Keep the senders until the source is validated when a caller is
+    // waiting for a tail handoff. Otherwise let the consumers finish now.
+    let tail_senders = if on_read_done.is_some() {
+        Some((job_tx, par2_tx))
+    } else {
+        drop(job_tx);
+        drop(par2_tx);
+        None
+    };
 
     // The source must not contain more data than announced.
     let extra = if !leftover.is_empty() {
@@ -1788,6 +1943,11 @@ async fn read_loop(
             got: pos,
         });
     }
+    drop(opened);
+    if let Some(cb) = on_read_done {
+        cb();
+    }
+    drop(tail_senders);
     let (par2_volumes, par2_skipped) = match par2_handle {
         Some(h) => match h.await {
             Ok(Ok(vols)) => (vols, par2_skipped),
@@ -1917,30 +2077,52 @@ fn is_duplicate_rejection(e: &NntpError) -> bool {
 
 /// Counts an open NNTP connection in [`Progress::connections_open`] for as
 /// long as it lives.
-/// With a split it also holds one of the account's connection tokens, so
-/// the token is only returned once the socket is gone (it is declared after
-/// the connection in the tuple, and dropped after it).
-struct OpenConn(Arc<Progress>, #[allow(dead_code)] Option<LimitPermit>);
+/// Declared after the socket in the tuple so the permits are released after
+/// the socket is dropped, closed, or returned to the pool.
+struct OpenConn {
+    progress: Arc<Progress>,
+    _split_permit: Option<LimitPermit>,
+    _gate_permit: Option<OwnedSemaphorePermit>,
+}
 
 impl OpenConn {
-    fn new(p: &Arc<Progress>, token: Option<LimitPermit>) -> Self {
+    fn new(
+        p: &Arc<Progress>,
+        split_permit: Option<LimitPermit>,
+        gate_permit: Option<OwnedSemaphorePermit>,
+    ) -> Self {
         p.connections_open.fetch_add(1, Ordering::Relaxed);
-        Self(Arc::clone(p), token)
+        Self {
+            progress: Arc::clone(p),
+            _split_permit: split_permit,
+            _gate_permit: gate_permit,
+        }
     }
 }
 
 impl Drop for OpenConn {
     fn drop(&mut self) {
-        self.0.connections_open.fetch_sub(1, Ordering::Relaxed);
+        self.progress
+            .connections_open
+            .fetch_sub(1, Ordering::Relaxed);
     }
 }
 
-/// Delay between the start of consecutive posters (30 connections ≈ 3 s).
-const POSTER_STAGGER: Duration = Duration::from_millis(100);
+/// Delay between the start of consecutive cold posters (26 connections ≈ 0.65 s).
+const POSTER_STAGGER: Duration = Duration::from_millis(25);
 
-/// Extra wait after the server says the account has too many connections:
-/// the sessions it still counts take a while to expire on its side.
-const CONNECTION_LIMIT_PAUSE: Duration = Duration::from_secs(10);
+/// Extra wait after the server says the account has too many connections;
+/// gives finishing posters or expiring sessions a moment to free a slot.
+const CONNECTION_LIMIT_PAUSE: Duration = Duration::from_secs(2);
+
+/// Maximum time spent sending `QUIT` when discarding a broken or stale socket.
+const DISCARD_QUIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn close_conn(conn: &mut Option<(NntpConnection, OpenConn)>) {
+    if let Some((c, _open)) = conn.take() {
+        let _ = tokio::time::timeout(DISCARD_QUIT_TIMEOUT, c.quit()).await;
+    }
+}
 
 /// Errors that can occur on the very first command of an idle pooled
 /// connection closed or expired by the server before `POST` received `340`.
@@ -1985,10 +2167,32 @@ async fn post_loop(
             };
             let waited = std::time::Instant::now();
             let job = {
-                let mut rx = jobs.lock().await;
-                tokio::select! {
-                    j = rx.recv() => j,
-                    _ = ctx.stop.cancelled() => None,
+                let mut rx = match jobs.try_lock() {
+                    Ok(rx) => rx,
+                    Err(_) => {
+                        if ctx.conn_gate.is_some() {
+                            return_conn(ctx, account, conn.take()).await;
+                            reused = false;
+                        }
+                        jobs.lock().await
+                    }
+                };
+                match rx.try_recv() {
+                    Ok(job) => Some(job),
+                    Err(mpsc::error::TryRecvError::Disconnected) => None,
+                    Err(mpsc::error::TryRecvError::Empty) => {
+                        // Other posters may already have dequeued work and
+                        // be waiting for this connection, including in the
+                        // other job. Return it before waiting on an empty queue.
+                        if ctx.conn_gate.is_some() {
+                            return_conn(ctx, account, conn.take()).await;
+                            reused = false;
+                        }
+                        tokio::select! {
+                            j = rx.recv() => j,
+                            _ = ctx.stop.cancelled() => None,
+                        }
+                    }
                 }
             };
             let Some(job) = job else { return Ok(()) };
@@ -2018,15 +2222,30 @@ async fn post_loop(
                 if ctx.stop.is_cancelled() {
                     return Ok(());
                 }
+                let gate_permit = if conn.is_none() {
+                    match &ctx.conn_gate {
+                        None => None,
+                        Some(gate) => Some(tokio::select! {
+                            permit = Arc::clone(gate).acquire_owned() => permit.map_err(|_| {
+                                TransferError::Internal("connection gate closed".into())
+                            })?,
+                            _ = ctx.stop.cancelled() => return Ok(()),
+                        }),
+                    }
+                } else {
+                    None
+                };
+                // A gated poster must reuse a pooled socket when available:
+                // idle sockets also count toward the server's live limit.
                 if conn.is_none()
-                    && !retried_stale
                     && ctx.cfg.split.is_none()
-                    && let Some(c) = ctx.pool.take(&ctx.accounts[account])
+                    && (!retried_stale || gate_permit.is_some())
+                    && let Some(c) = ctx.pool.take(&ctx.accounts[account]).await
                 {
-                    conn = Some((c, OpenConn::new(&ctx.progress, None)));
+                    conn = Some((c, OpenConn::new(&ctx.progress, None, gate_permit)));
                     reused = true;
-                }
-                if conn.is_none() {
+                    retried_stale = false;
+                } else if conn.is_none() {
                     if !staggered && !cold_stagger.is_zero() {
                         staggered = true;
                         tokio::select! {
@@ -2043,33 +2262,52 @@ async fn post_loop(
                             _ = ctx.stop.cancelled() => return Ok(()),
                         }),
                     };
-                    match NntpConnection::connect(&ctx.accounts[account]).await {
-                        Ok(c) => {
-                            conn = Some((c, OpenConn::new(&ctx.progress, token)));
+                    let connection = NntpConnection::connect_for_posting(&ctx.accounts[account])
+                        .await
+                        .map(|c| (c, OpenConn::new(&ctx.progress, token, gate_permit)));
+                    match connection {
+                        Ok(open) => {
+                            conn = Some(open);
                             reused = false;
                             staggered = true;
                         }
                         Err(e) if e.is_account_problem() => return Err(e.into()),
-                        Err(e)
-                            if e.is_connection_limit()
-                                && ctx.progress.connections_open.load(Ordering::Relaxed) > 0 =>
-                        {
-                            // The account has no room for one more connection
-                            // (often sessions the server has not expired yet)
-                            // but others are posting: wait without using up
-                            // attempts. Once the others finish and close their
-                            // connections, this one gets in.
-                            tracing::debug!(error = %e, "account connection limit reached; waiting");
-                            ctx.pause(CONNECTION_LIMIT_PAUSE).await;
-                            ctx.backoff(attempt.max(1)).await;
-                            continue;
+                        Err(e) if e.is_connection_limit() => {
+                            // Allow reusing a warm connection returned to the
+                            // pool by a sibling poster on the next iteration,
+                            // even if this poster previously hit a stale socket.
+                            retried_stale = false;
+                            if ctx.cfg.split.is_none()
+                                && ctx.pool.idle_count(&ctx.accounts[account]) > 0
+                            {
+                                continue;
+                            }
+                            if ctx.progress.connections_open.load(Ordering::Relaxed) > 0 {
+                                // The account has no room for one more connection
+                                // (often sessions the server has not expired yet)
+                                // but others are posting: wait without using up
+                                // attempts. Once the others finish and return
+                                // their sockets to the pool, this one takes one.
+                                tracing::debug!(
+                                    error = %e,
+                                    "account connection limit reached; waiting"
+                                );
+                                ctx.pause(CONNECTION_LIMIT_PAUSE).await;
+                                ctx.backoff(attempt.max(1)).await;
+                                continue;
+                            }
+                            if attempt + 1 < ctx.cfg.max_post_attempts {
+                                tracing::warn!(error = %e, "NNTP connect failed, retrying");
+                                attempt += 1;
+                                ctx.pause(CONNECTION_LIMIT_PAUSE).await;
+                                ctx.backoff(attempt).await;
+                                continue;
+                            }
+                            return Err(e.into());
                         }
                         Err(e) if e.is_transient() && attempt + 1 < ctx.cfg.max_post_attempts => {
                             tracing::warn!(error = %e, "NNTP connect failed, retrying");
                             attempt += 1;
-                            if e.is_connection_limit() {
-                                ctx.pause(CONNECTION_LIMIT_PAUSE).await;
-                            }
                             ctx.backoff(attempt).await;
                             continue;
                         }
@@ -2089,16 +2327,16 @@ async fn post_loop(
                         }
                         Err(_) if reused && !retried_stale => {
                             // Server closed or expired an idle pooled socket:
-                            // discard and open a fresh connection once before
-                            // classifying the error.
-                            conn = None;
+                            // close cleanly and open a fresh connection once
+                            // before classifying the error.
+                            close_conn(&mut conn).await;
                             reused = false;
                             retried_stale = true;
                             continue;
                         }
                         Err(e) if e.is_account_problem() => return Err(e.into()),
                         Err(e) => {
-                            conn = None;
+                            close_conn(&mut conn).await;
                             reused = false;
                             attempt += 1;
                             if attempt >= ctx.cfg.max_post_attempts {
@@ -2147,7 +2385,7 @@ async fn post_loop(
                             segment = idx + 1,
                             "post outcome unknown; will reconcile with STAT"
                         );
-                        conn = None;
+                        close_conn(&mut conn).await;
                         check_first = true;
                         attempt += 1;
                         ctx.progress.post_retries.fetch_add(1, Ordering::Relaxed);
@@ -2165,7 +2403,7 @@ async fn post_loop(
                             error = %e,
                             "stale pooled NNTP connection; reconnecting"
                         );
-                        conn = None;
+                        close_conn(&mut conn).await;
                         reused = false;
                         retried_stale = true;
                     }
@@ -2173,7 +2411,7 @@ async fn post_loop(
                     Err(e) if e.is_transient() => {
                         reused = false;
                         tracing::warn!(segment = idx + 1, error = %e, "post failed, retrying");
-                        conn = None;
+                        close_conn(&mut conn).await;
                         attempt += 1;
                         ctx.progress.post_retries.fetch_add(1, Ordering::Relaxed);
                         if attempt >= ctx.cfg.max_post_attempts {
@@ -2205,15 +2443,17 @@ async fn post_loop(
         }
     }
     .await;
-    if let Some((c, _open)) = conn {
-        if result.is_ok() && !ctx.stop.is_cancelled() && ctx.cfg.split.is_none() {
-            let max_idle = ctx.account_limits.get(account).copied().unwrap_or(1);
-            if let Some(overflow) = ctx.pool.put(&ctx.accounts[account], c, max_idle) {
-                overflow.quit().await;
-            }
-        } else {
-            c.quit().await;
-        }
+    if result.is_ok() && !ctx.stop.is_cancelled() && ctx.cfg.split.is_none() {
+        return_conn(ctx, account, conn).await;
+    } else if let Some((c, _open)) = conn {
+        c.quit().await;
     }
     result
+}
+
+async fn return_conn(ctx: &Ctx, account: usize, conn: Option<(NntpConnection, OpenConn)>) {
+    if let Some((c, _open)) = conn {
+        let max_idle = ctx.account_limits.get(account).copied().unwrap_or(1);
+        ctx.pool.put(&ctx.accounts[account], c, max_idle).await;
+    }
 }

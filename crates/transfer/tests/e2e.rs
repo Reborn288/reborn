@@ -13,8 +13,9 @@ use reborn_transfer::engine::FileInput;
 use reborn_transfer::verify::download_file;
 use reborn_transfer::*;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 const SEG: u64 = 100_000;
 
@@ -164,6 +165,110 @@ async fn transfers_and_reconstructs_identical_bytes() {
     assert!(out.files[0].record.publish_name.ends_with(".mkv"));
     assert!(!xml.contains("movie"), "NZB leaks the original name");
     assert!(m.state.max_concurrent_connections.load(Ordering::SeqCst) <= 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connection_gate_caps_concurrent_connections_across_overlapping_jobs() {
+    let origin = HttpOrigin::start().await;
+    let m = MockNntp::start(MockNntpConfig::default()).await;
+    let size = 9 * SEG + 17;
+    origin.add("a.bin", FileSpec::new(size, 14));
+    origin.add("b.bin", FileSpec::new(size, 28));
+    let pool = Arc::new(NntpPool::new());
+    let gate = Arc::new(Semaphore::new(4));
+    let scenario = |name, job_id: &'static str| {
+        let mut f = input(&origin, name, size, job_id);
+        f.job_id = job_id.into();
+        let mut cfg = engine_cfg();
+        // Three buffered segments per reader exercise posters waiting for
+        // permits while other posters are waiting on an empty queue.
+        cfg.buffer_budget = 680 * 1024;
+        let e = Engine::new(
+            cfg,
+            nntp_cfg(&m),
+            CheckpointStore::open_in_memory().unwrap(),
+            Arc::new(Limits::new(ByteRate::UNLIMITED, ByteRate(3_000_000))),
+        )
+        .unwrap()
+        .with_pool(Arc::clone(&pool))
+        .with_connection_gate(Arc::clone(&gate));
+        async move {
+            transfer_job(
+                &e,
+                job_id,
+                vec![f],
+                &TransferControl::new(),
+                &[Arc::new(Progress::default())],
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let (a, b) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(scenario("a.bin", "job-a"), scenario("b.bin", "job-b"))
+    })
+    .await
+    .expect("overlap must drain without starving either job");
+    assert_eq!(gate.available_permits(), 4);
+    pool.close_all().await;
+    assert!(m.state.max_concurrent_connections.load(Ordering::SeqCst) <= 4);
+    for (out, seed) in [(a, 14), (b, 28)] {
+        assert_eq!(
+            roundtrip_sha(&m, &out.nzb.to_xml().unwrap()).await,
+            vec![synthetic::sha256_hex(seed, size)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn on_tail_fires_before_par2_finishes() {
+    let origin = HttpOrigin::start().await;
+    let m = MockNntp::start(MockNntpConfig::default()).await;
+    let size = 3 * SEG + 23;
+    origin.add("file.bin", FileSpec::new(size, 33));
+    let store = CheckpointStore::open_in_memory().unwrap();
+    let cfg = EngineConfig {
+        par2: Par2Config {
+            redundancy_percent: 50,
+            ..Par2Config::default()
+        },
+        ..engine_cfg()
+    };
+    let e = Engine::new(
+        cfg,
+        nntp_cfg(&m),
+        store.clone(),
+        Arc::new(Limits::unlimited()),
+    )
+    .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    for expected in [1, 2] {
+        let p = Arc::new(Progress::default());
+        let store = store.clone();
+        let progress = Arc::clone(&p);
+        let count = Arc::clone(&calls);
+        let out = transfer_job_with_hooks(
+            &e,
+            "job-1",
+            vec![input(&origin, "file.bin", size, "tail-file")],
+            &TransferControl::new(),
+            &[p],
+            JobHooks {
+                on_tail: Some(Arc::new(move || {
+                    if expected == 1 {
+                        assert_eq!(progress.bytes_downloaded.load(Ordering::Relaxed), size);
+                        assert!(store.par2_set("tail-file", 0).unwrap().is_none());
+                    }
+                    count.fetch_add(1, Ordering::SeqCst);
+                })),
+                ..JobHooks::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!out.par2_files.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), expected);
+    }
 }
 
 #[tokio::test]
@@ -1613,6 +1718,7 @@ async fn stale_pooled_connection_recovers_without_account_error() {
                             }
                         }
                         let _ = reader.get_mut().write_all(b"240 ok\r\n").await;
+                        line.clear();
                     } else if cmd == "QUIT" {
                         let _ = reader.get_mut().write_all(b"205 bye\r\n").await;
                         break;
@@ -1629,7 +1735,7 @@ async fn stale_pooled_connection_recovers_without_account_error() {
     let stale = reborn_nntp::NntpConnection::connect(&cfg_nntp)
         .await
         .unwrap();
-    assert!(pool.put(&cfg_nntp, stale, 1).is_none());
+    pool.put(&cfg_nntp, stale, 1).await;
 
     let origin = HttpOrigin::start().await;
     let size = SEG * 2;
@@ -1662,6 +1768,143 @@ async fn stale_pooled_connection_recovers_without_account_error() {
     assert_eq!(out.files[0].posted, 2);
     assert_eq!(p.snapshot().post_retries, 0);
     assert_eq!(conn_num.load(Ordering::SeqCst), 2);
+    pool.close_all().await;
+    srv.abort();
+}
+
+#[tokio::test]
+async fn poster_after_stale_socket_reuses_pool_on_connection_limit() {
+    use std::sync::atomic::AtomicUsize;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+
+    // Mock server with strict 1-slot cap once the stale socket fails:
+    // - Conn #1 (healthy): serves POST normally; returned to pool when done.
+    // - Conn #2 (stale): returns 480 on first POST (forces `retried_stale = true`).
+    // - Conn #3+ while Conn #1 is still open: returns 502 connection limit.
+    // Without the fix, poster #2 stays stuck because `!retried_stale` blocks
+    // taking Conn #1 from the pool after poster #1 finishes.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let conn_num = Arc::new(AtomicUsize::new(0));
+    let conn_num_s = Arc::clone(&conn_num);
+    let active = Arc::new(AtomicUsize::new(0));
+    let active_s = Arc::clone(&active);
+    let reject_new = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reject_new_s = Arc::clone(&reject_new);
+    let wake = Arc::new(Notify::new());
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((sock, _)) = listener.accept().await else {
+                break;
+            };
+            let n = conn_num_s.fetch_add(1, Ordering::SeqCst) + 1;
+            let active_c = Arc::clone(&active_s);
+            let reject_c = Arc::clone(&reject_new_s);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(sock);
+                if n >= 3 && reject_c.load(Ordering::SeqCst) {
+                    let _ = reader
+                        .get_mut()
+                        .write_all(b"502 connection limit (1) reached\r\n")
+                        .await;
+                    return;
+                }
+                active_c.fetch_add(1, Ordering::SeqCst);
+                let _ = reader.get_mut().write_all(b"200 ready\r\n").await;
+                let mut line = Vec::new();
+                while reader.read_until(b'\n', &mut line).await.unwrap_or(0) > 0 {
+                    let cmd = String::from_utf8_lossy(&line).trim().to_ascii_uppercase();
+                    line.clear();
+                    if cmd.starts_with("AUTHINFO USER") {
+                        let _ = reader.get_mut().write_all(b"381 pass\r\n").await;
+                    } else if cmd.starts_with("AUTHINFO PASS") {
+                        let _ = reader.get_mut().write_all(b"281 ok\r\n").await;
+                    } else if cmd == "CAPABILITIES" {
+                        let _ = reader
+                            .get_mut()
+                            .write_all(b"101 caps\r\nVERSION 2\r\nPOST\r\n.\r\n")
+                            .await;
+                    } else if cmd == "POST" {
+                        if n == 2 {
+                            // Fail stale socket and lock out any brand-new
+                            // connections so poster #2 MUST reuse Conn #1 from
+                            // the pool after poster #1 finishes.
+                            reject_c.store(true, Ordering::SeqCst);
+                            let _ = reader.get_mut().write_all(b"480 expired\r\n").await;
+                            continue;
+                        }
+                        let _ = reader.get_mut().write_all(b"340 send\r\n").await;
+                        loop {
+                            line.clear();
+                            if reader.read_until(b'\n', &mut line).await.unwrap_or(0) == 0 {
+                                break;
+                            }
+                            if line == b".\r\n" {
+                                break;
+                            }
+                        }
+                        let _ = reader.get_mut().write_all(b"240 ok\r\n").await;
+                        line.clear();
+                    } else if cmd == "QUIT" {
+                        let _ = reader.get_mut().write_all(b"205 bye\r\n").await;
+                        break;
+                    }
+                }
+                active_c.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    });
+
+    let cfg_nntp =
+        NntpConfig::new("127.0.0.1", addr.port(), false).with_credentials("u", Secret::new("p"));
+    let pool = Arc::new(NntpPool::new());
+    let healthy = reborn_nntp::NntpConnection::connect(&cfg_nntp)
+        .await
+        .unwrap();
+    let stale = reborn_nntp::NntpConnection::connect(&cfg_nntp)
+        .await
+        .unwrap();
+    pool.put(&cfg_nntp, healthy, 2).await;
+    pool.put(&cfg_nntp, stale, 2).await;
+
+    let origin = HttpOrigin::start().await;
+    let size = SEG * 6;
+    origin.add("six.bin", FileSpec::new(size, 55));
+    let e = Engine::new(
+        EngineConfig {
+            segment_size: SEG,
+            nntp_connections: 2,
+            newsgroups: vec!["alt.binaries.test".into()],
+            par2: Par2Config::disabled(),
+            backoff_base: Duration::from_millis(20),
+            backoff_max: Duration::from_millis(100),
+            ..Default::default()
+        },
+        cfg_nntp,
+        CheckpointStore::open_in_memory().unwrap(),
+        Arc::new(Limits::unlimited()),
+    )
+    .unwrap()
+    .with_pool(Arc::clone(&pool));
+
+    let p = Arc::new(Progress::default());
+    let out = tokio::time::timeout(
+        Duration::from_secs(10),
+        transfer_job(
+            &e,
+            "job-stale-502",
+            vec![input(&origin, "six.bin", size, "f-stale-502")],
+            &TransferControl::new(),
+            std::slice::from_ref(&p),
+        ),
+    )
+    .await
+    .expect("poster must reuse healthy pooled connection instead of deadlocking")
+    .unwrap();
+    assert_eq!(out.files[0].posted, 6);
+    drop(wake);
     pool.close_all().await;
     srv.abort();
 }
