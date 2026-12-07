@@ -97,7 +97,7 @@ const es = {
     role: "Uso de la cuenta",
     enabled: "Cuenta activa {{account}}", disabled: "Desactivada",
     enabledSaved: "Cuenta activada", disabledSaved: "Cuenta desactivada",
-    toggleMissing: "La cuenta ya no está en la configuración.",
+    unavailable: "La cuenta ya no está disponible.",
     saveBeforeToggle: "Guarda la cuenta para poder cambiar su estado.",
     roles: { download: "Descarga", upload: "Subida", both: "Ambas" },
     roleHint: {
@@ -117,6 +117,8 @@ const es = {
   checker: {
     tab: "Comprobador",
     account: "Cuenta de comprobación", disabled: "Desactivado",
+    saved: "Cuenta del comprobador guardada", disabledSaved: "Comprobador desactivado",
+    unavailable: "Cuenta no disponible ({{account}})",
     help: "Elige una cuenta activa con acceso de lectura a Omicron. El comprobador descarga muestras de artículos y usa hasta 4 conexiones.",
     test: "Guardar y probar conexión",
     on: "Comprobando enlaces", onHint: "Con tu cuenta de descarga {{host}}",
@@ -344,7 +346,7 @@ const en: typeof es = {
     role: "Account use",
     enabled: "Account enabled {{account}}", disabled: "Disabled",
     enabledSaved: "Account enabled", disabledSaved: "Account disabled",
-    toggleMissing: "This account is no longer in the configuration.",
+    unavailable: "This account is no longer available.",
     saveBeforeToggle: "Save the account before changing its status.",
     roles: { download: "Download", upload: "Upload", both: "Both" },
     roleHint: {
@@ -364,6 +366,8 @@ const en: typeof es = {
   checker: {
     tab: "Checker",
     account: "Checker account", disabled: "Off",
+    saved: "Checker account saved", disabledSaved: "Checker turned off",
+    unavailable: "Account unavailable ({{account}})",
     help: "Choose an enabled account with read access to Omicron. The checker downloads article samples and uses up to 4 connections.",
     test: "Save and test connection",
     on: "Checking links", onHint: "With your download account {{host}}",

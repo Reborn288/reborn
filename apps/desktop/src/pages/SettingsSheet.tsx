@@ -12,12 +12,15 @@ import { Button, Field, Input, More, Notice, PasswordInput, Section, Sheet } fro
 import { explain, type FixTarget } from "../lib/errors";
 import { ipc, isWeb, normalizeNick, roleDownloads, roleUploads, type Overview, type WorkerConfig } from "../lib/ipc";
 
+function readableAccounts(config: WorkerConfig) {
+  return accountsFrom(config).filter((a) => a.enabled && (roleDownloads(a.role) || a.role === "checker"));
+}
+
 export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: { ov: Overview; open: boolean; focus: FixTarget; onClose: () => void; onRecheck: () => Promise<unknown> }) {
   const { t, i18n } = useTranslation();
   const [cfg, setCfg] = useState<WorkerConfig | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [accounts, setAccounts] = useState<AccountDraft[]>([]);
-  const [checker, setChecker] = useState<string | null>(null);
   const [nick, setNick] = useState("");
   const [upMBs, setUpMBs] = useState(0);
   const [schedule, setSchedule] = useState<ScheduleDraft>(scheduleDraft(null));
@@ -38,7 +41,6 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     ipc.getConfig().then((c) => {
       setCfg(c);
       setAccounts(accountsFrom(c));
-      setChecker(c.checker ? c.checker.profile : c.usenet_profiles.find((p) => p.role === "checker")?.name ?? null);
       setNick(c.nick ?? "");
       setUpMBs(c.limits.upload ? Math.round((c.limits.upload / 1e6) * 10) / 10 : 0);
       setSchedule(scheduleDraft(c.schedule));
@@ -56,12 +58,17 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   }, [open, focus, cfg]);
 
   if (!cfg) return null;
-  const checkerAccounts = accounts.filter((a) => a.enabled && (roleDownloads(a.role) || a.role === "checker"));
-  const checkerProfile = checkerAccounts.find((a) => a.name === checker)?.name ?? null;
+  const checkerAccounts = readableAccounts(cfg);
+  const checkerProfile = cfg.checker ? cfg.checker.profile : cfg.usenet_profiles.find((p) => p.role === "checker")?.name ?? null;
+  const checkerUnavailable = checkerProfile !== null && !checkerAccounts.some((a) => a.name === checkerProfile);
   const savedAccountNames = new Set(cfg.usenet_profiles.map((p) => p.name));
 
   function build(): WorkerConfig {
     const { profiles, active, source: src } = profilesFrom(accounts, cfg!);
+    const checker = cfg!.checker;
+    const checkerRemoved = checker?.profile && !profiles.some(
+      (p) => p.name === checker.profile && (roleDownloads(p.role) || p.role === "checker"),
+    );
     return {
       ...cfg!,
       language,
@@ -69,7 +76,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
       usenet_profiles: profiles,
       active_usenet_profile: active,
       source_usenet_profile: src,
-      checker: { profile: checkerProfile },
+      checker: checkerRemoved ? { profile: null } : checker,
       limits: { ...cfg!.limits, upload: Math.max(0, Math.round(upMBs * 1e6)) },
       schedule: schedulePolicy(cfg!.schedule, schedule),
     };
@@ -100,39 +107,46 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     return false;
   }
 
-  async function setAccountEnabled(name: string, enabled: boolean) {
+  async function saveImmediate(change: (current: WorkerConfig) => WorkerConfig | null, message: string) {
     if (busy) return;
     setBusy(true);
     setMsg(null);
-    function syncAccount(current: WorkerConfig) {
-      const saved = current.usenet_profiles.find((p) => p.name === name);
+    function syncSavedConfig(current: WorkerConfig) {
       setCfg(current);
-      if (saved) {
-        setAccounts((drafts) => drafts.map((a) => a.name === name ? { ...a, enabled: saved.enabled !== false } : a));
-      }
+      const saved = new Map(current.usenet_profiles.map((p) => [p.name, p.enabled !== false]));
+      setAccounts((drafts) => drafts.map((a) => ({ ...a, enabled: saved.get(a.name) ?? a.enabled })));
     }
     try {
       const current = await ipc.getConfig();
-      if (!current.usenet_profiles.some((p) => p.name === name)) {
-        syncAccount(current);
-        setMsg({ tone: "bad", text: t("accounts.toggleMissing") });
+      const next = change(current);
+      if (!next) {
+        syncSavedConfig(current);
+        setMsg({ tone: "bad", text: t("accounts.unavailable") });
         return;
       }
-      const next = {
-        ...current,
-        usenet_profiles: current.usenet_profiles.map((p) => p.name === name ? { ...p, enabled } : p),
-      };
       await ipc.saveConfig(next, true);
-      syncAccount(next);
-      setMsg({ tone: "good", text: t(enabled ? "accounts.enabledSaved" : "accounts.disabledSaved") });
+      syncSavedConfig(next);
+      setMsg({ tone: "good", text: message });
     } catch (e) {
-      // Reload the persisted flag if saving succeeded but restarting the worker failed.
-      await ipc.getConfig().then(syncAccount).catch(() => {});
+      // Reload the saved settings if restarting the worker failed after the write.
+      await ipc.getConfig().then(syncSavedConfig).catch(() => {});
       setMsg({ tone: "bad", text: t(`err.${explain(e).key}`) });
     } finally {
       setBusy(false);
     }
     void onRecheck().catch(() => {});
+  }
+
+  function setAccountEnabled(name: string, enabled: boolean) {
+    return saveImmediate((current) => current.usenet_profiles.some((p) => p.name === name)
+      ? { ...current, usenet_profiles: current.usenet_profiles.map((p) => p.name === name ? { ...p, enabled } : p) }
+      : null, t(enabled ? "accounts.enabledSaved" : "accounts.disabledSaved"));
+  }
+
+  function setChecker(profile: string | null) {
+    return saveImmediate((current) => profile === null || readableAccounts(current).some((a) => a.name === profile)
+      ? { ...current, checker: { profile } }
+      : null, t(profile === null ? "checker.disabledSaved" : "checker.saved"));
   }
 
   async function save() {
@@ -147,7 +161,6 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
       await storeSecrets();
       await ipc.saveConfig(next, true);
       setCfg(next);
-      setChecker(checkerProfile);
       setAccounts(kept);
       if (language !== i18n.language) i18n.changeLanguage(language);
       setMsg((m) => m ?? { tone: "good", text: t("settings.saved") });
@@ -167,13 +180,11 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     try {
       const next = build();
       await storeSecrets();
-      const previousAccounts = new Map(cfg!.usenet_profiles.map((p) => [p.name, p.enabled !== false]));
-      const changedAccounts = previousAccounts.size !== next.usenet_profiles.length
-        || next.usenet_profiles.some((p) => previousAccounts.get(p.name) !== (p.enabled !== false));
-      const previousChecker = cfg!.checker ? cfg!.checker.profile : cfg!.usenet_profiles.find((p) => p.role === "checker")?.name ?? null;
-      await ipc.saveConfig(next, changedAccounts || checkerProfile !== previousChecker || (target !== "alldebrid" && target.role === "checker"));
+      const previousRoles = new Map(accountsFrom(cfg!).map((a) => [a.name, a.role]));
+      const changedAccounts = previousRoles.size !== next.usenet_profiles.length
+        || next.usenet_profiles.some((p) => previousRoles.get(p.name) !== p.role);
+      await ipc.saveConfig(next, changedAccounts || (target !== "alldebrid" && target.role === "checker"));
       setCfg(next);
-      setChecker(checkerProfile);
       setAccounts(kept);
       if (target === "alldebrid") await ipc.checkAlldebrid();
       else {
@@ -320,6 +331,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
             <Field label={t("checker.account")} hint={t("checker.help")}>
               <select aria-label={t("checker.account")} value={checkerProfile ?? ""} onChange={(e) => setChecker(e.target.value || null)} disabled={busy} className="h-10 w-full rounded-xl border border-line bg-field px-3 text-sm text-ink focus:border-violet-500 focus:outline-none">
                 <option value="">{t("checker.disabled")}</option>
+                {checkerUnavailable && <option value={checkerProfile} disabled>{t("checker.unavailable", { account: checkerProfile })}</option>}
                 {checkerAccounts.map((a) => (
                   <option key={a.name} value={a.name}>{a.draft.host.trim() || a.name}{a.draft.user.trim() ? ` · ${a.draft.user.trim()}` : ""}</option>
                 ))}

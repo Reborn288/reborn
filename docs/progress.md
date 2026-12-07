@@ -49,6 +49,7 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 >   El interruptor de la fila guarda ese cambio al instante.
 >   Al final de Ajustes, el selector **Comprobador** permite elegir una cuenta
 >   activa de descarga o de ambos roles para comprobar Omicron en segundo plano.
+>   La selección y la desactivación del comprobador se guardan al instante.
 >   Sigue admitiéndose una cuenta de lectura dedicada ya configurada o creada
 >   con `setup usenet --role checker` en la CLI.
 > - El worker toma la huella de esa cuenta al guardarla y al iniciar si falta
