@@ -711,8 +711,12 @@ impl WorkerContext {
 
         let accounted = Arc::new(std::sync::Mutex::new((0u64, 0u64)));
         let started = std::time::Instant::now();
-        let supervisor =
-            self.spawn_supervisor(control.clone(), progress.clone(), Arc::clone(&accounted));
+        let supervisor = self.spawn_supervisor(
+            control.clone(),
+            progress.clone(),
+            Arc::clone(&accounted),
+            None,
+        );
         let result = async {
             let mut attempt = 0;
             let mut reset_done = false;
@@ -1022,38 +1026,70 @@ impl WorkerContext {
 
     /// Pauses the transfer whenever breaks/quotas/schedule require it and
     /// resumes it afterwards; accounts traffic into the persisted counters.
+    ///
+    /// `own_pause` is for «Subir» uploads: they ignore the worker's manual
+    /// pause (that belongs to «Colaborar») and follow their own instead,
+    /// applied as soon as it changes. Schedule, quotas and breaks still apply.
     pub(crate) fn spawn_supervisor(
         &self,
         control: TransferControl,
         progress: Vec<Arc<Progress>>,
         accounted: Arc<std::sync::Mutex<(u64, u64)>>,
+        mut own_pause: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> tokio::task::JoinHandle<()> {
         let sched = Arc::clone(&self.scheduler);
         let file = self.paths.counters_file();
         let tick = self.overrides.schedule_tick;
+        let local = own_pause.is_some();
         tokio::spawn(async move {
             let mut paused_by_us = false;
+            let mut schedule_ok = true;
+            let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
             loop {
-                tokio::time::sleep(tick).await;
+                let own_paused = own_pause.as_ref().is_some_and(|rx| *rx.borrow());
+                let want_pause = !schedule_ok || own_paused;
+                if want_pause != paused_by_us {
+                    if want_pause {
+                        control.pause();
+                    } else {
+                        control.resume();
+                    }
+                    paused_by_us = want_pause;
+                }
+                let ticked = match own_pause.as_mut() {
+                    Some(rx) => tokio::select! {
+                        _ = ticks.tick() => true,
+                        changed = rx.changed() => {
+                            if changed.is_err() {
+                                own_pause = None;
+                            }
+                            false
+                        }
+                    },
+                    None => {
+                        ticks.tick().await;
+                        true
+                    }
+                };
+                if !ticked {
+                    continue;
+                }
                 let now = jiff::Timestamp::now();
                 let mut s = sched.lock().await;
                 let active = if paused_by_us { 0 } else { tick.as_secs() };
                 account(&mut s, &progress, &accounted, active);
-                let avail = s.availability(now);
+                let avail = if local {
+                    s.availability_ignoring_pause(now)
+                } else {
+                    s.availability(now)
+                };
                 let _ = s.save(&file);
                 drop(s);
-                match (avail.is_available(), paused_by_us) {
-                    (false, false) => {
-                        tracing::info!(?avail, "pausing transfer (schedule/quota/break)");
-                        control.pause();
-                        paused_by_us = true;
-                    }
-                    (true, true) => {
-                        control.resume();
-                        paused_by_us = false;
-                    }
-                    _ => {}
+                let ok = avail.is_available();
+                if !ok && schedule_ok {
+                    tracing::info!(?avail, "pausing transfer (schedule/quota/break)");
                 }
+                schedule_ok = ok;
             }
         })
     }

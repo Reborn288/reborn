@@ -186,6 +186,10 @@ impl LocalService {
         self.local_uploads.nzb(id)
     }
 
+    pub fn local_upload_pause(&self, id: &str, paused: bool) -> bool {
+        self.local_uploads.set_paused(id, paused)
+    }
+
     pub fn local_upload_cancel(&self, id: &str) -> bool {
         self.local_uploads.cancel(id)
     }

@@ -35,6 +35,8 @@ const es = {
   },
   dash: {
     settings: "Ajustes",
+    uploadsActive: "Subir tiene subidas en curso ({{n}}). Para reanudar Colaborar se pausarán.",
+    pauseUploadsYes: "Pausar Subir y reanudar",
     states: {
       uploading: "Subiendo", waiting: "Buscando trabajo", paused: "En pausa", resting: "Descansando", stopped: "Detenido", problem: "Hay un problema", capped: "Tope de subida alcanzado",
     },
@@ -168,7 +170,9 @@ const es = {
     duplicate: "Ya existe en el catálogo del coordinador; no se ha publicado.",
     coordinator: { submitted: "Enviado al coordinador", unsupported: "Coordinador antiguo: publicación no entregada", failed: "Publicación no entregada al coordinador" },
     warning: { duplicate_check_unsupported: "No se pudo comprobar si ya existía porque el coordinador no admite la consulta.", duplicate_check_failed: "Falló la comprobación de duplicados." },
-    state: { queued: "En cola", running: "Subiendo", done: "Subido", failed: "Error", cancelled: "Cancelado", duplicate: "Duplicado" },
+    state: { queued: "En cola", running: "Subiendo", done: "Subido", failed: "Error", cancelled: "Cancelado", duplicate: "Duplicado", paused: "En pausa" },
+    collaborateActive: "Colaborar está en curso. Para reanudar esta subida se pausará Colaborar.",
+    pauseCollaborateYes: "Pausar Colaborar y reanudar",
     list: {
       title: "Subidas",
       files: "{{n}} archivos",
@@ -286,6 +290,8 @@ const en: typeof es = {
   },
   dash: {
     settings: "Settings",
+    uploadsActive: "Upload has uploads in progress ({{n}}). Resuming Collaborate will pause them.",
+    pauseUploadsYes: "Pause Upload and resume",
     states: {
       uploading: "Uploading", waiting: "Looking for work", paused: "Paused", resting: "Resting", stopped: "Stopped", problem: "Something needs attention", capped: "Upload cap reached",
     },
@@ -419,7 +425,9 @@ const en: typeof es = {
     duplicate: "Already in the coordinator catalog; it was not published.",
     coordinator: { submitted: "Sent to coordinator", unsupported: "Older coordinator: publication not delivered", failed: "Publication not delivered to coordinator" },
     warning: { duplicate_check_unsupported: "Could not check for duplicates because this coordinator does not support the check.", duplicate_check_failed: "Duplicate check failed." },
-    state: { queued: "Queued", running: "Uploading", done: "Uploaded", failed: "Error", cancelled: "Cancelled", duplicate: "Duplicate" },
+    state: { queued: "Queued", running: "Uploading", done: "Uploaded", failed: "Error", cancelled: "Cancelled", duplicate: "Duplicate", paused: "Paused" },
+    collaborateActive: "Collaborate is running. Resuming this upload will pause Collaborate.",
+    pauseCollaborateYes: "Pause Collaborate and resume",
     list: {
       title: "Uploads",
       files: "{{n}} files",

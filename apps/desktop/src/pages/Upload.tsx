@@ -4,7 +4,7 @@
 // names, sanitized containers, PAR2); the private manifest stays in the
 // output folder. The NZB stays in memory and can be copied if not delivered.
 // When joined, supported metadata is shared after duplicate checking.
-import { AlertTriangle, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, KeyRound, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, KeyRound, Pause, Play, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Notice, Section } from "../components/ui";
@@ -308,7 +308,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         </div>
       )}
 
-      <Uploads list={list} onChange={refreshList} />
+      <Uploads list={list} onChange={refreshList} collaborating={ov.worker_running && !ov.usage.manual_pause} />
 
       <ItemSheet
         item={open}
@@ -326,8 +326,20 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   );
 }
 
-function Uploads({ list, onChange }: { list: LocalUpload[]; onChange: () => void }) {
+function Uploads({ list, onChange, collaborating }: { list: LocalUpload[]; onChange: () => void; collaborating: boolean }) {
   const { t } = useTranslation();
+  // Upload waiting for confirmation to pause «Colaborar» before resuming.
+  const [resumeId, setResumeId] = useState<string | null>(null);
+  async function resume(id: string, confirmed = false) {
+    if (collaborating && !confirmed) {
+      setResumeId(id);
+      return;
+    }
+    setResumeId(null);
+    if (collaborating) await ipc.setManualPause(true);
+    await uploads.pause(id, false);
+    onChange();
+  }
   const [copyState, setCopyState] = useState<{ id: string; kind: "copied" | "unavailable" | "failed" } | null>(null);
   const [copyFallback, setCopyFallback] = useState<{ id: string; xml: string } | null>(null);
   if (!list.length) return null;
@@ -343,9 +355,18 @@ function Uploads({ list, onChange }: { list: LocalUpload[]; onChange: () => void
                 <span className="min-w-0 flex-1 truncate text-sm font-medium" title={u.title}>
                   {u.title}
                 </span>
-                <span className={cx("inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1", uploadTone[u.state])}>
-                  {t(`upload.state.${u.state}`)}
+                <span className={cx("inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1", live && u.paused ? uploadTone.cancelled : uploadTone[u.state])}>
+                  {live && u.paused ? t("upload.state.paused") : t(`upload.state.${u.state}`)}
                 </span>
+                {live && (u.paused ? (
+                  <Button variant="ghost" className="h-7 px-2 text-xs" icon={<Play size={14} />} onClick={() => resume(u.id)}>
+                    {t("dash.resume")}
+                  </Button>
+                ) : (
+                  <Button variant="ghost" className="h-7 px-2 text-xs" icon={<Pause size={14} />} onClick={() => uploads.pause(u.id, true).then(onChange)}>
+                    {t("dash.pause")}
+                  </Button>
+                ))}
                 {live ? (
                   <Button variant="ghost" className="h-7 px-2 text-xs" icon={<X size={14} />} onClick={() => uploads.cancel(u.id).then(onChange)}>
                     {t("common.cancel")}
@@ -354,6 +375,23 @@ function Uploads({ list, onChange }: { list: LocalUpload[]; onChange: () => void
                   <Button variant="ghost" className="h-7 px-2 text-xs" aria-label={t("upload.list.dismiss")} icon={<Trash2 size={14} />} onClick={() => uploads.dismiss(u.id).then(onChange)} />
                 )}
               </div>
+              {resumeId === u.id && live && u.paused && (
+                <Notice
+                  tone="warn"
+                  action={
+                    <div className="flex shrink-0 gap-2">
+                      <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setResumeId(null)}>
+                        {t("common.cancel")}
+                      </Button>
+                      <Button className="h-8 px-3 text-xs" onClick={() => resume(u.id, true)}>
+                        {t("upload.pauseCollaborateYes")}
+                      </Button>
+                    </div>
+                  }
+                >
+                  {t("upload.collaborateActive")}
+                </Notice>
+              )}
               {(u.state === "running" || u.state === "done") && (
                 <div className="h-1.5 overflow-hidden rounded-full bg-field" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
                   <div className={cx("h-full rounded-full", u.state === "done" ? "bg-emerald-500" : "bg-violet-600")} style={{ width: `${u.state === "done" ? 100 : pct}%` }} />

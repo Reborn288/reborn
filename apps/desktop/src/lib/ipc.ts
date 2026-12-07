@@ -455,10 +455,13 @@ export interface LocalUpload {
   warnings: string[];
   created_at: number;
   finished_at: number | null;
+  /** Paused from «Subir» (its own pause; «Colaborar»'s pause does not apply). */
+  paused?: boolean;
 }
 export const uploads = {
   start: (ids: number[], account: string | null) => call<{ started: number[]; failed: [number, string][]; state: RenamerState }>("up_start", { ids, account }),
   list: () => call<LocalUpload[]>("up_list"),
+  pause: (id: string, paused: boolean) => call<boolean>("up_pause", { id, paused }),
   cancel: (id: string) => call<boolean>("up_cancel", { id }),
   dismiss: (id: string) => call<boolean>("up_dismiss", { id }),
   nzb: (id: string) => call<string | null>("up_nzb", { id }),

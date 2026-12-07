@@ -223,11 +223,11 @@ function renamerMock() {
 
 /** «Subir»: uploads advance at ~400 MB/s after a short wait in the queue. */
 function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, joined: () => boolean, scenario: string | null) {
-  type Up = { id: string; title: string; files: { name: string; folder: string[]; size: number }[]; total_bytes: number; started: number; cancelled: boolean; created_at: number; duplicate: boolean };
+  type Up = { id: string; title: string; files: { name: string; folder: string[]; size: number }[]; total_bytes: number; started: number; cancelled: boolean; created_at: number; duplicate: boolean; pausedAt?: number };
   let list: Up[] = [];
   let n = 0;
   const view = (u: Up) => {
-    const el = (Date.now() - u.started) / 1000;
+    const el = ((u.pausedAt ?? Date.now()) - u.started) / 1000;
     const sent = u.duplicate ? 0 : Math.max(0, Math.min(u.total_bytes, (el - 2) * 400e6));
     const state = u.duplicate ? "duplicate" : u.cancelled ? "cancelled" : el < 2 ? "queued" : sent >= u.total_bytes ? "done" : "running";
     const coordinator = state === "done" && joined() ? scenario === "fallback" ? "unsupported" : scenario === "send-failed" ? "failed" : "submitted" : null;
@@ -236,6 +236,7 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
       progress: { total_bytes: u.total_bytes, total_segments: 0, bytes_downloaded: sent, bytes_uploaded: sent, bytes_confirmed: sent, segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: state === "running" ? 30 : 0 },
       nzb_available: state === "done" && coordinator !== "submitted",
       manifest_path: state === "done" ? `/Users/demo/Library/Application Support/reborn/nzb/${u.title}.manifest.json` : null,
+      paused: u.pausedAt != null && (state === "queued" || state === "running"),
       coordinator, error: null, warnings: state === "done" && scenario === "fallback" ? ["duplicate_check_unsupported"] : state === "done" && scenario === "check-failed" ? ["duplicate_check_failed"] : [], created_at: u.created_at, finished_at: state === "done" || state === "duplicate" ? u.created_at : null,
     };
   };
@@ -259,6 +260,13 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
       }
       case "up_list": return list.map(view).reverse();
       case "up_nzb": return list.some((u) => u.id === a.id) ? "<?xml version=\"1.0\"?><nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\"></nzb>" : null;
+      case "up_pause": {
+        const u = list.find((x) => x.id === a.id);
+        if (!u || !["queued", "running"].includes(view(u).state)) return false;
+        if (a.paused && u.pausedAt == null) u.pausedAt = Date.now();
+        if (!a.paused && u.pausedAt != null) { u.started += Date.now() - u.pausedAt; u.pausedAt = undefined; }
+        return true;
+      }
       case "up_cancel": { const u = list.find((x) => x.id === a.id); if (u) u.cancelled = true; return !!u; }
       case "up_dismiss": { const before = list.length; list = list.filter((x) => x.id !== a.id || ["queued", "running"].includes(view(x).state)); return list.length !== before; }
       default: return null;

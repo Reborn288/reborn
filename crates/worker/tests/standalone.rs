@@ -688,3 +688,56 @@ async fn local_upload_checks_duplicates_and_delivers_from_memory() {
             != "nzb")
     );
 }
+
+/// «Subir» and «Colaborar» pause separately: the worker's manual pause does
+/// not hold local uploads, and an upload's own pause holds only that upload.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_uploads_have_their_own_pause() {
+    use reborn_worker::local_upload::{LocalFile, LocalJob, LocalUploadState, LocalUploads};
+    let e = env(Default::default()).await;
+    let src = tempfile::tempdir().unwrap();
+    let file = |name: &str, seed: u64| {
+        let path = src.path().join(name);
+        std::fs::write(&path, synthetic::bytes(seed, 0, 1_000_000)).unwrap();
+        LocalJob {
+            title: name.into(),
+            files: vec![LocalFile {
+                path,
+                name: format!("{name}.mkv"),
+                folder: vec![],
+            }],
+            account: None,
+            metadata: None,
+        }
+    };
+    let ctx = Arc::new(e.ctx);
+    let uploads = Arc::new(LocalUploads::default());
+
+    // «Colaborar» paused: the local upload still runs to the end.
+    ctx.scheduler.lock().await.set_manual_pause(true);
+    assert_eq!(ctx.availability().await, Availability::Paused);
+    let first = uploads.start(Arc::clone(&ctx), file("first", 11)).unwrap();
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    let view = uploads.list().into_iter().find(|u| u.id == first).unwrap();
+    assert_eq!(view.state, LocalUploadState::Done, "{:?}", view.error);
+    ctx.scheduler.lock().await.set_manual_pause(false);
+
+    // Its own pause holds it (set while queued, before any article), and
+    // resuming lets it finish.
+    let slot = ctx.job_slots.acquire().await.unwrap();
+    let second = uploads.start(Arc::clone(&ctx), file("second", 12)).unwrap();
+    assert!(uploads.set_paused(&second, true));
+    assert!(uploads.list().iter().any(|u| u.id == second && u.paused));
+    drop(slot);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let held = uploads.list().into_iter().find(|u| u.id == second).unwrap();
+    assert_eq!(held.state, LocalUploadState::Running);
+    assert!(held.progress.bytes_confirmed < 1_000_000);
+    assert!(uploads.set_paused(&second, false));
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    let view = uploads.list().into_iter().find(|u| u.id == second).unwrap();
+    assert_eq!(view.state, LocalUploadState::Done, "{:?}", view.error);
+    assert!(!view.paused);
+    // a finished upload cannot be paused
+    assert!(!uploads.set_paused(&second, true));
+}

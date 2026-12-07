@@ -95,6 +95,12 @@ pub async fn up_list(app: State<'_, Arc<LocalService>>) -> Res<Vec<LocalUploadVi
     Ok(app.local_uploads())
 }
 
+/// Pauses or resumes one «Subir» upload (its own pause, not «Colaborar»'s).
+#[tauri::command]
+pub async fn up_pause(app: State<'_, Arc<LocalService>>, id: String, paused: bool) -> Res<bool> {
+    Ok(app.local_upload_pause(&id, paused))
+}
+
 #[tauri::command]
 pub async fn up_cancel(app: State<'_, Arc<LocalService>>, id: String) -> Res<bool> {
     Ok(app.local_upload_cancel(&id))

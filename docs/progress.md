@@ -254,7 +254,7 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 >   «Ir a mi posición» y tu fila fija al final si estás por debajo del 50).
 > - Todo aplica igual en `reborn web` (mismo frontend embebido y mismos comandos).
 
-> **Pestaña «Subir» de la app de escritorio, MVP local (2026-12-07)** — **Simulado**:
+> **Pestaña «Subir» de la app de escritorio, MVP local (2026-12-07)** — **Validado real (película, TMDB)**:
 > sube archivos del propio equipo a la cuenta de Usenet del usuario, sin origen (ni AllDebrid
 > ni cuenta NZB), con los nombres normalizados del renombrador. Con un coordinador
 > configurado, la app comprueba duplicados binarios antes de publicar y después entrega
@@ -268,7 +268,14 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > - Subida: `WorkerContext::run_local` (`crates/worker/src/local_upload.rs`) con
 >   `LocalFileSource` (`crates/providers/src/local.rs`, validadores tamaño + fecha de
 >   modificación) sobre el mismo motor que el resto: nombres aleatorios, saneado de
->   contenedores, PAR2, checkpoints, comparte los huecos de transferencia, horario y topes.
+>   contenedores, PAR2, checkpoints, comparte los huecos de transferencia, horario, cuotas,
+>   topes y descansos (globales). La pausa es propia: la pausa manual de «Colaborar» no la
+>   detiene (`Scheduler::availability_ignoring_pause`) y cada subida se pausa y reanuda
+>   desde la lista (`LocalUploads::set_paused`, `up_pause`, persiste en `local_uploads.json`).
+>   Colaborar y Subir no trabajan a la vez por decisión del usuario: reanudar una subida con
+>   Colaborar en curso, o reanudar Colaborar con subidas en curso, avisa y pide confirmar
+>   antes de pausar el otro (el menú de la bandeja reanuda Colaborar sin preguntar).
+>   Los archivos y carpetas también se pueden arrastrar a la ventana.
 >   Id estable por ruta + tamaño + fecha: añadir los mismos archivos reanuda sin repetir artículos.
 >   Conserva `<título>.manifest.json` en la carpeta de salida (con ` [id corto]` si ese
 >   nombre ya es de otro trabajo). Genera el NZB en memoria y lo envía al coordinador.
@@ -292,7 +299,17 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 >   (worker contra `MockNntp`: descarga y SHA-256, reanudación idempotente, cola),
 >   `upload_session_proposes_names_without_renaming` (renombrador contra `metadata_mock`) y
 >   las unitarias de `local.rs`/`local_upload.rs`. UI revisada con `VITE_MOCK=1`.
-> - **Sin validar con servicios reales** (ni Usenet real ni claves de TMDB/TheTVDB).
+> - Pruebas añadidas: `local_uploads_have_their_own_pause` (la pausa de Colaborar no frena
+>   Subir; la pausa propia sí) y etiquetas `tmdbid=`/`tvdbid=` sin corchetes en `parse.rs`.
+> - **Validado real (2026-12-07)**: una película propia de 2,38 GB, identificada por
+>   `tmdbid=` en el nombre con la clave real de TMDB y analizada con la libmediainfo incluida,
+>   subida a una cuenta Usenet real desde la app (`tauri dev`) contra el coordinador de
+>   producción. La comprobación de duplicados devolvió «única», la UI mostró «Enviado al
+>   coordinador» y `catalog_files` la registra con `provenance=local_generated`,
+>   `confidence=unverified`, `kind=movie` y `tmdb_id=438413`. En el worker sólo quedó el
+>   manifiesto: ningún `.nzb` en disco.
+> - **Sin validar con servicios reales**: series con TheTVDB, la detección de un duplicado
+>   real (rama «reused») y el aviso de copia del XML ante un fallo de entrega.
 
 > **Renombrador multimedia (pestaña de la app de escritorio, 2026-12-03)** — **Simulado**:
 > renombrado local de películas y series que reproduce tinyMediaManager 3.1.18 con los
@@ -615,7 +632,7 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 - Modo coordinado con más de una transferencia simultánea (el modo
   independiente ya respeta `max_concurrent_jobs`, 1 por defecto; el bucle
   coordinado procesa un trabajo cada vez).
-- Pestaña «Subir»: pendiente de validar la entrega y los duplicados con el
-  coordinador real, una cuenta Usenet y claves TMDB/TheTVDB.
+- Pestaña «Subir»: entrega real validada con una película (TMDB); falta validar
+  series con TheTVDB y la detección de un duplicado real con el coordinador.
 - Renombrador multimedia: validar con claves reales de TMDB/TheTVDB y con las
   instalaciones de la release (macOS, Windows y Linux) que la `libmediainfo` incluida carga.

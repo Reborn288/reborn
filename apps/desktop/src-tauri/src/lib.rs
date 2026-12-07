@@ -258,6 +258,7 @@ pub fn run() {
             media_renamer::commands::mr_set_key,
             upload::up_start,
             upload::up_list,
+            upload::up_pause,
             upload::up_cancel,
             upload::up_dismiss,
             upload::up_nzb

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Card, Logo, Notice, ProgressBar } from "../components/ui";
 import { explainStatus, type FixTarget } from "../lib/errors";
-import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, type CommunityOverview, type Overview, type WorkerConfig } from "../lib/ipc";
+import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, uploads, type CommunityOverview, type Overview, type WorkerConfig } from "../lib/ipc";
 
 type State = "uploading" | "waiting" | "paused" | "resting" | "capped" | "stopped" | "problem";
 
@@ -78,13 +78,34 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
   const state = stateOf(ov, speed.up);
   const [busy, setBusy] = useState(false);
   const [updating, setUpdating] = useState(false);
+  // «Subir» uploads in progress that must be paused before «Colaborar» works.
+  const [otherActive, setOtherActive] = useState<string[] | null>(null);
   const style = stateStyle[state];
   const Icon = style.icon;
   const why = useWhy(ov);
 
-  async function primary() {
+  /** Live, unpaused «Subir» uploads (none in the web build). */
+  async function activeLocalUploads(): Promise<string[]> {
+    if (isWeb()) return [];
+    const list = await uploads.list().catch(() => []);
+    return list.filter((u) => (u.state === "queued" || u.state === "running") && !u.paused).map((u) => u.id);
+  }
+
+  async function primary(confirmed = false) {
+    const resuming = state === "paused" || state === "stopped" || state === "problem";
+    if (resuming && !confirmed) {
+      const active = await activeLocalUploads();
+      if (active.length) {
+        setOtherActive(active);
+        return;
+      }
+    }
     setBusy(true);
     try {
+      if (confirmed && otherActive) {
+        await Promise.all(otherActive.map((id) => uploads.pause(id, true)));
+        setOtherActive(null);
+      }
       if (state === "capped") {
         await ipc.resetUploadCap();
       } else if (state === "paused") {
@@ -208,10 +229,30 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
             </h1>
             <p className="mt-0.5 text-sm text-muted">{(state === "resting" || state === "capped") && why ? why : t(`dash.stateText.${state}`)}</p>
           </div>
-          <Button onClick={primary} loading={busy} icon={primaryIcon} variant={state === "uploading" || state === "waiting" || state === "resting" ? "secondary" : "primary"} className="h-11 min-w-32 px-5">
+          <Button onClick={() => primary()} loading={busy} icon={primaryIcon} variant={state === "uploading" || state === "waiting" || state === "resting" ? "secondary" : "primary"} className="h-11 min-w-32 px-5">
             {primaryLabel}
           </Button>
         </div>
+
+        {otherActive && (
+          <div className="border-t border-line px-6 py-4">
+            <Notice
+              tone="warn"
+              action={
+                <div className="flex shrink-0 gap-2">
+                  <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setOtherActive(null)}>
+                    {t("common.cancel")}
+                  </Button>
+                  <Button className="h-8 px-3 text-xs" onClick={() => primary(true)}>
+                    {t("dash.pauseUploadsYes")}
+                  </Button>
+                </div>
+              }
+            >
+              {t("dash.uploadsActive", { n: otherActive.length })}
+            </Notice>
+          </div>
+        )}
 
         {job && job.total_bytes > 0 && (
           <div className="border-t border-line bg-field/50 px-6 py-4">

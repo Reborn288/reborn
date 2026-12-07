@@ -146,7 +146,7 @@ impl WorkerContext {
         max_attempts: u32,
     ) -> Result<LocalJobResult, WorkerError> {
         let r = self
-            .run_local_inner(job, control, observer, max_attempts, None)
+            .run_local_inner(job, control, observer, max_attempts, None, None)
             .await;
         match &r {
             Ok(_) => self.status.clear_error(),
@@ -164,6 +164,7 @@ impl WorkerContext {
         observer: Option<Arc<RunObserver>>,
         max_attempts: u32,
         expected_id: Option<&str>,
+        own_pause: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<LocalJobResult, WorkerError> {
         let checked = job.check()?;
         let job_id = job.id_of(&checked);
@@ -200,8 +201,12 @@ impl WorkerContext {
 
         let accounted = Arc::new(std::sync::Mutex::new((0u64, 0u64)));
         let started = std::time::Instant::now();
-        let supervisor =
-            self.spawn_supervisor(control.clone(), progress.clone(), Arc::clone(&accounted));
+        let supervisor = self.spawn_supervisor(
+            control.clone(),
+            progress.clone(),
+            Arc::clone(&accounted),
+            own_pause,
+        );
         let result = async {
             let mut attempt = 0;
             loop {
@@ -364,6 +369,9 @@ pub struct LocalUploadView {
     pub warnings: Vec<String>,
     pub created_at: i64,
     pub finished_at: Option<i64>,
+    /// Paused from «Subir» (its own pause, separate from «Colaborar»'s).
+    #[serde(default)]
+    pub paused: bool,
 }
 
 struct QueuedResult {
@@ -493,6 +501,7 @@ async fn run_queued(
     observer: &Arc<RunObserver>,
     expected_id: &str,
     share_allowed: bool,
+    own_pause: tokio::sync::watch::Receiver<bool>,
 ) -> QueuedResult {
     let mut completion = QueuedResult {
         result: Err(TransferError::Cancelled.into()),
@@ -544,6 +553,7 @@ async fn run_queued(
             Some(observer.clone()),
             MAX_ATTEMPTS,
             Some(expected_id),
+            Some(own_pause),
         )
         .await;
     match &completion.result {
@@ -576,6 +586,8 @@ struct Entry {
     share_target: Option<(String, Option<String>)>,
     observer: Arc<RunObserver>,
     control: TransferControl,
+    /// This upload's own pause (mirrors `view.paused`), read by its supervisor.
+    pause: tokio::sync::watch::Sender<bool>,
     preserve_on_cancel: bool,
     task_running: bool,
     /// NZB XML is intentionally memory-only; it is never part of StoredEntry.
@@ -666,12 +678,14 @@ impl LocalUploads {
         observer
             .queued
             .store(view.state == LocalUploadState::Queued, Ordering::Relaxed);
+        let paused = view.paused;
         Entry {
             job,
             view,
             share_target,
             observer,
             control: TransferControl::new(),
+            pause: tokio::sync::watch::Sender::new(paused),
             preserve_on_cancel: false,
             task_running: false,
             nzb_xml: None,
@@ -712,7 +726,7 @@ impl LocalUploads {
     }
 
     fn spawn_job(self: &Arc<Self>, ctx: Arc<WorkerContext>, id: String) {
-        let (job, control, observer, share_allowed) = {
+        let (job, control, observer, share_allowed, own_pause) = {
             let mut entries = self.entries.lock().unwrap();
             let Some(e) = entries.iter_mut().find(|e| {
                 e.view.id == id && e.view.state == LocalUploadState::Queued && !e.task_running
@@ -725,6 +739,7 @@ impl LocalUploads {
             let job = e.job.clone();
             let control = e.control.clone();
             let observer = Arc::clone(&e.observer);
+            let own_pause = e.pause.subscribe();
             let share_allowed = e
                 .share_target
                 .as_ref()
@@ -732,11 +747,20 @@ impl LocalUploads {
             if let Err(error) = self.persist_locked(&entries) {
                 tracing::warn!(error = %reborn_core::redact(&error.to_string()), "could not persist local upload start");
             }
-            (job, control, observer, share_allowed)
+            (job, control, observer, share_allowed, own_pause)
         };
         let me = Arc::clone(self);
         tokio::spawn(async move {
-            let result = run_queued(&ctx, &job, &control, &observer, &id, share_allowed).await;
+            let result = run_queued(
+                &ctx,
+                &job,
+                &control,
+                &observer,
+                &id,
+                share_allowed,
+                own_pause,
+            )
+            .await;
             me.finish(&id, &observer, result);
         });
     }
@@ -801,9 +825,11 @@ impl LocalUploads {
                 warnings: Vec::new(),
                 created_at: jiff::Timestamp::now().as_second(),
                 finished_at: None,
+                paused: false,
             },
             observer,
             control,
+            pause: tokio::sync::watch::Sender::new(false),
             preserve_on_cancel: false,
             task_running: false,
             nzb_xml: None,
@@ -931,6 +957,25 @@ impl LocalUploads {
             .find(|e| e.view.id == id)?
             .nzb_xml
             .clone()
+    }
+
+    /// Pauses or resumes one active upload. Only «Subir»'s own pause: the
+    /// worker's pause («Colaborar») does not touch these uploads, while the
+    /// global schedule, quotas and breaks still do.
+    pub fn set_paused(&self, id: &str, paused: bool) -> bool {
+        let mut entries = self.entries.lock().unwrap();
+        let Some(index) = entries.iter().position(|e| e.view.id == id && e.active()) else {
+            return false;
+        };
+        let old = entries[index].view.paused;
+        entries[index].view.paused = paused;
+        if let Err(error) = self.persist_locked(&entries) {
+            entries[index].view.paused = old;
+            tracing::warn!(error = %reborn_core::redact(&error.to_string()), "could not persist local upload pause");
+            return false;
+        }
+        entries[index].pause.send_replace(paused);
+        true
     }
 
     pub fn cancel(&self, id: &str) -> bool {
@@ -1152,6 +1197,7 @@ mod persistence_tests {
             coordinator: None,
             error: None,
             warnings: vec![],
+            paused: false,
             created_at: 1,
             finished_at: None,
         }
