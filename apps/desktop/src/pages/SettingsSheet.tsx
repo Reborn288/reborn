@@ -8,12 +8,21 @@ import EnvSecretHelp from "../components/EnvSecretHelp";
 import { MetadataKeys } from "../components/MetadataKeys";
 import { ScheduleForm, browserZone, scheduleDraft, schedulePolicy, type ScheduleDraft } from "../components/ScheduleForm";
 import { accountsFrom, accountsProblem, profilesFrom, UsenetAccounts, type AccountDraft } from "../components/UsenetAccounts";
+import { draftFrom } from "../components/UsenetForm";
 import { Button, Field, Input, More, Notice, PasswordInput, Section, Sheet } from "../components/ui";
 import { explain, type FixTarget } from "../lib/errors";
 import { ipc, isWeb, normalizeNick, roleDownloads, roleUploads, type Overview, type WorkerConfig } from "../lib/ipc";
 
 function readableAccounts(config: WorkerConfig) {
   return accountsFrom(config).filter((a) => a.enabled && (roleDownloads(a.role) || a.role === "checker"));
+}
+
+function uploadLimitMBs(config: WorkerConfig) {
+  return Math.round((config.limits.upload / 1e6) * 10) / 10;
+}
+
+function accountEdits(accounts: AccountDraft[]) {
+  return accounts.map(({ name, role, draft }) => ({ name, role, draft }));
 }
 
 export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: { ov: Overview; open: boolean; focus: FixTarget; onClose: () => void; onRecheck: () => Promise<unknown> }) {
@@ -34,18 +43,24 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   const refs = { alldebrid: useRef<HTMLDivElement>(null), source: usenetRef, destination: usenetRef, token: useRef<HTMLDivElement>(null), metadata: useRef<HTMLDivElement>(null), checker: useRef<HTMLDivElement>(null) };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setCfg(null);
+      return;
+    }
     setMsg(null);
     setApiKey("");
     setConfirmLeave(false);
+    let active = true;
     ipc.getConfig().then((c) => {
+      if (!active) return;
       setCfg(c);
       setAccounts(accountsFrom(c));
       setNick(c.nick ?? "");
-      setUpMBs(c.limits.upload ? Math.round((c.limits.upload / 1e6) * 10) / 10 : 0);
+      setUpMBs(uploadLimitMBs(c));
       setSchedule(scheduleDraft(c.schedule));
       setLanguage(c.language);
     });
+    return () => { active = false; };
   }, [open]);
 
   useEffect(() => {
@@ -62,6 +77,14 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   const checkerProfile = cfg.checker ? cfg.checker.profile : cfg.usenet_profiles.find((p) => p.role === "checker")?.name ?? null;
   const checkerUnavailable = checkerProfile !== null && !checkerAccounts.some((a) => a.name === checkerProfile);
   const savedAccountNames = new Set(cfg.usenet_profiles.map((p) => p.name));
+  // Compare the editable form after applying its display defaults. The backend
+  // config also contains legacy fields and values the form rounds for display.
+  const hasChanges = (!headless && apiKey.trim() !== "")
+    || nick !== (cfg.nick ?? "")
+    || language !== cfg.language
+    || upMBs !== uploadLimitMBs(cfg)
+    || JSON.stringify(schedule) !== JSON.stringify(scheduleDraft(cfg.schedule))
+    || JSON.stringify(accountEdits(accounts)) !== JSON.stringify(accountEdits(accountsFrom(cfg)));
 
   function build(): WorkerConfig {
     const { profiles, active, source: src } = profilesFrom(accounts, cfg!);
@@ -96,8 +119,19 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     for (const a of accounts) if (a.draft.pass) await put("usenet", a.draft.pass, a.name);
   }
 
-  /** Accounts after saving: passwords are stored, fields are cleared. */
-  const kept = (list: AccountDraft[]) => list.map((a) => (a.draft.pass ? { ...a, kept: true, draft: { ...a.draft, pass: "" } } : a));
+  /** Reflect the saved values while preserving edits made during the request. */
+  function applySavedConfig(next: WorkerConfig) {
+    setCfg(next);
+    setApiKey((value) => value === apiKey ? "" : value);
+    setNick((value) => value === nick ? next.nick ?? "" : value);
+    setUpMBs((value) => value === upMBs ? uploadLimitMBs(next) : value);
+    setSchedule((value) => value === schedule ? scheduleDraft(next.schedule) : value);
+    setAccounts((drafts) => drafts.map((a) => {
+      const submitted = accounts.find((p) => p.name === a.name);
+      const saved = next.usenet_profiles.find((p) => p.name === a.name);
+      return saved && a.draft === submitted?.draft ? { ...a, kept: true, draft: draftFrom(saved) } : a;
+    }));
+  }
 
   function validateAccounts() {
     const problem = accountsProblem(accounts, headless);
@@ -160,8 +194,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
       const next = build();
       await storeSecrets();
       await ipc.saveConfig(next, true);
-      setCfg(next);
-      setAccounts(kept);
+      applySavedConfig(next);
       if (language !== i18n.language) i18n.changeLanguage(language);
       setMsg((m) => m ?? { tone: "good", text: t("settings.saved") });
     } catch (e) {
@@ -184,8 +217,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
       const changedAccounts = previousRoles.size !== next.usenet_profiles.length
         || next.usenet_profiles.some((p) => previousRoles.get(p.name) !== p.role);
       await ipc.saveConfig(next, changedAccounts || (target !== "alldebrid" && target.role === "checker"));
-      setCfg(next);
-      setAccounts(kept);
+      applySavedConfig(next);
       if (target === "alldebrid") await ipc.checkAlldebrid();
       else {
         const r = await ipc.checkUsenet(side, target.name);
@@ -228,14 +260,16 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
       open={open}
       onClose={onClose}
       title={t("settings.title")}
-      footer={
+      footer={(msg || hasChanges) && (
         <div className="space-y-2">
           {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
-          <Button onClick={save} loading={busy} className="w-full">
-            {t("settings.save")}
-          </Button>
+          {hasChanges && (
+            <Button onClick={save} loading={busy} className="w-full">
+              {t("settings.save")}
+            </Button>
+          )}
         </div>
-      }
+      )}
     >
       <div className="space-y-5">
         <div ref={usenetRef}>
