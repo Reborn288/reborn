@@ -247,7 +247,7 @@ impl RunObserver {
 }
 
 /// Accounts one job uses (see [`WorkerContext::plan_accounts`]).
-struct AccountPlan {
+pub(crate) struct AccountPlan {
     accounts: Vec<engine::PostAccount>,
     split: Option<Arc<ConnectionSplit>>,
     fetch: Option<NzbFetch>,
@@ -409,8 +409,26 @@ impl WorkerContext {
     /// * An NZB job that downloads from an upload account shares it: alone
     ///   it is split adaptively (D35); next to other upload accounts it
     ///   gives half its connections to the download.
-    fn plan_accounts(&self, nzb_job: bool) -> Result<AccountPlan, WorkerError> {
-        let uploads = self.config.upload_profiles();
+    pub(crate) fn plan_accounts(&self, nzb_job: bool) -> Result<AccountPlan, WorkerError> {
+        self.plan_accounts_only(nzb_job, self.config.collaborate_upload_choice())
+    }
+
+    /// Like [`Self::plan_accounts`]; with `only`, posts with that upload
+    /// account alone (a local upload where the user picked one).
+    pub(crate) fn plan_accounts_only(
+        &self,
+        nzb_job: bool,
+        only: Option<&str>,
+    ) -> Result<AccountPlan, WorkerError> {
+        let mut uploads = self.config.upload_profiles();
+        if let Some(name) = only {
+            uploads.retain(|p| p.name == name);
+            if uploads.is_empty() {
+                return Err(WorkerError::NotConfigured(format!(
+                    "Usenet upload profile '{name}'"
+                )));
+            }
+        }
         if uploads.is_empty() {
             return Err(WorkerError::NotConfigured("Usenet upload profile".into()));
         }
@@ -478,7 +496,11 @@ impl WorkerContext {
         })
     }
 
-    fn engine(&self, plan: &AccountPlan, par2_allowed: bool) -> Result<Engine, WorkerError> {
+    pub(crate) fn engine(
+        &self,
+        plan: &AccountPlan,
+        par2_allowed: bool,
+    ) -> Result<Engine, WorkerError> {
         let mut cfg = EngineConfig {
             segment_size: plan.segment_size,
             buffer_budget: self.config.limits.buffer_budget.0,
@@ -813,19 +835,27 @@ impl WorkerContext {
         }
         .await;
         supervisor.abort();
-        let outcome = {
-            // Account the traffic not yet seen by the supervisor.
-            let mut s = self.scheduler.lock().await;
-            let tail = started.elapsed().as_secs() % self.overrides.schedule_tick.as_secs().max(1);
-            account(&mut s, &progress, &accounted, tail);
-            let outcome = result;
-            if outcome.is_ok() {
-                s.record_job_finished(jiff::Timestamp::now());
-            }
-            let _ = s.save(&self.paths.counters_file());
-            outcome?
-        };
-        self.export(job_id, outcome)
+        self.settle_accounting(&progress, &accounted, started, result.is_ok())
+            .await;
+        self.export(job_id, result?)
+    }
+
+    /// Accounts the traffic the supervisor has not seen yet and, for a
+    /// finished job, records it in the persisted counters.
+    pub(crate) async fn settle_accounting(
+        &self,
+        progress: &[Arc<Progress>],
+        accounted: &std::sync::Mutex<(u64, u64)>,
+        started: std::time::Instant,
+        finished: bool,
+    ) {
+        let mut s = self.scheduler.lock().await;
+        let tail = started.elapsed().as_secs() % self.overrides.schedule_tick.as_secs().max(1);
+        account(&mut s, progress, accounted, tail);
+        if finished {
+            s.record_job_finished(jiff::Timestamp::now());
+        }
+        let _ = s.save(&self.paths.counters_file());
     }
 
     async fn resolve_nzb(
@@ -992,7 +1022,7 @@ impl WorkerContext {
 
     /// Pauses the transfer whenever breaks/quotas/schedule require it and
     /// resumes it afterwards; accounts traffic into the persisted counters.
-    fn spawn_supervisor(
+    pub(crate) fn spawn_supervisor(
         &self,
         control: TransferControl,
         progress: Vec<Arc<Progress>>,

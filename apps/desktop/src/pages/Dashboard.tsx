@@ -1,10 +1,10 @@
 // The one screen: what the app is doing, one main button, and the network.
-import { AlertTriangle, ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Flag, Moon, Pause, Play, Plug, Radio, RotateCw, Search, Server, Settings2, ShieldCheck, Trophy, Users } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Flag, Moon, Pause, Play, Plug, Radio, RotateCw, Search, Server, ShieldCheck, Trophy, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Card, Logo, Notice, ProgressBar } from "../components/ui";
 import { explainStatus, type FixTarget } from "../lib/errors";
-import { formatBytes, formatSpeed, ipc, isWeb, openExternal, type CommunityOverview, type Overview } from "../lib/ipc";
+import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, type CommunityOverview, type Overview, type WorkerConfig } from "../lib/ipc";
 
 type State = "uploading" | "waiting" | "paused" | "resting" | "capped" | "stopped" | "problem";
 
@@ -72,7 +72,7 @@ function useWhy(ov: Overview) {
   }
 }
 
-export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings: (focus?: FixTarget) => void }) {
+export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview; onSettings: (focus?: FixTarget) => void; onChanged: () => Promise<unknown> }) {
   const { t } = useTranslation();
   const speed = useSpeeds(ov);
   const state = stateOf(ov, speed.up);
@@ -112,11 +112,9 @@ export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings
 
   return (
     <div className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-4 px-4 py-5 sm:px-6">
+      {/* Settings are global (top bar); the shortcuts below open them where needed. */}
       <header className="flex items-center justify-between">
         <Logo />
-        <Button variant="ghost" onClick={() => onSettings()} icon={<Settings2 size={17} />} className="h-9 px-3">
-          <span className="hidden sm:inline">{t("dash.settings")}</span>
-        </Button>
       </header>
 
       {ov.update_required_version && (
@@ -258,7 +256,7 @@ export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings
 
       <CheckerStatus ov={ov} onSettings={() => onSettings("checker")} />
 
-      <Accounts ov={ov} onSettings={() => onSettings("destination")} />
+      <Accounts ov={ov} onSettings={() => onSettings("destination")} onChanged={onChanged} />
 
       <Community />
     </div>
@@ -310,13 +308,65 @@ function CheckerStatus({ ov, onSettings }: { ov: Overview; onSettings: () => voi
   );
 }
 
-/** Usenet accounts in use. Hidden with a single account. */
-function Accounts({ ov, onSettings }: { ov: Overview; onSettings: () => void }) {
+/** Where jobs come from and which upload accounts post them, plus the
+ *  Usenet accounts in use (the list is hidden with a single account). */
+function Accounts({ ov, onSettings, onChanged }: { ov: Overview; onSettings: () => void; onChanged: () => Promise<unknown> }) {
   const { t } = useTranslation();
-  const list = (ov.usenet_accounts ?? []).filter(
-    (a): a is typeof a & { role: keyof typeof roleIcon } => a.role != null && a.role !== "checker",
-  );
-  if (list.length < 2) return null;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const [cfg, setCfg] = useState<WorkerConfig | null>(null);
+  const all = ov.usenet_accounts ?? [];
+  const list = all.filter((a): a is typeof a & { role: keyof typeof roleIcon } => a.role != null && a.role !== "checker");
+  const uploaders = list.filter((a) => roleUploads(a.role));
+  const readers = list.filter((a) => a.role === "download" || a.role === "both");
+  const signature = all.map((a) => `${a.name}:${a.role}`).join("|") + `|${ov.source}`;
+  useEffect(() => {
+    ipc.getConfig().then(setCfg).catch(() => {});
+  }, [signature]);
+  if (!cfg) return null;
+
+  // «Origen»: AllDebrid, a Usenet download account (the preferred one; the
+  // others still fill in missing articles) or both kinds of job.
+  const usenetOptions = readers.length ? readers.map((a) => ({ value: `usenet:${a.name}`, label: `Usenet · ${a.host || a.name}` })) : [{ value: "usenet:", label: t("accounts.choose.usenet") }];
+  const sourceOptions = [
+    ...(ov.alldebrid_configured ? [{ value: "alldebrid", label: "AllDebrid" }] : []),
+    ...usenetOptions,
+    ...(ov.alldebrid_configured || cfg.source == null ? [{ value: "both", label: t("accounts.choose.both") }] : []),
+  ];
+  const preferred = cfg.source_usenet_profile && readers.some((a) => a.name === cfg.source_usenet_profile) ? cfg.source_usenet_profile : readers[0]?.name ?? "";
+  const sourceValue = cfg.source == null ? "both" : cfg.source === "alldebrid" ? "alldebrid" : `usenet:${preferred}`;
+  const chosenUpload = uploaders.some((a) => a.name === cfg.collaborate_upload_profile) ? cfg.collaborate_upload_profile! : "";
+
+  async function change(edit: (c: WorkerConfig) => WorkerConfig) {
+    setBusy(true);
+    setError(false);
+    try {
+      const current = await ipc.getConfig();
+      // Roles inferred from old configs follow `source_usenet_profile`:
+      // write them down so a new choice does not change what an account does.
+      const roles = new Map(all.map((a) => [a.name, a.role]));
+      const fixed = { ...current, usenet_profiles: current.usenet_profiles.map((p) => (p.role ? p : { ...p, role: roles.get(p.name) ?? null })) };
+      const next = edit(fixed);
+      await ipc.saveConfig(next, true);
+      setCfg(next);
+      await onChanged();
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function chooseSource(v: string) {
+    change((c) => {
+      if (v === "alldebrid") return { ...c, source: "alldebrid" };
+      if (v === "both") return { ...c, source: null };
+      const name = v.slice("usenet:".length);
+      return { ...c, source: "usenet", source_usenet_profile: name || c.source_usenet_profile || null };
+    });
+  }
+
+  const select = "h-9 w-full min-w-0 rounded-xl border border-line bg-field px-2 text-sm text-ink focus:border-violet-500 focus:outline-none disabled:opacity-60";
   return (
     <div className="rounded-2xl border border-line bg-card px-4 py-3.5 shadow-card">
       <div className="flex items-center justify-between gap-2">
@@ -325,19 +375,46 @@ function Accounts({ ov, onSettings }: { ov: Overview; onSettings: () => void }) 
           {t("accounts.dashTitle")}
         </button>
       </div>
-      <ul className="mt-2 flex flex-wrap gap-2">
-        {list.map((a) => {
-          const Icon = roleIcon[a.role];
-          return (
-            <li key={a.name} title={t(`accounts.roleHint.${a.role}`)} className="flex min-w-0 items-center gap-1.5 rounded-lg border border-line bg-field/40 px-2.5 py-1 text-xs">
-              <Icon size={12} className="shrink-0 text-violet-600 dark:text-violet-400" />
-              <span className="truncate font-medium">{a.host || a.name}</span>
-              <span className="text-muted">{t(`accounts.roles.${a.role}`)} · {a.connections}</span>
-              {!a.ready && <span className="text-amber-600 dark:text-amber-400">· {t("accounts.notReady")}</span>}
-            </li>
-          );
-        })}
-      </ul>
+      <div className="mt-2 grid gap-3 sm:grid-cols-2">
+        <label className="space-y-1 text-xs font-medium text-muted">
+          <span className="flex items-center gap-1.5"><ArrowDown size={12} />{t("accounts.choose.source")}</span>
+          <select aria-label={t("accounts.choose.source")} value={sourceValue} disabled={busy} onChange={(e) => chooseSource(e.target.value)} className={select}>
+            {sourceOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </label>
+        <label className="space-y-1 text-xs font-medium text-muted">
+          <span className="flex items-center gap-1.5"><ArrowUp size={12} />{t("accounts.choose.postWith")}</span>
+          <select
+            aria-label={t("accounts.choose.postWith")}
+            value={chosenUpload}
+            disabled={busy || uploaders.length === 0}
+            onChange={(e) => {
+              const name = e.target.value || null;
+              change((c) => ({ ...c, collaborate_upload_profile: name }));
+            }}
+            className={select}
+          >
+            {uploaders.length !== 1 && <option value="">{t("accounts.choose.allUploads", { n: uploaders.length })}</option>}
+            {uploaders.map((a) => <option key={a.name} value={a.name}>{a.host || a.name}</option>)}
+          </select>
+        </label>
+      </div>
+      {error && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{t("accounts.choose.error")}</p>}
+      {list.length >= 2 && (
+        <ul className="mt-3 flex flex-wrap gap-2">
+          {list.map((a) => {
+            const Icon = roleIcon[a.role];
+            return (
+              <li key={a.name} title={t(`accounts.roleHint.${a.role}`)} className="flex min-w-0 items-center gap-1.5 rounded-lg border border-line bg-field/40 px-2.5 py-1 text-xs">
+                <Icon size={12} className="shrink-0 text-violet-600 dark:text-violet-400" />
+                <span className="truncate font-medium">{a.host || a.name}</span>
+                <span className="text-muted">{t(`accounts.roles.${a.role}`)} · {a.connections}</span>
+                {!a.ready && <span className="text-amber-600 dark:text-amber-400">· {t("accounts.notReady")}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }

@@ -1,6 +1,10 @@
 //! Tauri commands of the «Renombrador multimedia» tab. They only touch the
 //! renamer's own state, its two metadata keys and the files the user picks;
 //! nothing here reaches the worker, the coordinator or any upload path.
+//!
+//! The «Subir» tab identifies its files with the same commands on a second
+//! session (`scope: "upload"`), which never renames anything; the upload
+//! itself is in [`crate::upload`].
 
 use super::history::HistoryEntry;
 use super::mediainfo;
@@ -26,6 +30,8 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 
 pub struct RenamerState {
     session: Arc<Mutex<Session>>,
+    /// Files picked in the «Subir» tab (names are only proposed).
+    upload_session: Arc<Mutex<Session>>,
     history_path: PathBuf,
     secrets: Arc<LayeredStore>,
     client: Mutex<Option<Arc<Client>>>,
@@ -37,6 +43,7 @@ impl RenamerState {
     pub fn new(secrets: Arc<LayeredStore>, history_path: PathBuf) -> Self {
         Self {
             session: Arc::new(Mutex::new(Session::with_history(history_path.clone()))),
+            upload_session: Arc::new(Mutex::new(Session::for_upload())),
             history_path,
             secrets,
             client: Mutex::new(None),
@@ -83,16 +90,32 @@ impl RenamerState {
         }
     }
 
-    async fn snapshot(&self) -> Snapshot {
+    /// The renamer's session, or the «Subir» tab's with `scope: "upload"`.
+    pub(crate) fn session(&self, scope: Option<&str>) -> Res<&Arc<Mutex<Session>>> {
+        match scope {
+            None | Some("renamer") => Ok(&self.session),
+            Some("upload") => Ok(&self.upload_session),
+            Some(_) => Err("invalid_scope".into()),
+        }
+    }
+
+    pub(crate) async fn snapshot_of(&self, scope: Option<&str>) -> Res<Snapshot> {
         let keys = self.keys_view();
-        let s = self.session.lock().await;
-        Snapshot {
+        let s = self.session(scope)?.lock().await;
+        Ok(Snapshot {
             items: s.views(),
             options: s.options.clone(),
             can_undo: s.can_undo(),
             keys,
             mediainfo_library: mediainfo::ffi::library_path(),
             mediainfo_version: mediainfo::ffi::version(),
+        })
+    }
+
+    async fn snapshot(&self) -> Snapshot {
+        match self.snapshot_of(None).await {
+            Ok(s) => s,
+            Err(_) => unreachable!("the renamer scope always exists"),
         }
     }
 }
@@ -132,8 +155,8 @@ fn absolute(p: &str) -> Res<PathBuf> {
 }
 
 #[tauri::command]
-pub async fn mr_state(st: State<'_, RenamerState>) -> Res<Snapshot> {
-    Ok(st.snapshot().await)
+pub async fn mr_state(st: State<'_, RenamerState>, scope: Option<String>) -> Res<Snapshot> {
+    st.snapshot_of(scope.as_deref()).await
 }
 
 #[tauri::command]
@@ -141,34 +164,44 @@ pub async fn mr_scan(
     st: State<'_, RenamerState>,
     paths: Vec<String>,
     mode: ScanMode,
+    scope: Option<String>,
 ) -> Res<Snapshot> {
     let paths = paths.iter().map(|p| absolute(p)).collect::<Res<Vec<_>>>()?;
-    let session = Arc::clone(&st.session);
+    let session = Arc::clone(st.session(scope.as_deref())?);
     tauri::async_runtime::spawn_blocking(move || session.blocking_lock().scan(&paths, mode))
         .await
         .map_err(err)?;
-    Ok(st.snapshot().await)
+    st.snapshot_of(scope.as_deref()).await
 }
 
 #[tauri::command]
-pub async fn mr_clear(st: State<'_, RenamerState>) -> Res<Snapshot> {
-    st.session.lock().await.clear();
-    Ok(st.snapshot().await)
+pub async fn mr_clear(st: State<'_, RenamerState>, scope: Option<String>) -> Res<Snapshot> {
+    st.session(scope.as_deref())?.lock().await.clear();
+    st.snapshot_of(scope.as_deref()).await
 }
 
 #[tauri::command]
-pub async fn mr_remove(st: State<'_, RenamerState>, ids: Vec<u32>) -> Res<Snapshot> {
-    st.session.lock().await.remove(&ids);
-    Ok(st.snapshot().await)
+pub async fn mr_remove(
+    st: State<'_, RenamerState>,
+    ids: Vec<u32>,
+    scope: Option<String>,
+) -> Res<Snapshot> {
+    st.session(scope.as_deref())?.lock().await.remove(&ids);
+    st.snapshot_of(scope.as_deref()).await
 }
 
 #[tauri::command]
-pub async fn mr_identify(st: State<'_, RenamerState>, ids: Vec<u32>) -> Res<Snapshot> {
+pub async fn mr_identify(
+    st: State<'_, RenamerState>,
+    ids: Vec<u32>,
+    scope: Option<String>,
+) -> Res<Snapshot> {
+    let session = st.session(scope.as_deref())?;
     let client = st.client().await?;
-    Session::identify(&st.session, &client, &ids)
+    Session::identify(session, &client, &ids)
         .await
         .map_err(err)?;
-    Ok(st.snapshot().await)
+    st.snapshot_of(scope.as_deref()).await
 }
 
 #[tauri::command]
@@ -178,12 +211,14 @@ pub async fn mr_search(
     kind: MediaKind,
     query: String,
     year: Option<i32>,
+    scope: Option<String>,
 ) -> Res<Snapshot> {
+    let session = st.session(scope.as_deref())?;
     let client = st.client().await?;
-    Session::search(&st.session, &client, id, kind, &query, year.unwrap_or(0))
+    Session::search(session, &client, id, kind, &query, year.unwrap_or(0))
         .await
         .map_err(err)?;
-    Ok(st.snapshot().await)
+    st.snapshot_of(scope.as_deref()).await
 }
 
 #[tauri::command]
@@ -191,12 +226,14 @@ pub async fn mr_choose(
     st: State<'_, RenamerState>,
     ids: Vec<u32>,
     candidate: Candidate,
+    scope: Option<String>,
 ) -> Res<Snapshot> {
+    let session = st.session(scope.as_deref())?;
     let client = st.client().await?;
-    Session::choose(&st.session, &client, &ids, candidate)
+    Session::choose(session, &client, &ids, candidate)
         .await
         .map_err(err)?;
-    Ok(st.snapshot().await)
+    st.snapshot_of(scope.as_deref()).await
 }
 
 #[tauri::command]
@@ -205,15 +242,27 @@ pub async fn mr_set_episode(
     id: u32,
     season: i32,
     episodes: Vec<i32>,
+    scope: Option<String>,
 ) -> Res<Snapshot> {
-    st.session.lock().await.set_episode(id, season, episodes);
-    Ok(st.snapshot().await)
+    st.session(scope.as_deref())?
+        .lock()
+        .await
+        .set_episode(id, season, episodes);
+    st.snapshot_of(scope.as_deref()).await
 }
 
 #[tauri::command]
-pub async fn mr_set_kind(st: State<'_, RenamerState>, id: u32, kind: MediaKind) -> Res<Snapshot> {
-    st.session.lock().await.set_kind(id, kind);
-    Ok(st.snapshot().await)
+pub async fn mr_set_kind(
+    st: State<'_, RenamerState>,
+    id: u32,
+    kind: MediaKind,
+    scope: Option<String>,
+) -> Res<Snapshot> {
+    st.session(scope.as_deref())?
+        .lock()
+        .await
+        .set_kind(id, kind);
+    st.snapshot_of(scope.as_deref()).await
 }
 
 #[tauri::command]

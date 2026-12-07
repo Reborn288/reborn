@@ -36,6 +36,8 @@ export function installMocks() {
     version: 1, language: "es",
     usenet_profiles: joined
       ? [{ name: "destino", host: "news.vipernews.com", port: 563, tls: true, username: "demo", max_connections: 40, usage_percent: 75, newsgroups: ["alt.binaries.flowed"], segment_size: 716800, ca_pem: null, role: "upload" },
+         { name: "subida2", host: "news.newshosting.com", port: 563, tls: true, username: "demo3", max_connections: 30, usage_percent: 50, newsgroups: ["alt.binaries.flowed"], segment_size: 716800, ca_pem: null, role: "upload" },
+         { name: "origen", host: "news.usenetexpress.com", port: 563, tls: true, username: "demo4", max_connections: 20, usage_percent: 50, newsgroups: [], segment_size: 716800, ca_pem: null, role: "download" },
          { name: "comprobador", host: "news.eweka.nl", port: 563, tls: true, username: "demo2", max_connections: 20, usage_percent: 50, newsgroups: [], segment_size: 716800, ca_pem: null, role: "checker" }]
       : [],
     active_usenet_profile: joined ? "destino" : null,
@@ -43,11 +45,18 @@ export function installMocks() {
     schedule: forced === "cap" ? { stop_after_upload: 500e9 } : {}, coordinator: { enabled: joined, url: joined ? "https://coord.example" : null, worker_id: joined ? "w1" : null, consent_at: null },
     output_dir: null, nick: "zeta", source: joined ? "alldebrid" : null, source_usenet_profile: null,
   };
-  // «Renombrador multimedia»: a small in-memory session with sample items.
+  // «Renombrador multimedia»: a small in-memory session with sample items;
+  // the «Subir» tab has its own list (`scope: "upload"`).
   const mr = renamerMock();
+  const mrUpload = renamerMock();
+  const uploadsMock = uploadMock(mrUpload);
   const t0 = Date.now();
   mockIPC((cmd, args) => {
-    if (cmd.startsWith("mr_") || cmd === "plugin:dialog|open") return mr(cmd, args as Record<string, unknown>);
+    if (cmd.startsWith("mr_") || cmd === "plugin:dialog|open") {
+      const a = (args ?? {}) as Record<string, unknown>;
+      return (a.scope === "upload" ? mrUpload : mr)(cmd, a);
+    }
+    if (cmd.startsWith("up_")) return uploadsMock(cmd, (args ?? {}) as Record<string, unknown>);
     const el = (Date.now() - t0) / 1000;
     const now = Math.floor(Date.now() / 1000);
     switch (cmd) {
@@ -200,6 +209,49 @@ function renamerMock() {
       }
       case "mr_history": return structuredClone(history.slice(0, Number(a?.limit ?? 100)));
       default: return state();
+    }
+  };
+}
+
+/** «Subir»: uploads advance at ~400 MB/s after a short wait in the queue. */
+function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown) {
+  type Up = { id: string; title: string; files: { name: string; folder: string[]; size: number }[]; total_bytes: number; started: number; cancelled: boolean; created_at: number };
+  let list: Up[] = [];
+  let n = 0;
+  const view = (u: Up) => {
+    const el = (Date.now() - u.started) / 1000;
+    const sent = Math.max(0, Math.min(u.total_bytes, (el - 2) * 400e6));
+    const state = u.cancelled ? "cancelled" : el < 2 ? "queued" : sent >= u.total_bytes ? "done" : "running";
+    return {
+      id: u.id, title: u.title, files: u.files, total_bytes: u.total_bytes, state,
+      progress: { total_bytes: u.total_bytes, total_segments: 0, bytes_downloaded: sent, bytes_uploaded: sent, bytes_confirmed: sent, segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: state === "running" ? 30 : 0 },
+      nzb_path: state === "done" ? `/Users/demo/Library/Application Support/reborn/nzb/${u.title}.nzb` : null,
+      manifest_path: state === "done" ? `/Users/demo/Library/Application Support/reborn/nzb/${u.title}.manifest.json` : null,
+      error: null, warnings: [], created_at: u.created_at, finished_at: state === "done" ? u.created_at : null,
+    };
+  };
+  return (cmd: string, a: Record<string, unknown>) => {
+    switch (cmd) {
+      case "up_start": {
+        const st = mr("mr_state", {}) as { items: { id: number; kind: string; status: string; proposed: string | null; title: string; chosen: { title: string; year: number } | null; details: { size: number } }[] };
+        const started: number[] = [];
+        const failed: [number, string][] = [];
+        for (const id of a.ids as number[]) {
+          const it = st.items.find((i) => i.id === id);
+          if (!it || it.status !== "ready" || !it.proposed) { failed.push([id, "not_ready"]); continue; }
+          const name = it.proposed.split("/").pop()!;
+          const stem = name.replace(/\.[^.]+$/, "");
+          const show = it.chosen ? `${it.chosen.title} (${it.chosen.year}) [tvdbid=412]` : it.title;
+          const folder = it.kind === "tv" ? [show, "Temporada 2 1080p"] : [];
+          list.push({ id: `u${++n}`, title: it.kind === "tv" ? `${show} - ${stem}` : stem, files: [{ name, folder, size: it.details.size }], total_bytes: it.details.size, started: Date.now(), cancelled: false, created_at: Math.floor(Date.now() / 1000) });
+          started.push(id);
+        }
+        return { started, failed, state: mr("mr_remove", { ids: started }) };
+      }
+      case "up_list": return list.map(view).reverse();
+      case "up_cancel": { const u = list.find((x) => x.id === a.id); if (u) u.cancelled = true; return !!u; }
+      case "up_dismiss": { const before = list.length; list = list.filter((x) => x.id !== a.id || ["queued", "running"].includes(view(x).state)); return list.length !== before; }
+      default: return null;
     }
   };
 }

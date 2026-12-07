@@ -1,3 +1,4 @@
+import { Settings2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Card, Field, Logo, PasswordInput } from "./components/ui";
@@ -7,11 +8,13 @@ import { ipc, isWeb, onAuthenticationRequired, webLogin, webLogout, webSession, 
 import Dashboard from "./pages/Dashboard";
 import MediaRenamer from "./pages/MediaRenamer";
 import SettingsSheet from "./pages/SettingsSheet";
+import Upload from "./pages/Upload";
 import Setup from "./pages/Setup";
 
-type Tab = "collaborate" | "renamer";
+type Tab = "collaborate" | "upload" | "renamer";
 
-/** Top tab bar: the collaboration flow and the independent media renamer. */
+/** Top tab bar: the collaboration flow, uploading your own files and the
+ * independent media renamer, plus the global settings. */
 function Tabs({
   tab,
   onTab,
@@ -19,6 +22,7 @@ function Tabs({
   showLogout,
   ov,
   onRecheck,
+  onSettings,
 }: {
   tab: Tab;
   onTab: (t: Tab) => void;
@@ -26,9 +30,10 @@ function Tabs({
   showLogout: boolean;
   ov: Overview;
   onRecheck: () => void;
+  onSettings: () => void;
 }) {
   const { t } = useTranslation();
-  const tabs: Tab[] = isWeb() ? ["collaborate"] : ["collaborate", "renamer"];
+  const tabs: Tab[] = isWeb() ? ["collaborate"] : ["collaborate", "upload", "renamer"];
   return (
     <nav className="sticky top-0 z-30 border-b border-line bg-card/90 backdrop-blur">
       <div className="mx-auto flex w-full max-w-6xl items-center gap-1 px-4 py-1.5 sm:px-6" role="tablist">
@@ -49,6 +54,9 @@ function Tabs({
         ))}
         <div className="ml-auto flex items-center gap-2">
           <UpdateButton status={ov.update_status} version={ov.app_version} onUpdated={onRecheck} />
+          <Button variant="ghost" className="h-8 px-3 text-xs" icon={<Settings2 size={15} />} onClick={onSettings}>
+            {t("settings.title")}
+          </Button>
           {isWeb() && showLogout && <Button variant="ghost" className="h-8 px-3 text-xs" onClick={onLogout}>{t("web.logout")}</Button>}
         </div>
       </div>
@@ -62,6 +70,8 @@ export default function App() {
   const [ov, setOv] = useState<Overview | null>(null);
   const [setup, setSetup] = useState(false);
   const [settings, setSettings] = useState<{ open: boolean; focus: FixTarget }>({ open: false, focus: null });
+  // bumped when the settings close, so pages reload what may have changed
+  const [settingsVersion, setSettingsVersion] = useState(0);
   const [auth, setAuth] = useState<"checking" | "login" | "authenticated" | "unavailable">(isWeb() ? "checking" : "authenticated");
   const [loginError, setLoginError] = useState("");
   const [password, setPassword] = useState("");
@@ -102,6 +112,10 @@ export default function App() {
     const i = setInterval(() => { if (active) refresh().catch(() => {}); }, 2000);
     return () => { active = false; clearInterval(i); };
   }, [auth, refresh]);
+  // Joining from the settings can complete the setup.
+  useEffect(() => {
+    if (ov?.setup_complete && setup) setSetup(false);
+  }, [ov?.setup_complete, setup]);
   // Leaving the coordinator (from the settings) brings the setup back.
   useEffect(() => {
     if (ov && !ov.coordinator_joined && !setup) {
@@ -157,8 +171,15 @@ export default function App() {
     </div>
   );
   if (!ov) return null;
+  const openSettings = (focus: FixTarget = null) => setSettings({ open: true, focus });
+  const closeSettings = () => {
+    setSettings({ open: false, focus: null });
+    setSettingsVersion((v) => v + 1);
+    refresh().catch(() => {});
+  };
   let body;
-  if (tab === "renamer" && !isWeb()) body = <MediaRenamer />;
+  if (tab === "renamer" && !isWeb()) body = <MediaRenamer onSettings={openSettings} settingsVersion={settingsVersion} />;
+  else if (tab === "upload" && !isWeb()) body = <Upload ov={ov} onSettings={openSettings} settingsVersion={settingsVersion} />;
   else if (setup)
     body = (
       <Setup
@@ -170,17 +191,12 @@ export default function App() {
         }}
       />
     );
-  else
-    body = (
-      <>
-        <Dashboard ov={ov} onSettings={(focus) => setSettings({ open: true, focus: focus ?? null })} />
-        <SettingsSheet ov={ov} open={settings.open} focus={settings.focus} onRecheck={refresh} onClose={() => (setSettings({ open: false, focus: null }), refresh())} />
-      </>
-    );
+  else body = <Dashboard ov={ov} onSettings={(focus) => openSettings(focus ?? null)} onChanged={refresh} />;
   return (
     <>
-      <Tabs tab={tab} onTab={setTab} showLogout={passwordRequired} onLogout={logOut} ov={ov} onRecheck={refresh} />
+      <Tabs tab={tab} onTab={setTab} showLogout={passwordRequired} onLogout={logOut} ov={ov} onRecheck={refresh} onSettings={() => openSettings()} />
       {body}
+      <SettingsSheet ov={ov} open={settings.open} focus={settings.focus} onRecheck={refresh} onClose={closeSettings} />
     </>
   );
 }

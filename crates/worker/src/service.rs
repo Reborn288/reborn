@@ -1,6 +1,7 @@
 //! Local worker controls shared by the desktop and browser interfaces.
 
 use crate::config::{Paths, SourceKind, UsenetProfile};
+use crate::local_upload::{LocalJob, LocalUploadView, LocalUploads};
 use crate::runner::{self, RunObserver, WorkerContext};
 use crate::secrets::{LayeredStore, SecretStore, names};
 use crate::{WorkerConfig, coordinated};
@@ -29,6 +30,7 @@ pub struct LocalService {
     worker_parked: Arc<AtomicBool>,
     updater: Arc<reborn_updater::Updater>,
     updater_stop: CancellationToken,
+    local_uploads: Arc<LocalUploads>,
 }
 
 #[derive(Default)]
@@ -113,6 +115,7 @@ impl LocalService {
             worker_parked: Arc::new(AtomicBool::new(false)),
             updater,
             updater_stop: CancellationToken::new(),
+            local_uploads: Arc::default(),
         })
     }
 
@@ -144,9 +147,29 @@ impl LocalService {
 
     pub async fn shutdown(&self) {
         self.updater_stop.cancel();
+        self.local_uploads.cancel_all();
         let mut lifecycle = self.operations.lock().await;
         lifecycle.closed = true;
         lifecycle.stop().await;
+    }
+
+    /// Queues an upload of local files («Subir» tab). Needs only a Usenet
+    /// upload account: no origin, and the worker loop need not be running.
+    pub async fn upload_local(&self, job: LocalJob) -> Res<String> {
+        let ctx = self.ctx.read().await.clone();
+        self.local_uploads.start(ctx, job).map_err(err)
+    }
+
+    pub fn local_uploads(&self) -> Vec<LocalUploadView> {
+        self.local_uploads.list()
+    }
+
+    pub fn local_upload_cancel(&self, id: &str) -> bool {
+        self.local_uploads.cancel(id)
+    }
+
+    pub fn local_upload_dismiss(&self, id: &str) -> bool {
+        self.local_uploads.dismiss(id)
     }
 
     pub async fn update_status(&self) -> Res<reborn_updater::UpdateStatus> {

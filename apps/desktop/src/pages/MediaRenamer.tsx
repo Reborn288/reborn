@@ -3,12 +3,13 @@
 import { AlertTriangle, ArrowRight, CheckCircle2, Clapperboard, FilePlus2, FolderPlus, History, KeyRound, RotateCcw, RotateCw, Search, Settings2, Sparkles, Trash2, Tv, Wand2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button, Field, Input, Notice, PasswordInput, Section, Sheet, Switch } from "../components/ui";
-import { formatBytes, pickPaths, renamer, type Candidate, type MediaKind, type RenameHistoryEntry, type RenameItem, type RenamerState, type RenameStatus, type ScanMode } from "../lib/ipc";
+import { Button, Field, Input, Notice, Section, Sheet, Switch } from "../components/ui";
+import type { FixTarget } from "../lib/errors";
+import { formatBytes, pickPaths, renamer, type Candidate, type MediaKind, type RenameHistoryEntry, type RenameItem, type RenamerApi, type RenamerState, type RenameStatus, type ScanMode } from "../lib/ipc";
 
-const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
+export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 
-const statusTone: Record<RenameStatus, string> = {
+export const statusTone: Record<RenameStatus, string> = {
   ready: "bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:ring-emerald-900/60",
   renamed: "bg-violet-50 text-violet-700 ring-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:ring-violet-900/60",
   unchanged: "bg-field text-muted ring-line",
@@ -19,7 +20,7 @@ const statusTone: Record<RenameStatus, string> = {
 };
 
 /** Text for a backend problem code (`exists`, `missing_key:TMDB`, `network: …`). */
-function useProblem() {
+export function useProblem() {
   const { t } = useTranslation();
   return useCallback(
     (code: string | null | undefined): string | null => {
@@ -36,28 +37,28 @@ function useProblem() {
   );
 }
 
-function errorText(e: unknown): string {
+export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
 }
 
-function StatusBadge({ status }: { status: RenameStatus }) {
+export function StatusBadge({ status }: { status: RenameStatus }) {
   const { t } = useTranslation();
   return <span className={cx("inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1", statusTone[status])}>{t(`renamer.status.${status}`)}</span>;
 }
 
-function techLine(it: RenameItem): string {
+export function techLine(it: RenameItem): string {
   const d = it.details;
   const audio = d.audio.map((a) => [a.codec, a.channels, a.language].filter(Boolean).join(" ")).join(" · ");
   return [d.video_format, d.video_codec, d.hdr, audio].filter(Boolean).join(" · ");
 }
 
-function matchLine(c: Candidate | null): string {
+export function matchLine(c: Candidate | null): string {
   if (!c) return "";
   const id = c.provider === "tvdb" ? `TheTVDB ${c.id}` : `TMDB ${c.id}`;
   return `${c.title}${c.year ? ` (${c.year})` : ""} · ${id}`;
 }
 
-export default function MediaRenamer() {
+export default function MediaRenamer({ onSettings, settingsVersion = 0 }: { onSettings?: (focus: FixTarget) => void; settingsVersion?: number }) {
   const { t } = useTranslation();
   const problem = useProblem();
   const [st, setSt] = useState<RenamerState | null>(null);
@@ -71,9 +72,10 @@ export default function MediaRenamer() {
   const [settings, setSettings] = useState(false);
   const [confirm, setConfirm] = useState<number[] | null>(null);
 
+  // reloaded when the global settings close (the keys may have changed)
   useEffect(() => {
     renamer.state().then(setSt).catch((e) => setMessage({ tone: "bad", text: errorText(e) }));
-  }, []);
+  }, [settingsVersion]);
 
   const run = useCallback(
     async (label: string, f: () => Promise<RenamerState | void>) => {
@@ -158,13 +160,13 @@ export default function MediaRenamer() {
             {t("renamer.history.button")}
           </Button>
           <Button variant="ghost" icon={<Settings2 size={16} />} onClick={() => setSettings(true)}>
-            {t("renamer.settings")}
+            {t("renamer.options.button")}
           </Button>
         </div>
       </header>
 
       {noKeys && (
-        <Notice tone="warn" action={<Button variant="secondary" className="h-8 px-3 text-xs" icon={<KeyRound size={14} />} onClick={() => setSettings(true)}>{t("renamer.settings")}</Button>}>
+        <Notice tone="warn" action={<Button variant="secondary" className="h-8 px-3 text-xs" icon={<KeyRound size={14} />} onClick={() => onSettings?.("metadata")}>{t("settings.title")}</Button>}>
           {t("renamer.problem.missing_key", { p: "TMDB / TheTVDB" })}
         </Notice>
       )}
@@ -326,18 +328,24 @@ export default function MediaRenamer() {
   );
 }
 
-function ItemSheet({
+export function ItemSheet({
   item,
   busy,
   onClose,
   run,
   onRename,
+  api = renamer,
+  action,
 }: {
   item: RenameItem | null;
   busy: string | null;
   onClose: () => void;
   run: (label: string, f: () => Promise<RenamerState | void>) => Promise<void>;
   onRename: (id: number) => void;
+  /** Commands to use (the «Subir» tab passes its own list). */
+  api?: RenamerApi;
+  /** Main button (default: rename this item). */
+  action?: { label: string; icon: React.ReactNode };
 }) {
   const { t } = useTranslation();
   const problem = useProblem();
@@ -365,11 +373,11 @@ function ItemSheet({
     await run("choose", async () => {
       let ids = [item.id];
       if (c.kind === "tv" && applyShow) {
-        const s = await renamer.state();
+        const s = await api.state();
         ids = s.items.filter((i) => i.kind === "tv" && i.title.toLowerCase() === item.title.toLowerCase() && i.year === item.year && i.status !== "renamed").map((i) => i.id);
         if (!ids.includes(item.id)) ids.push(item.id);
       }
-      return renamer.choose(ids, c);
+      return api.choose(ids, c);
     });
   }
 
@@ -380,11 +388,11 @@ function ItemSheet({
       title={t("renamer.detail.title")}
       footer={
         <div className="flex items-center justify-between gap-2">
-          <Button variant="ghost" icon={<Trash2 size={16} />} onClick={() => run("remove", () => renamer.remove([item.id])).then(onClose)}>
+          <Button variant="ghost" icon={<Trash2 size={16} />} onClick={() => run("remove", () => api.remove([item.id])).then(onClose)}>
             {t("renamer.remove")}
           </Button>
-          <Button icon={<Wand2 size={16} />} disabled={item.status !== "ready" || !!busy} onClick={() => onRename(item.id)}>
-            {t("renamer.detail.renameThis")}
+          <Button icon={action?.icon ?? <Wand2 size={16} />} disabled={item.status !== "ready" || !!busy} onClick={() => onRename(item.id)}>
+            {action?.label ?? t("renamer.detail.renameThis")}
           </Button>
         </div>
       }
@@ -424,7 +432,7 @@ function ItemSheet({
               type="button"
               onClick={() => {
                 setKind(k);
-                if (k !== item.kind) run("kind", () => renamer.setKind(item.id, k));
+                if (k !== item.kind) run("kind", () => api.setKind(item.id, k));
               }}
               className={cx("rounded-lg px-2.5 py-1 font-medium", item.kind === k ? "bg-violet-600 text-white" : "bg-field text-muted hover:text-ink")}
             >
@@ -446,7 +454,7 @@ function ItemSheet({
           className="flex gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            run("search", () => renamer.search(item.id, kind, query, year ? Number(year) : null));
+            run("search", () => api.search(item.id, kind, query, year ? Number(year) : null));
           }}
         >
           <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("renamer.detail.searchPh")} aria-label={t("renamer.detail.search")} />
@@ -495,7 +503,7 @@ function ItemSheet({
                 .split(/[,\s]+/)
                 .map((x) => parseInt(x, 10))
                 .filter((x) => Number.isFinite(x) && x >= 0);
-              run("episode", () => renamer.setEpisode(item.id, parseInt(season || "-1", 10), eps));
+              run("episode", () => api.setEpisode(item.id, parseInt(season || "-1", 10), eps));
             }}
           >
             <Field label={t("renamer.detail.season")} className="w-24">
@@ -526,40 +534,6 @@ function ItemSheet({
   );
 }
 
-function KeyField({ kind, label, hint, saved, onState }: { kind: "tmdb" | "tvdb" | "tvdb_pin"; label: string; hint?: string; saved: boolean; onState: (s: RenamerState) => void }) {
-  const { t } = useTranslation();
-  const [value, setValue] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  async function save(v: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      onState(await renamer.setKey(kind, v));
-      setValue("");
-    } catch (e) {
-      setError(errorText(e) === "invalid_key" ? t("renamer.keys.invalid") : errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <Field label={label} hint={saved ? t("renamer.keys.kept") : hint} error={error}>
-      <div className="flex gap-2">
-        <div className="flex-1">
-          <PasswordInput value={value} onChange={(e) => setValue(e.target.value)} placeholder={saved ? "••••••••" : ""} />
-        </div>
-        <Button variant="secondary" loading={busy} disabled={!value.trim()} onClick={() => save(value)}>
-          {t("renamer.keys.save")}
-        </Button>
-        {saved && (
-          <Button variant="ghost" disabled={busy} onClick={() => save("")} aria-label={t("renamer.keys.removeKey")} icon={<Trash2 size={16} />} />
-        )}
-      </div>
-    </Field>
-  );
-}
-
 function SettingsPanel({ open, state, onClose, onState }: { open: boolean; state: RenamerState; onClose: () => void; onState: (s: RenamerState) => void }) {
   const { t } = useTranslation();
   const opts = state.options;
@@ -567,13 +541,8 @@ function SettingsPanel({ open, state, onClose, onState }: { open: boolean; state
     onState(await renamer.setOptions({ ...opts, ...o }));
   }
   return (
-    <Sheet open={open} onClose={onClose} title={t("renamer.settings")}>
-      <Section title={t("renamer.keys.title")} icon={<KeyRound size={16} />}>
-        <p className="text-xs text-muted">{t("renamer.keys.text")}</p>
-        <KeyField kind="tmdb" label={t("renamer.keys.tmdb")} hint={t("renamer.keys.tmdbHint")} saved={state.keys.tmdb} onState={onState} />
-        <KeyField kind="tvdb" label={t("renamer.keys.tvdb")} hint={t("renamer.keys.tvdbHint")} saved={state.keys.tvdb} onState={onState} />
-        <KeyField kind="tvdb_pin" label={t("renamer.keys.pin")} saved={state.keys.tvdb_pin} onState={onState} />
-      </Section>
+    <Sheet open={open} onClose={onClose} title={t("renamer.options.button")}>
+      <p className="text-xs text-muted">{t("renamer.options.keysMoved")}</p>
       <Section title={t("renamer.options.title")} icon={<Tv size={16} />}>
         <Switch checked={opts.tv_organize} onChange={(v) => setOptions({ tv_organize: v })} label={t("renamer.options.organize")} hint={t("renamer.options.organizeHint")} />
         {opts.tv_organize && (

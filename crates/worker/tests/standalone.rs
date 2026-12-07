@@ -371,3 +371,138 @@ async fn wrong_announced_size_uses_the_server_size() {
         .unwrap();
     assert_eq!(d.sha256, synthetic::sha256_hex(71, size));
 }
+
+#[tokio::test]
+async fn local_files_to_nzb_named_after_the_title() {
+    use reborn_worker::local_upload::{LocalFile, LocalJob, LocalUploadState, LocalUploads};
+    let e = env(Default::default()).await;
+    let src = tempfile::tempdir().unwrap();
+    let video = src.path().join("dark.s02e08.1080p.mkv");
+    std::fs::write(&video, synthetic::bytes(7, 0, 345_678)).unwrap();
+    let subs = src.path().join("dark.s02e08.es.srt");
+    std::fs::write(&subs, b"1\n00:00:01,000 --> 00:00:02,000\nHola\n").unwrap();
+    let folder = vec!["Dark (2017)".to_string(), "Temporada 2".to_string()];
+    let job = LocalJob {
+        title: "Dark (2017) - S02E08 - Fin y principio".into(),
+        files: vec![
+            LocalFile {
+                path: video.clone(),
+                name: "Dark (2017) - S02E08 - Fin y principio.mkv".into(),
+                folder: folder.clone(),
+            },
+            LocalFile {
+                path: subs.clone(),
+                name: "Dark (2017) - S02E08 - Fin y principio.spa.srt".into(),
+                folder: folder.clone(),
+            },
+        ],
+        account: None,
+    };
+
+    let r = e
+        .ctx
+        .run_local(&job, &TransferControl::new(), None, 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        r.nzb_path.file_name().unwrap(),
+        "Dark (2017) - S02E08 - Fin y principio.nzb"
+    );
+    // published names stay random: the NZB never carries the title
+    let xml = std::fs::read_to_string(&r.nzb_path).unwrap();
+    assert!(!xml.contains("Dark") && !xml.contains("dark"));
+    let manifest: reborn_transfer::naming::Manifest =
+        serde_json::from_slice(&std::fs::read(&r.manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest.files.len(), 2);
+    assert_eq!(
+        manifest.files[0].original_name,
+        "Dark (2017) - S02E08 - Fin y principio.mkv"
+    );
+    assert_eq!(manifest.files[0].path, folder);
+    assert_eq!(manifest.files[0].sha256, synthetic::sha256_hex(7, 345_678));
+    let nzb = Nzb::parse(xml.as_bytes()).unwrap();
+    let nntp = e.ctx.nntp_config(e.ctx.profile().unwrap()).unwrap();
+    let video_entry = nzb
+        .files
+        .iter()
+        .find(|f| f.subject.contains(&manifest.files[0].publish_name))
+        .unwrap();
+    let d = reborn_transfer::verify::download_file(&nntp, video_entry, None)
+        .await
+        .unwrap();
+    assert_eq!(d.sha256, synthetic::sha256_hex(7, 345_678));
+
+    // the same files again: same job, nothing posted twice
+    let posts = e.nntp.article_count();
+    let r2 = e
+        .ctx
+        .run_local(&job, &TransferControl::new(), None, 3)
+        .await
+        .unwrap();
+    assert_eq!(r2.job_id, r.job_id);
+    assert_eq!(r2.nzb_path, r.nzb_path);
+    assert_eq!(e.nntp.article_count(), posts);
+
+    // through the queue the UI uses
+    let ctx = Arc::new(e.ctx);
+    let uploads = Arc::new(LocalUploads::default());
+    let id = uploads.start(Arc::clone(&ctx), job.clone()).unwrap();
+    assert_eq!(id, r.job_id);
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    let list = uploads.list();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].state, LocalUploadState::Done, "{:?}", list[0].error);
+    assert_eq!(list[0].total_bytes, 345_678 + 37);
+    assert!(
+        list[0]
+            .nzb_path
+            .as_deref()
+            .unwrap()
+            .ends_with("Fin y principio.nzb")
+    );
+    assert!(uploads.dismiss(&id));
+    assert!(uploads.list().is_empty());
+
+    // with one chosen account: its own job, posted with that account
+    let mut chosen = job.clone();
+    chosen.account = Some("main".into());
+    let id2 = uploads.start(Arc::clone(&ctx), chosen.clone()).unwrap();
+    assert_ne!(id2, id);
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    let list = uploads.list();
+    assert_eq!(list[0].state, LocalUploadState::Done, "{:?}", list[0].error);
+    assert_eq!(list[0].account.as_deref(), Some("main"));
+    // an account that is not an upload account is refused before starting
+    chosen.account = Some("missing".into());
+    assert!(matches!(
+        uploads.start(Arc::clone(&ctx), chosen),
+        Err(WorkerError::NotConfigured(_))
+    ));
+}
+
+#[tokio::test]
+async fn local_upload_needs_an_upload_account() {
+    use reborn_worker::local_upload::{LocalFile, LocalJob, LocalUploads};
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("a.mkv");
+    std::fs::write(&f, b"data").unwrap();
+    let ctx = WorkerContext::open(
+        Paths::under(dir.path()),
+        WorkerConfig::default(),
+        Arc::new(MemorySecretStore::default()),
+    )
+    .unwrap();
+    let job = LocalJob {
+        title: "A".into(),
+        files: vec![LocalFile {
+            path: f,
+            name: "A.mkv".into(),
+            folder: vec![],
+        }],
+        account: None,
+    };
+    let err = Arc::new(LocalUploads::default())
+        .start(Arc::new(ctx), job)
+        .unwrap_err();
+    assert!(matches!(err, WorkerError::NotConfigured(_)));
+}

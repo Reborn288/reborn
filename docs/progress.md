@@ -1,6 +1,6 @@
 # Estado del proyecto
 
-Última actualización: 2026-12-06.
+Última actualización: 2026-12-07.
 
 Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real**
 (probado con servicios reales) · **Pendiente** · **Bloqueado**.
@@ -248,6 +248,40 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > - Ranking paginado en el cliente (10 por página sobre el top 50 que manda el coordinador,
 >   «Ir a mi posición» y tu fila fija al final si estás por debajo del 50).
 > - Todo aplica igual en `reborn web` (mismo frontend embebido y mismos comandos).
+
+> **Pestaña «Subir» de la app de escritorio, MVP local (2026-12-07)** — **Simulado**:
+> sube archivos del propio equipo a la cuenta de Usenet del usuario, sin origen (ni AllDebrid
+> ni cuenta NZB), con los nombres normalizados del renombrador. Todavía **no** se avisa al
+> coordinador: el NZB y su manifiesto se quedan en la carpeta de salida.
+> - Identificación: los mismos comandos del renombrador (`mr_*`) con `scope: "upload"` sobre
+>   una segunda sesión (`Session::for_upload`) que nunca renombra en disco; un archivo que ya
+>   tiene su nombre normalizado o cuyo nombre propuesto ya existe se puede subir igual.
+>   `Session::upload_plan` da los nombres (los del renombrador, en su sitio) y las carpetas
+>   lógicas (`[carpeta de la serie, carpeta de la temporada]` en series; ninguna en películas).
+> - Subida: `WorkerContext::run_local` (`crates/worker/src/local_upload.rs`) con
+>   `LocalFileSource` (`crates/providers/src/local.rs`, validadores tamaño + fecha de
+>   modificación) sobre el mismo motor que el resto: nombres aleatorios, saneado de
+>   contenedores, PAR2, checkpoints, comparte los huecos de transferencia, horario y topes.
+>   Id estable por ruta + tamaño + fecha: añadir los mismos archivos reanuda sin repetir artículos.
+>   Salida: `<título>.nzb` y `<título>.manifest.json` (con ` [id corto]` si ese nombre ya es
+>   de otro trabajo). El NZB no lleva el título dentro.
+> - Cola en memoria en `LocalService` (`up_start`, `up_list`, `up_cancel`, `up_dismiss`).
+> - Ajustes globales (botón en la barra superior, en todas las pestañas): cuentas Usenet,
+>   origen, colaboración, claves de TMDB/TheTVDB (antes en el panel del renombrador, que se
+>   queda sólo con sus opciones de renombrado), horario y general. Sin coordinador, la sección
+>   de colaboración permite unirse con el token (`coordinator_join`); sin origen el worker no
+>   arranca, así que unirse sólo inscribe el equipo y no recibe trabajos.
+> - Elección de cuenta con desplegables: en «Subir», «Publicar con» elige una cuenta de subida
+>   para ese envío (`LocalJob.account`, entra en el id) o todas. En «Colaborar», «Origen»
+>   (AllDebrid, una cuenta Usenet de descarga como preferida, o ambos) y «Publicar con»
+>   (ajuste nuevo `collaborate_upload_profile`; si esa cuenta ya no sube, se usan todas, y
+>   las configuraciones antiguas sin el campo siguen igual). Al cambiar el origen, los
+>   papeles inferidos de configuraciones antiguas se escriben explícitos para no alterarlos.
+> - Pruebas: `local_files_to_nzb_named_after_the_title` y `local_upload_needs_an_upload_account`
+>   (worker contra `MockNntp`: descarga y SHA-256, reanudación idempotente, cola),
+>   `upload_session_proposes_names_without_renaming` (renombrador contra `metadata_mock`) y
+>   las unitarias de `local.rs`/`local_upload.rs`. UI revisada con `VITE_MOCK=1`.
+> - **Sin validar con servicios reales** (ni Usenet real ni claves de TMDB/TheTVDB).
 
 > **Renombrador multimedia (pestaña de la app de escritorio, 2026-12-03)** — **Simulado**:
 > renombrado local de películas y series que reproduce tinyMediaManager 3.1.18 con los
@@ -570,5 +604,9 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 - Modo coordinado con más de una transferencia simultánea (el modo
   independiente ya respeta `max_concurrent_jobs`, 1 por defecto; el bucle
   coordinado procesa un trabajo cada vez).
+- Pestaña «Subir»: entregar al coordinador lo subido (endpoint nuevo en
+  Reborn288/reborn-coordinator con metadatos TMDB y entrada `unverified`, compatible con
+  coordinadores ya desplegados), comprobar duplicados con `check-duplicate` antes de subir,
+  persistir la cola entre reinicios y validar con una cuenta de Usenet real.
 - Renombrador multimedia: validar con claves reales de TMDB/TheTVDB y con las
   instalaciones de la release (macOS, Windows y Linux) que la `libmediainfo` incluida carga.

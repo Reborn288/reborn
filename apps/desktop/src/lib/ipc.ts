@@ -251,6 +251,8 @@ export interface WorkerConfig {
   nick?: string | null;
   source?: SourceKind | null;
   source_usenet_profile?: string | null;
+  /** Upload account coordinator jobs post with; null: all of them. */
+  collaborate_upload_profile?: string | null;
 }
 export interface UsenetCheck {
   connected: boolean;
@@ -400,21 +402,57 @@ export interface RenameHistoryEntry {
   warnings: string[];
 }
 
-export const renamer = {
-  state: () => call<RenamerState>("mr_state"),
-  scan: (paths: string[], mode: ScanMode) => call<RenamerState>("mr_scan", { paths, mode }),
-  clear: () => call<RenamerState>("mr_clear"),
-  remove: (ids: number[]) => call<RenamerState>("mr_remove", { ids }),
-  identify: (ids: number[]) => call<RenamerState>("mr_identify", { ids }),
-  search: (id: number, kind: MediaKind, query: string, year: number | null) => call<RenamerState>("mr_search", { id, kind, query, year }),
-  choose: (ids: number[], candidate: Candidate) => call<RenamerState>("mr_choose", { ids, candidate }),
-  setEpisode: (id: number, season: number, episodes: number[]) => call<RenamerState>("mr_set_episode", { id, season, episodes }),
-  setKind: (id: number, kind: MediaKind) => call<RenamerState>("mr_set_kind", { id, kind }),
-  setOptions: (options: RenamerOptions) => call<RenamerState>("mr_set_options", { options }),
-  rename: (ids: number[]) => call<{ report: RenameReport; state: RenamerState }>("mr_rename", { ids }),
-  undo: () => call<{ report: RenameReport; state: RenamerState }>("mr_undo"),
-  history: (limit = 100) => call<RenameHistoryEntry[]>("mr_history", { limit }),
-  setKey: (kind: "tmdb" | "tvdb" | "tvdb_pin", value: string) => call<RenamerState>("mr_set_key", { kind, value }),
+/** The renamer's commands. `scope: "upload"` works on the «Subir» tab's own
+ * list, which only proposes names (nothing is renamed on disk). */
+function renamerApi(scope?: "upload") {
+  const s = scope ? { scope } : {};
+  return {
+    state: () => call<RenamerState>("mr_state", s),
+    scan: (paths: string[], mode: ScanMode) => call<RenamerState>("mr_scan", { paths, mode, ...s }),
+    clear: () => call<RenamerState>("mr_clear", s),
+    remove: (ids: number[]) => call<RenamerState>("mr_remove", { ids, ...s }),
+    identify: (ids: number[]) => call<RenamerState>("mr_identify", { ids, ...s }),
+    search: (id: number, kind: MediaKind, query: string, year: number | null) => call<RenamerState>("mr_search", { id, kind, query, year, ...s }),
+    choose: (ids: number[], candidate: Candidate) => call<RenamerState>("mr_choose", { ids, candidate, ...s }),
+    setEpisode: (id: number, season: number, episodes: number[]) => call<RenamerState>("mr_set_episode", { id, season, episodes, ...s }),
+    setKind: (id: number, kind: MediaKind) => call<RenamerState>("mr_set_kind", { id, kind, ...s }),
+    setOptions: (options: RenamerOptions) => call<RenamerState>("mr_set_options", { options }),
+    rename: (ids: number[]) => call<{ report: RenameReport; state: RenamerState }>("mr_rename", { ids }),
+    undo: () => call<{ report: RenameReport; state: RenamerState }>("mr_undo"),
+    history: (limit = 100) => call<RenameHistoryEntry[]>("mr_history", { limit }),
+    setKey: (kind: "tmdb" | "tvdb" | "tvdb_pin", value: string) => call<RenamerState>("mr_set_key", { kind, value }),
+  };
+}
+export type RenamerApi = ReturnType<typeof renamerApi>;
+export const renamer = renamerApi();
+export const uploadRenamer = renamerApi("upload");
+
+// ---------------------------------------------------------------------------
+// «Subir» (src-tauri/src/upload.rs): local files → Usenet → NZB + manifest
+// in the output folder, with the renamer's names. No origin, no coordinator.
+
+export type LocalUploadState = "queued" | "running" | "done" | "failed" | "cancelled";
+export interface LocalUpload {
+  id: string;
+  title: string;
+  /** Upload account chosen; `null` = every upload account. */
+  account: string | null;
+  files: { name: string; folder: string[]; size: number }[];
+  total_bytes: number;
+  state: LocalUploadState;
+  progress: Progress;
+  nzb_path: string | null;
+  manifest_path: string | null;
+  error: string | null;
+  warnings: string[];
+  created_at: number;
+  finished_at: number | null;
+}
+export const uploads = {
+  start: (ids: number[], account: string | null) => call<{ started: number[]; failed: [number, string][]; state: RenamerState }>("up_start", { ids, account }),
+  list: () => call<LocalUpload[]>("up_list"),
+  cancel: (id: string) => call<boolean>("up_cancel", { id }),
+  dismiss: (id: string) => call<boolean>("up_dismiss", { id }),
 };
 
 /** Native file/folder picker (tauri-plugin-dialog). `null` = cancelled. */

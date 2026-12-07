@@ -150,6 +150,10 @@ pub struct WorkerConfig {
     /// publishing profile (`active_usenet_profile`).
     #[serde(default)]
     pub source_usenet_profile: Option<String>,
+    /// Upload account coordinator jobs are posted with. `None`, or a name
+    /// that is no longer an upload account: all upload accounts at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collaborate_upload_profile: Option<String>,
     /// Obfuscation policy for uploads (D36): per-article NNTP headers and
     /// streaming in-place MKV metadata sanitization.
     #[serde(default)]
@@ -183,6 +187,7 @@ impl Default for WorkerConfig {
             nick: None,
             source: None,
             source_usenet_profile: None,
+            collaborate_upload_profile: None,
             obfuscation: ObfuscationConfig::default(),
             par2: Par2Config::default(),
             auto_update: true,
@@ -379,6 +384,16 @@ impl WorkerConfig {
     /// Profiles that post, the preferred one (`active_usenet_profile`) first.
     pub fn upload_profiles(&self) -> Vec<&UsenetProfile> {
         self.with_role(UsenetRole::uploads, self.active_usenet_profile.as_deref())
+    }
+
+    /// Upload account coordinator jobs post with alone: the one chosen in
+    /// `collaborate_upload_profile` while it still uploads. `None`: all.
+    pub fn collaborate_upload_choice(&self) -> Option<&str> {
+        let name = self.collaborate_upload_profile.as_deref()?;
+        self.upload_profiles()
+            .iter()
+            .any(|p| p.name == name)
+            .then_some(name)
     }
 
     /// Profiles that read for NZB sources, the preferred one
@@ -677,6 +692,17 @@ mod tests {
         let names = |v: Vec<&UsenetProfile>| v.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
         assert_eq!(names(c.upload_profiles()), ["a2", "a1"], "preferred first");
         assert_eq!(names(c.download_profiles()), ["a0", "a2"]);
+        // Collaborating can post with one upload account; a download-only
+        // or missing one falls back to all of them.
+        assert_eq!(c.collaborate_upload_choice(), None);
+        c.collaborate_upload_profile = Some("a1".into());
+        assert_eq!(c.collaborate_upload_choice(), Some("a1"));
+        c.collaborate_upload_profile = Some("a0".into());
+        assert_eq!(c.collaborate_upload_choice(), None);
+        c.collaborate_upload_profile = Some("gone".into());
+        assert_eq!(c.collaborate_upload_choice(), None);
+        c.validate().unwrap();
+        c.collaborate_upload_profile = None;
         // An upload account needs a newsgroup.
         c.usenet_profiles[1].newsgroups.clear();
         assert!(c.validate().is_err());

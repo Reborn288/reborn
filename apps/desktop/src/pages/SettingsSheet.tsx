@@ -1,8 +1,11 @@
-// Settings in a side panel for transfers, collaboration and replica checks.
+// Global settings (top bar, every tab): Usenet accounts, origin, coordinator,
+// metadata keys, transfers and replica checks.
 import { CalendarClock, CloudDownload, Server, ShieldCheck, SlidersHorizontal, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CoordinatorJoin } from "../components/CoordinatorJoin";
 import EnvSecretHelp from "../components/EnvSecretHelp";
+import { MetadataKeys } from "../components/MetadataKeys";
 import { ScheduleForm, browserZone, scheduleDraft, schedulePolicy, type ScheduleDraft } from "../components/ScheduleForm";
 import { accountsFrom, accountsProblem, profilesFrom, UsenetAccounts, type AccountDraft } from "../components/UsenetAccounts";
 import { draftMissing } from "../components/UsenetForm";
@@ -29,7 +32,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   const [msg, setMsg] = useState<{ tone: "good" | "bad" | "warn"; text: string } | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const headless = isWeb() && !ov.keyring_available;
-  const refs = { source: useRef<HTMLDivElement>(null), destination: useRef<HTMLDivElement>(null), token: useRef<HTMLDivElement>(null) };
+  const refs = { source: useRef<HTMLDivElement>(null), destination: useRef<HTMLDivElement>(null), token: useRef<HTMLDivElement>(null), metadata: useRef<HTMLDivElement>(null) };
 
   useEffect(() => {
     if (open) setTab(focus === "checker" ? "checker" : "general");
@@ -258,10 +261,14 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
 
         <div ref={refs.token}>
           <Section title={t("settings.uploader")} icon={<Users size={16} />}>
-            {headless && <EnvSecretHelp name="REBORN_COORDINATOR_TOKEN_FILE" onRecheck={onRecheck} coordinator />}
+            {headless && ov.coordinator_joined && <EnvSecretHelp name="REBORN_COORDINATOR_TOKEN_FILE" onRecheck={onRecheck} coordinator />}
             <Field label={t("settings.nick")} hint={t("setup.token.nickHint")}>
               <Input value={nick} onChange={(e) => setNick(e.target.value)} placeholder="@" maxLength={33} />
             </Field>
+            {!ov.coordinator_joined ? (
+              <CoordinatorJoin ov={ov} nick={nick} headless={headless} onJoined={onRecheck} />
+            ) : (
+            <>
             <div className="flex items-center justify-between gap-3 text-sm">
               <span className="min-w-0">
                 <span className="block text-xs text-muted">{t("settings.coordinator")}</span>
@@ -290,8 +297,16 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
                 {t("settings.leaveConfirm")}
               </Notice>
             )}
+            </>
+            )}
           </Section>
         </div>
+
+        {!isWeb() && (
+          <div ref={refs.metadata}>
+            <MetadataKeys open={open} />
+          </div>
+        )}
 
         <Section title={t("settings.schedule")} icon={<CalendarClock size={16} />}>
           <ScheduleForm value={schedule} onChange={setSchedule} timezone={cfg.schedule?.timezone ?? browserZone()} uploadedSinceReset={sinceReset} onResetCap={resetCap} busy={busy} />

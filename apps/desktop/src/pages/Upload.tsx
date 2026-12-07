@@ -1,0 +1,370 @@
+// «Subir»: pick files or folders, identify them like the media renamer does
+// (TMDB / TheTVDB) and upload them to your own Usenet account with those
+// normalized names. Publication is the same as every other job (random
+// names, sanitized containers, PAR2); the NZB and its private manifest stay
+// in the output folder. No origin (AllDebrid / NZB) and, for now, nothing
+// is sent to the coordinator.
+import { AlertTriangle, ArrowRight, CheckCircle2, Clapperboard, FilePlus2, FolderPlus, KeyRound, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Button, Notice, Section } from "../components/ui";
+import type { FixTarget } from "../lib/errors";
+import { formatBytes, ipc, pickPaths, roleUploads, uploadRenamer as api, uploads, type LocalUpload, type LocalUploadState, type Overview, type RenamerState, type ScanMode, type UsenetProfile } from "../lib/ipc";
+import { cx, errorText, ItemSheet, matchLine, StatusBadge, techLine, useProblem } from "./MediaRenamer";
+
+const ACCOUNT_KEY = "reborn.upload.account";
+
+/** Accounts that post (same inference as the backend for old configs). */
+function uploadAccounts(c: { usenet_profiles: UsenetProfile[]; active_usenet_profile: string | null }): UsenetProfile[] {
+  return c.usenet_profiles.filter((p) => (p.role ? roleUploads(p.role) : p.name === c.active_usenet_profile));
+}
+
+const uploadTone: Record<LocalUploadState, string> = {
+  queued: "bg-field text-muted ring-line",
+  running: "bg-violet-50 text-violet-700 ring-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:ring-violet-900/60",
+  done: "bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:ring-emerald-900/60",
+  failed: "bg-red-50 text-red-700 ring-red-200 dark:bg-red-950/40 dark:text-red-300 dark:ring-red-900/60",
+  cancelled: "bg-field text-muted ring-line",
+};
+
+/** Accounts, coordinator and metadata keys live in the global settings. */
+export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Overview; onSettings: (focus: FixTarget) => void; settingsVersion?: number }) {
+  const { t } = useTranslation();
+  const problem = useProblem();
+  const [st, setSt] = useState<RenamerState | null>(null);
+  const [mode, setMode] = useState<ScanMode>("auto");
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ tone: "good" | "bad" | "info"; text: string } | null>(null);
+  const [openId, setOpenId] = useState<number | null>(null);
+  const [confirm, setConfirm] = useState<number[] | null>(null);
+  const [list, setList] = useState<LocalUpload[]>([]);
+  const [accounts, setAccounts] = useState<UsenetProfile[]>([]);
+  // "" = every upload account (like Collaborate)
+  const [account, setAccount] = useState<string>(() => localStorage.getItem(ACCOUNT_KEY) ?? "");
+
+  useEffect(() => {
+    ipc.getConfig().then((c) => setAccounts(uploadAccounts(c))).catch(() => {});
+  }, [settingsVersion, ov.destination_configured]);
+  // a saved choice that no longer exists falls back to every account
+  const chosen = accounts.some((a) => a.name === account) ? account : "";
+  function chooseAccount(name: string) {
+    setAccount(name);
+    localStorage.setItem(ACCOUNT_KEY, name);
+  }
+
+  // reloaded when the global settings close (the keys may have changed)
+  useEffect(() => {
+    api.state().then(setSt).catch((e) => setMessage({ tone: "bad", text: errorText(e) }));
+  }, [settingsVersion]);
+
+  // live progress: fast while something uploads, slow otherwise
+  const active = list.some((u) => u.state === "queued" || u.state === "running");
+  const refreshList = useCallback(() => uploads.list().then(setList).catch(() => {}), []);
+  useEffect(() => {
+    refreshList();
+    const i = setInterval(refreshList, active ? 1000 : 4000);
+    return () => clearInterval(i);
+  }, [active, refreshList]);
+
+  const run = useCallback(
+    async (label: string, f: () => Promise<RenamerState | void>) => {
+      setBusy(label);
+      setMessage(null);
+      try {
+        const s = await f();
+        if (s) setSt(s);
+      } catch (e) {
+        setMessage({ tone: "bad", text: problem(errorText(e)) ?? errorText(e) });
+      } finally {
+        setBusy(null);
+      }
+    },
+    [problem],
+  );
+
+  const items = useMemo(() => st?.items ?? [], [st]);
+  const readyIds = items.filter((i) => i.status === "ready").map((i) => i.id);
+  const toUpload = [...selected].filter((id) => readyIds.includes(id));
+  const open = items.find((i) => i.id === openId) ?? null;
+
+  useEffect(() => {
+    setSelected((s) => new Set([...s].filter((id) => items.some((i) => i.id === id))));
+  }, [items]);
+
+  async function add(directory: boolean) {
+    const paths = await pickPaths(directory).catch(() => null);
+    if (!paths?.length) return;
+    await run("scan", async () => {
+      const s = await api.scan(paths, mode);
+      const ids = s.items.filter((i) => !i.chosen).map((i) => i.id);
+      if (ids.length && (s.keys.tmdb || s.keys.tvdb)) {
+        setSt(s);
+        setBusy("identify");
+        return api.identify(ids);
+      }
+      return s;
+    });
+  }
+
+  async function doUpload(ids: number[]) {
+    setConfirm(null);
+    await run("upload", async () => {
+      const r = await uploads.start(ids, chosen || null);
+      const failed = r.failed.map(([, code]) => problem(code) ?? code);
+      setMessage(
+        failed.length
+          ? { tone: "bad", text: `${t("upload.started", { n: r.started.length })} ${t("upload.notStarted", { n: failed.length })}: ${[...new Set(failed)].join(" · ")}` }
+          : { tone: "good", text: t("upload.started", { n: r.started.length }) },
+      );
+      setSelected(new Set());
+      await refreshList();
+      return r.state;
+    });
+  }
+
+  if (!st) return null;
+  const noKeys = !st.keys.tmdb && !st.keys.tvdb;
+  const noAccount = !ov.destination_configured;
+
+  return (
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 pt-5 pb-8 sm:px-6">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-lg font-semibold tracking-tight">{t("upload.title")}</h1>
+          <p className="text-[13px] text-muted">{t("upload.subtitle")}</p>
+        </div>
+        {accounts.length > 0 && (
+          <label className="flex items-center gap-2 text-[13px] text-muted">
+            <Server size={15} className="shrink-0" />
+            {t("upload.postWith")}
+            <select
+              value={chosen}
+              onChange={(e) => chooseAccount(e.target.value)}
+              className="h-9 max-w-64 rounded-xl border border-line bg-field px-2 text-sm text-ink focus:border-violet-500 focus:outline-none"
+            >
+              {accounts.length > 1 && <option value="">{t("upload.allAccounts", { n: accounts.length })}</option>}
+              {accounts.map((a) => (
+                <option key={a.name} value={a.name}>
+                  {a.name} · {a.host}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </header>
+
+      {noAccount && (
+        <Notice tone="warn" action={<Button variant="secondary" className="h-8 px-3 text-xs" icon={<Server size={14} />} onClick={() => onSettings("destination")}>{t("upload.account")}</Button>}>
+          {t("upload.noAccount")}
+        </Notice>
+      )}
+      {noKeys && (
+        <Notice tone="warn" action={<Button variant="secondary" className="h-8 px-3 text-xs" icon={<KeyRound size={14} />} onClick={() => onSettings("metadata")}>{t("settings.title")}</Button>}>
+          {t("upload.noKeys")}
+        </Notice>
+      )}
+      {message && <Notice tone={message.tone}>{message.text}</Notice>}
+
+      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-card p-3 shadow-card">
+        <Button variant="secondary" icon={<FilePlus2 size={16} />} loading={busy === "scan"} disabled={!!busy} onClick={() => add(false)}>
+          {t("renamer.addFiles")}
+        </Button>
+        <Button variant="secondary" icon={<FolderPlus size={16} />} disabled={!!busy} onClick={() => add(true)}>
+          {t("renamer.addFolder")}
+        </Button>
+        <label className="flex items-center gap-2 text-[13px] text-muted">
+          {t("renamer.mode.label")}
+          <select
+            value={mode}
+            onChange={(e) => setMode(e.target.value as ScanMode)}
+            className="h-10 rounded-xl border border-line bg-field px-2 text-sm text-ink focus:border-violet-500 focus:outline-none"
+          >
+            <option value="auto">{t("renamer.mode.auto")}</option>
+            <option value="movies">{t("renamer.mode.movies")}</option>
+            <option value="tv">{t("renamer.mode.tv")}</option>
+          </select>
+        </label>
+        <div className="mx-1 h-6 w-px bg-line" />
+        <Button
+          variant="secondary"
+          icon={<Sparkles size={16} />}
+          loading={busy === "identify"}
+          disabled={!!busy || !items.length}
+          onClick={() => run("identify", () => api.identify(items.filter((i) => !i.chosen).map((i) => i.id)))}
+        >
+          {t("renamer.identify")}
+        </Button>
+        <Button icon={<UploadCloud size={16} />} loading={busy === "upload"} disabled={!!busy || !toUpload.length || noAccount} onClick={() => setConfirm(toUpload)}>
+          {toUpload.length ? t("upload.uploadN", { n: toUpload.length }) : t("upload.upload")}
+        </Button>
+        <div className="ml-auto">
+          <Button variant="ghost" icon={<Trash2 size={16} />} disabled={!!busy || !items.length} onClick={() => run("clear", api.clear)}>
+            {t("renamer.clear")}
+          </Button>
+        </div>
+      </div>
+
+      {confirm && (
+        <Notice
+          tone="warn"
+          action={
+            <div className="flex shrink-0 gap-2">
+              <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setConfirm(null)}>
+                {t("common.cancel")}
+              </Button>
+              <Button className="h-8 px-3 text-xs" onClick={() => doUpload(confirm)}>
+                {t("upload.confirmYes")}
+              </Button>
+            </div>
+          }
+        >
+          {t("upload.confirm", { n: confirm.length })}
+        </Notice>
+      )}
+
+      {items.length === 0 ? (
+        <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-line px-6 py-12 text-center">
+          <UploadCloud size={28} className="text-violet-500" />
+          <p className="text-sm font-medium">{t("upload.empty")}</p>
+          <p className="max-w-md text-xs text-muted">{t("upload.emptyHint")}</p>
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-line bg-card shadow-card">
+          <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2.5 text-xs">
+            <button type="button" className="font-medium text-violet-600 hover:underline dark:text-violet-400" onClick={() => setSelected(new Set(readyIds))}>
+              {t("renamer.selectReady")}
+            </button>
+            <button type="button" className="text-muted hover:text-ink" onClick={() => setSelected(new Set())}>
+              {t("renamer.selectNone")}
+            </button>
+            <span className="ml-auto text-muted">{t("renamer.selected", { n: selected.size })}</span>
+          </div>
+          <ul className="divide-y divide-line">
+            {items.map((it) => (
+              <li key={it.id} className="flex items-start gap-3 px-4 py-3 hover:bg-field/60">
+                <input
+                  type="checkbox"
+                  aria-label={it.original}
+                  className="mt-1 h-4 w-4 accent-violet-600"
+                  checked={selected.has(it.id)}
+                  disabled={it.status !== "ready"}
+                  onChange={(e) =>
+                    setSelected((s) => {
+                      const n = new Set(s);
+                      if (e.target.checked) n.add(it.id);
+                      else n.delete(it.id);
+                      return n;
+                    })
+                  }
+                />
+                <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setOpenId(it.id)}>
+                  <div className="flex items-center gap-2">
+                    {it.kind === "tv" ? <Tv size={14} className="shrink-0 text-muted" /> : <Clapperboard size={14} className="shrink-0 text-muted" />}
+                    <span className="truncate text-[13px] text-muted" title={it.original}>
+                      {it.original}
+                    </span>
+                    <StatusBadge status={it.status} />
+                  </div>
+                  <div className="mt-1 flex items-center gap-2">
+                    <ArrowRight size={14} className="shrink-0 text-violet-500" />
+                    <span className={cx("truncate text-sm font-medium", !it.proposed && "font-normal text-muted italic")} title={it.proposed ?? ""}>
+                      {it.proposed ?? t("renamer.noProposal")}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-muted">
+                    {it.chosen && <span>{matchLine(it.chosen)}</span>}
+                    {techLine(it) && <span>{techLine(it)}</span>}
+                    {it.moves.length > 1 && <span>+{it.moves.length - 1}</span>}
+                  </div>
+                  {problem(it.problem) && (
+                    <div className="mt-1 flex items-center gap-1 text-[12px] text-amber-700 dark:text-amber-300">
+                      <AlertTriangle size={12} />
+                      {problem(it.problem)}
+                    </div>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <Uploads list={list} onChange={refreshList} />
+
+      <ItemSheet
+        item={open}
+        busy={busy}
+        onClose={() => setOpenId(null)}
+        run={run}
+        api={api}
+        action={{ label: t("upload.uploadThis"), icon: <UploadCloud size={16} /> }}
+        onRename={(id) => {
+          setOpenId(null);
+          setConfirm([id]);
+        }}
+      />
+    </div>
+  );
+}
+
+function Uploads({ list, onChange }: { list: LocalUpload[]; onChange: () => void }) {
+  const { t } = useTranslation();
+  if (!list.length) return null;
+  return (
+    <Section title={t("upload.list.title")} icon={<UploadCloud size={16} />}>
+      <ul className="divide-y divide-line">
+        {list.map((u) => {
+          const live = u.state === "queued" || u.state === "running";
+          const pct = u.total_bytes ? Math.min(100, Math.floor((u.progress.bytes_confirmed / u.total_bytes) * 100)) : 0;
+          return (
+            <li key={u.id} className="space-y-1.5 py-3 first:pt-0 last:pb-0">
+              <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate text-sm font-medium" title={u.title}>
+                  {u.title}
+                </span>
+                <span className={cx("inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1", uploadTone[u.state])}>
+                  {t(`upload.state.${u.state}`)}
+                </span>
+                {live ? (
+                  <Button variant="ghost" className="h-7 px-2 text-xs" icon={<X size={14} />} onClick={() => uploads.cancel(u.id).then(onChange)}>
+                    {t("common.cancel")}
+                  </Button>
+                ) : (
+                  <Button variant="ghost" className="h-7 px-2 text-xs" aria-label={t("upload.list.dismiss")} icon={<Trash2 size={14} />} onClick={() => uploads.dismiss(u.id).then(onChange)} />
+                )}
+              </div>
+              {(u.state === "running" || u.state === "done") && (
+                <div className="h-1.5 overflow-hidden rounded-full bg-field" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+                  <div className={cx("h-full rounded-full", u.state === "done" ? "bg-emerald-500" : "bg-violet-600")} style={{ width: `${u.state === "done" ? 100 : pct}%` }} />
+                </div>
+              )}
+              <div className="flex flex-wrap gap-x-3 text-[11px] text-muted">
+                <span>{t("upload.list.files", { n: u.files.length })}</span>
+                <span>{u.account ?? t("upload.allAccountsShort")}</span>
+                <span>
+                  {u.state === "running" ? `${formatBytes(u.progress.bytes_confirmed)} / ` : ""}
+                  {formatBytes(u.total_bytes)}
+                </span>
+                {u.files[0]?.folder.length ? <span className="truncate">{u.files[0].folder.join(" / ")}</span> : null}
+              </div>
+              {u.nzb_path && (
+                <p className="flex items-center gap-1 text-[12px] text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 size={12} className="shrink-0" />
+                  <span className="break-all select-all" title={t("upload.list.nzb")}>{u.nzb_path}</span>
+                </p>
+              )}
+              {u.error && (
+                <p className="flex items-center gap-1 text-[12px] text-red-700 dark:text-red-300">
+                  <AlertTriangle size={12} className="shrink-0" />
+                  <span className="break-all">{u.error}</span>
+                </p>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <p className="mt-3 text-[11px] text-muted">{t("upload.list.privacy")}</p>
+    </Section>
+  );
+}
