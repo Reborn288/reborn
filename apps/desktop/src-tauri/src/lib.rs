@@ -259,7 +259,8 @@ pub fn run() {
             upload::up_start,
             upload::up_list,
             upload::up_cancel,
-            upload::up_dismiss
+            upload::up_dismiss,
+            upload::up_nzb
         ])
         .run(tauri::generate_context!())
         .expect("error while running reborn");

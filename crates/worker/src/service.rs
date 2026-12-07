@@ -103,6 +103,9 @@ impl LocalService {
             ))
             .map_err(err)?,
         );
+        let local_uploads = Arc::new(
+            LocalUploads::open(ctx.paths.data_dir.join("local_uploads.json")).map_err(err)?,
+        );
         Ok(Self {
             paths: ctx.paths.clone(),
             secrets,
@@ -115,7 +118,7 @@ impl LocalService {
             worker_parked: Arc::new(AtomicBool::new(false)),
             updater,
             updater_stop: CancellationToken::new(),
-            local_uploads: Arc::default(),
+            local_uploads,
         })
     }
 
@@ -129,6 +132,9 @@ impl LocalService {
 
     pub async fn auto_start(&self) -> Res<()> {
         let mut lifecycle = self.operations.lock().await;
+        if lifecycle.closed {
+            return Err("worker service is shutting down".into());
+        }
         if !lifecycle.updater_started && !lifecycle.closed {
             lifecycle.updater_started = true;
             let loop_running = Arc::clone(&self.worker_loop_running);
@@ -139,6 +145,8 @@ impl LocalService {
             );
         }
         let ctx = self.ctx.read().await.clone();
+        // Local uploads do not depend on coordinator readiness or its pull loop.
+        self.local_uploads.resume_pending(ctx.clone());
         if self.readiness(&ctx)?.complete() {
             self.start_worker(&mut lifecycle, ctx).await?;
         }
@@ -146,22 +154,34 @@ impl LocalService {
     }
 
     pub async fn shutdown(&self) {
-        self.updater_stop.cancel();
-        self.local_uploads.cancel_all();
         let mut lifecycle = self.operations.lock().await;
         lifecycle.closed = true;
+        self.local_uploads.preserve_for_restart();
+        let _ = self
+            .local_uploads
+            .wait_stopped(std::time::Duration::from_secs(2))
+            .await;
+        self.updater_stop.cancel();
         lifecycle.stop().await;
     }
 
     /// Queues an upload of local files («Subir» tab). Needs only a Usenet
     /// upload account: no origin, and the worker loop need not be running.
     pub async fn upload_local(&self, job: LocalJob) -> Res<String> {
+        let lifecycle = self.operations.lock().await;
+        if lifecycle.closed {
+            return Err("worker service is shutting down".into());
+        }
         let ctx = self.ctx.read().await.clone();
         self.local_uploads.start(ctx, job).map_err(err)
     }
 
     pub fn local_uploads(&self) -> Vec<LocalUploadView> {
         self.local_uploads.list()
+    }
+
+    pub fn local_upload_nzb(&self, id: &str) -> Option<String> {
+        self.local_uploads.nzb(id)
     }
 
     pub fn local_upload_cancel(&self, id: &str) -> bool {

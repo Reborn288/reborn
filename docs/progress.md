@@ -251,8 +251,10 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 
 > **Pestaña «Subir» de la app de escritorio, MVP local (2026-12-07)** — **Simulado**:
 > sube archivos del propio equipo a la cuenta de Usenet del usuario, sin origen (ni AllDebrid
-> ni cuenta NZB), con los nombres normalizados del renombrador. Todavía **no** se avisa al
-> coordinador: el NZB y su manifiesto se quedan en la carpeta de salida.
+> ni cuenta NZB), con los nombres normalizados del renombrador. Con un coordinador
+> configurado, la app comprueba duplicados binarios antes de publicar y después entrega
+> el NZB y el manifiesto con los metadatos TMDB/TheTVDB para registrar la subida como
+> `unverified`.
 > - Identificación: los mismos comandos del renombrador (`mr_*`) con `scope: "upload"` sobre
 >   una segunda sesión (`Session::for_upload`) que nunca renombra en disco; un archivo que ya
 >   tiene su nombre normalizado o cuyo nombre propuesto ya existe se puede subir igual.
@@ -263,9 +265,13 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 >   modificación) sobre el mismo motor que el resto: nombres aleatorios, saneado de
 >   contenedores, PAR2, checkpoints, comparte los huecos de transferencia, horario y topes.
 >   Id estable por ruta + tamaño + fecha: añadir los mismos archivos reanuda sin repetir artículos.
->   Salida: `<título>.nzb` y `<título>.manifest.json` (con ` [id corto]` si ese nombre ya es
->   de otro trabajo). El NZB no lleva el título dentro.
-> - Cola en memoria en `LocalService` (`up_start`, `up_list`, `up_cancel`, `up_dismiss`).
+>   Conserva `<título>.manifest.json` en la carpeta de salida (con ` [id corto]` si ese
+>   nombre ya es de otro trabajo). Genera el NZB en memoria y lo envía al coordinador.
+>   Si el coordinador no admite la entrega o falla, la app muestra un aviso y permite
+>   copiar el XML mientras siga disponible en memoria.
+> - La cola de `LocalService` persiste trabajos y estados en `local_uploads.json`.
+>   Los interrumpidos se reanudan con sus checkpoints si los archivos conservan su
+>   identidad, y los cancelados permanecen cancelados.
 > - Ajustes globales (botón en la barra superior, en todas las pestañas): cuentas Usenet,
 >   origen, colaboración, claves de TMDB/TheTVDB (antes en el panel del renombrador, que se
 >   queda sólo con sus opciones de renombrado), horario y general. Sin coordinador, la sección
@@ -604,9 +610,7 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 - Modo coordinado con más de una transferencia simultánea (el modo
   independiente ya respeta `max_concurrent_jobs`, 1 por defecto; el bucle
   coordinado procesa un trabajo cada vez).
-- Pestaña «Subir»: entregar al coordinador lo subido (endpoint nuevo en
-  Reborn288/reborn-coordinator con metadatos TMDB y entrada `unverified`, compatible con
-  coordinadores ya desplegados), comprobar duplicados con `check-duplicate` antes de subir,
-  persistir la cola entre reinicios y validar con una cuenta de Usenet real.
+- Pestaña «Subir»: pendiente de validar la entrega y los duplicados con el
+  coordinador real, una cuenta Usenet y claves TMDB/TheTVDB.
 - Renombrador multimedia: validar con claves reales de TMDB/TheTVDB y con las
   instalaciones de la release (macOS, Windows y Linux) que la `libmediainfo` incluida carga.

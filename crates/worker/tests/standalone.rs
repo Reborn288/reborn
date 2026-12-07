@@ -373,7 +373,7 @@ async fn wrong_announced_size_uses_the_server_size() {
 }
 
 #[tokio::test]
-async fn local_files_to_nzb_named_after_the_title() {
+async fn local_files_to_nzb_in_memory_and_named_manifest() {
     use reborn_worker::local_upload::{LocalFile, LocalJob, LocalUploadState, LocalUploads};
     let e = env(Default::default()).await;
     let src = tempfile::tempdir().unwrap();
@@ -397,6 +397,7 @@ async fn local_files_to_nzb_named_after_the_title() {
             },
         ],
         account: None,
+        metadata: None,
     };
 
     let r = e
@@ -405,11 +406,11 @@ async fn local_files_to_nzb_named_after_the_title() {
         .await
         .unwrap();
     assert_eq!(
-        r.nzb_path.file_name().unwrap(),
-        "Dark (2017) - S02E08 - Fin y principio.nzb"
+        r.manifest_path.file_name().unwrap(),
+        "Dark (2017) - S02E08 - Fin y principio.manifest.json"
     );
     // published names stay random: the NZB never carries the title
-    let xml = std::fs::read_to_string(&r.nzb_path).unwrap();
+    let xml = &r.nzb_xml;
     assert!(!xml.contains("Dark") && !xml.contains("dark"));
     let manifest: reborn_transfer::naming::Manifest =
         serde_json::from_slice(&std::fs::read(&r.manifest_path).unwrap()).unwrap();
@@ -440,25 +441,49 @@ async fn local_files_to_nzb_named_after_the_title() {
         .await
         .unwrap();
     assert_eq!(r2.job_id, r.job_id);
-    assert_eq!(r2.nzb_path, r.nzb_path);
+    assert_eq!(r2.manifest_path, r.manifest_path);
     assert_eq!(e.nntp.article_count(), posts);
 
-    // through the queue the UI uses
+    // Interrupt a durable queued job before it can acquire a transfer slot.
+    // Reopening the queue resumes the job with the same completed checkpoints.
     let ctx = Arc::new(e.ctx);
-    let uploads = Arc::new(LocalUploads::default());
+    let queue_path = ctx.paths.data_dir.join("local_uploads.json");
+    let slot = ctx.job_slots.acquire().await.unwrap();
+    let uploads = Arc::new(LocalUploads::open(&queue_path).unwrap());
     let id = uploads.start(Arc::clone(&ctx), job.clone()).unwrap();
     assert_eq!(id, r.job_id);
+    uploads.preserve_for_restart();
+    assert!(uploads.wait_stopped(Duration::from_secs(5)).await);
+    drop(uploads);
+    drop(slot);
+    let uploads = Arc::new(LocalUploads::open(&queue_path).unwrap());
+    assert_eq!(uploads.list()[0].state, LocalUploadState::Queued);
+    uploads.resume_pending(ctx.clone());
     assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    assert_eq!(e.nntp.article_count(), posts);
     let list = uploads.list();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].state, LocalUploadState::Done, "{:?}", list[0].error);
     assert_eq!(list[0].total_bytes, 345_678 + 37);
     assert!(
         list[0]
-            .nzb_path
+            .manifest_path
             .as_deref()
             .unwrap()
-            .ends_with("Fin y principio.nzb")
+            .ends_with("Fin y principio.manifest.json")
+    );
+    assert!(list[0].nzb_available);
+    let xml = uploads.nzb(&id).unwrap();
+    Nzb::parse(xml.as_bytes()).unwrap();
+    let durable_queue = std::fs::read_to_string(queue_path).unwrap();
+    assert!(!durable_queue.contains("<nzb"));
+    assert!(
+        ctx.output_dir().read_dir().unwrap().all(|entry| entry
+            .unwrap()
+            .path()
+            .extension()
+            .unwrap()
+            != "nzb")
     );
     assert!(uploads.dismiss(&id));
     assert!(uploads.list().is_empty());
@@ -500,9 +525,122 @@ async fn local_upload_needs_an_upload_account() {
             folder: vec![],
         }],
         account: None,
+        metadata: None,
     };
     let err = Arc::new(LocalUploads::default())
         .start(Arc::new(ctx), job)
         .unwrap_err();
     assert!(matches!(err, WorkerError::NotConfigured(_)));
+}
+
+#[tokio::test]
+async fn local_upload_checks_duplicates_and_delivers_from_memory() {
+    use reborn_protocol::LocalPublicationConfidence;
+    use reborn_testkit::coordinator_mock::CoordinatorMock;
+    use reborn_worker::local_upload::{
+        LocalFile, LocalJob, LocalMediaKind, LocalMediaMetadata, LocalPublicationStatus,
+        LocalUploadState, LocalUploads,
+    };
+
+    let coordinator = CoordinatorMock::start().await;
+    let (worker_id, token) = coordinator.register_worker("desktop");
+    let mut e = env(Default::default()).await;
+    e.ctx.config.coordinator.enabled = true;
+    e.ctx.config.coordinator.url = Some(coordinator.url.clone());
+    e.ctx.config.coordinator.worker_id = Some(worker_id);
+    e.ctx
+        .secrets
+        .set(names::COORDINATOR_TOKEN, &Secret::new(token))
+        .unwrap();
+    let ctx = Arc::new(e.ctx);
+    let uploads = Arc::new(LocalUploads::default());
+    let src = tempfile::tempdir().unwrap();
+    let bytes = synthetic::bytes(41, 0, 333_444);
+    let path = src.path().join("input.mkv");
+    std::fs::write(&path, &bytes).unwrap();
+    let metadata = LocalMediaMetadata {
+        kind: LocalMediaKind::Tv,
+        tmdb_id: Some(70523),
+        tvdb_id: Some(334824),
+        season: Some(2),
+        episodes: vec![8],
+    };
+    let job = LocalJob {
+        title: "Dark (2017) - S02E08".into(),
+        files: vec![LocalFile {
+            path,
+            name: "Dark - S02E08.mkv".into(),
+            folder: vec!["Dark (2017)".into(), "Temporada 2".into()],
+        }],
+        account: None,
+        metadata: Some(metadata.clone()),
+    };
+
+    // Both endpoints are absent on the older coordinator.
+    let id = uploads.start(ctx.clone(), job.clone()).unwrap();
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    let first = &uploads.list()[0];
+    assert_eq!(first.state, LocalUploadState::Done);
+    assert_eq!(first.coordinator, Some(LocalPublicationStatus::Unsupported));
+    assert!(
+        first
+            .warnings
+            .iter()
+            .any(|w| w == "duplicate_check_unsupported")
+    );
+    let xml = uploads.nzb(&id).unwrap();
+    Nzb::parse(xml.as_bytes()).unwrap();
+    assert!(coordinator.local_publications().is_empty());
+
+    // Re-queueing can deliver the NZB after the coordinator is upgraded.
+    coordinator.enable_local_uploads();
+    let posts = e.nntp.article_count();
+    assert_eq!(uploads.start(ctx.clone(), job.clone()).unwrap(), id);
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    let delivered = &uploads.list()[0];
+    assert_eq!(
+        delivered.coordinator,
+        Some(LocalPublicationStatus::Submitted)
+    );
+    assert!(uploads.nzb(&id).is_none());
+    assert_eq!(e.nntp.article_count(), posts);
+    let publications = coordinator.local_publications();
+    assert_eq!(publications.len(), 1);
+    let publication = &publications[0];
+    assert_eq!(publication.metadata, Some(metadata));
+    assert_eq!(
+        publication.confidence,
+        LocalPublicationConfidence::Unverified
+    );
+    assert_eq!(publication.manifest.job_id, id);
+    assert_eq!(publication.manifest.files[0].path, job.files[0].folder);
+    assert!(
+        !serde_json::to_string(publication)
+            .unwrap()
+            .contains(src.path().to_str().unwrap())
+    );
+    assert_eq!(publication.nzb_xml, xml);
+
+    // A copy in a different path cannot reuse the first job's checkpoints.
+    // The sample check still finds the healthy copy, before posting to Usenet.
+    let mut sample = reborn_core::SampleHasher::new(bytes.len() as u64);
+    sample.update(0, &bytes);
+    coordinator.seed_local_duplicate(bytes.len() as u64, sample.finalize_hex().unwrap());
+    let mut copy = job;
+    copy.files[0].path = src.path().join("copy.mkv");
+    std::fs::write(&copy.files[0].path, bytes).unwrap();
+    let copy_id = uploads.start(ctx.clone(), copy).unwrap();
+    assert_ne!(copy_id, id);
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    assert_eq!(uploads.list()[0].state, LocalUploadState::Duplicate);
+    assert_eq!(e.nntp.article_count(), posts);
+    assert_eq!(coordinator.local_publications().len(), 1);
+    assert!(
+        ctx.output_dir().read_dir().unwrap().all(|entry| entry
+            .unwrap()
+            .path()
+            .extension()
+            .unwrap()
+            != "nzb")
+    );
 }

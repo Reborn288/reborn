@@ -247,6 +247,21 @@ impl CoordinatorClient {
         &self,
         req: &proto::DuplicateCheckRequest,
     ) -> Result<Option<proto::DuplicateCheckResponse>, CoordError> {
+        self.check_duplicate_request(req, false).await
+    }
+
+    pub(crate) async fn check_local_duplicate(
+        &self,
+        req: &proto::LocalDuplicateCheckRequest,
+    ) -> Result<Option<proto::DuplicateCheckResponse>, CoordError> {
+        self.check_duplicate_request(req, true).await
+    }
+
+    async fn check_duplicate_request(
+        &self,
+        req: &impl serde::Serialize,
+        local: bool,
+    ) -> Result<Option<proto::DuplicateCheckResponse>, CoordError> {
         let r = self
             .http
             .post(format!("{}/api/v1/worker/check-duplicate", self.base))
@@ -264,9 +279,39 @@ impl CoordinatorClient {
                 .map_err(|_| CoordError::Http("invalid coordinator response".into())),
             // Older coordinator without pre-upload dedup endpoint.
             404 => Ok(None),
+            // Older coordinators with dedup only accept assignment requests.
+            422 if local => Ok(None),
             401 | 403 => Err(CoordError::Unauthorized),
             s => Err(CoordError::Http(format!("HTTP {s}"))),
         }
+    }
+
+    pub(crate) async fn publish_local(
+        &self,
+        req: &proto::LocalPublicationRequest,
+    ) -> Result<bool, CoordError> {
+        let response = self
+            .http
+            .post(format!("{}/api/v1/worker/local-publication", self.base))
+            .bearer_auth(self.token.expose())
+            .json(req)
+            .send()
+            .await
+            .map_err(|e| CoordError::Http(reborn_core::redact(&e.without_url().to_string())))?;
+        match response.status().as_u16() {
+            204 => Ok(true),
+            404 => Ok(false),
+            401 | 403 => Err(CoordError::Unauthorized),
+            status => Err(CoordError::Http(format!("HTTP {status}"))),
+        }
+    }
+
+    pub(crate) fn still_authorized(&self, ctx: &WorkerContext) -> bool {
+        ctx.secrets
+            .get(names::COORDINATOR_TOKEN)
+            .ok()
+            .flatten()
+            .is_some_and(|token| token.expose() == self.token.expose())
     }
 
     pub async fn heartbeat(

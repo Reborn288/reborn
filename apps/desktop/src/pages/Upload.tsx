@@ -1,10 +1,10 @@
 // «Subir»: pick files or folders, identify them like the media renamer does
 // (TMDB / TheTVDB) and upload them to your own Usenet account with those
 // normalized names. Publication is the same as every other job (random
-// names, sanitized containers, PAR2); the NZB and its private manifest stay
-// in the output folder. No origin (AllDebrid / NZB) and, for now, nothing
-// is sent to the coordinator.
-import { AlertTriangle, ArrowRight, CheckCircle2, Clapperboard, FilePlus2, FolderPlus, KeyRound, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
+// names, sanitized containers, PAR2); the private manifest stays in the
+// output folder. The NZB stays in memory and can be copied if not delivered.
+// When joined, supported metadata is shared after duplicate checking.
+import { AlertTriangle, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, KeyRound, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Notice, Section } from "../components/ui";
@@ -25,6 +25,7 @@ const uploadTone: Record<LocalUploadState, string> = {
   done: "bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:ring-emerald-900/60",
   failed: "bg-red-50 text-red-700 ring-red-200 dark:bg-red-950/40 dark:text-red-300 dark:ring-red-900/60",
   cancelled: "bg-field text-muted ring-line",
+  duplicate: "bg-amber-50 text-amber-800 ring-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:ring-amber-900/60",
 };
 
 /** Accounts, coordinator and metadata keys live in the global settings. */
@@ -219,7 +220,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
             </div>
           }
         >
-          {t("upload.confirm", { n: confirm.length })}
+          {t(ov.coordinator_joined ? "upload.confirmJoined" : "upload.confirm", { n: confirm.length })}
         </Notice>
       )}
 
@@ -310,6 +311,8 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
 
 function Uploads({ list, onChange }: { list: LocalUpload[]; onChange: () => void }) {
   const { t } = useTranslation();
+  const [copyState, setCopyState] = useState<{ id: string; kind: "copied" | "unavailable" | "failed" } | null>(null);
+  const [copyFallback, setCopyFallback] = useState<{ id: string; xml: string } | null>(null);
   if (!list.length) return null;
   return (
     <Section title={t("upload.list.title")} icon={<UploadCloud size={16} />}>
@@ -348,18 +351,67 @@ function Uploads({ list, onChange }: { list: LocalUpload[]; onChange: () => void
                 </span>
                 {u.files[0]?.folder.length ? <span className="truncate">{u.files[0].folder.join(" / ")}</span> : null}
               </div>
-              {u.nzb_path && (
-                <p className="flex items-center gap-1 text-[12px] text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2 size={12} className="shrink-0" />
-                  <span className="break-all select-all" title={t("upload.list.nzb")}>{u.nzb_path}</span>
-                </p>
-              )}
+              {u.manifest_path && <p className="text-[11px] text-muted">{t("upload.list.manifestSaved")}: {u.manifest_path}</p>}
               {u.error && (
                 <p className="flex items-center gap-1 text-[12px] text-red-700 dark:text-red-300">
                   <AlertTriangle size={12} className="shrink-0" />
                   <span className="break-all">{u.error}</span>
                 </p>
               )}
+              {u.coordinator && (
+                <p className={cx("flex items-center gap-1 text-[12px]", u.coordinator === "submitted" ? "text-emerald-700 dark:text-emerald-300" : "text-amber-700 dark:text-amber-300")}>
+                  {u.coordinator === "submitted" ? <CheckCircle2 size={12} /> : <AlertTriangle size={12} />}
+                  {t(`upload.coordinator.${u.coordinator}`)}
+                </p>
+              )}
+              {u.nzb_available && (
+                <Button variant="secondary" className="h-7 px-2 text-xs" icon={<Copy size={13} />} onClick={async () => {
+                  try {
+                    const xml = await uploads.nzb(u.id);
+                    if (!xml) {
+                      setCopyState({ id: u.id, kind: "unavailable" });
+                      return;
+                    }
+                    try {
+                      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+                      await navigator.clipboard.writeText(xml);
+                      setCopyFallback(null);
+                      setCopyState({ id: u.id, kind: "copied" });
+                    } catch {
+                      setCopyFallback({ id: u.id, xml });
+                      setCopyState({ id: u.id, kind: "failed" });
+                    }
+                  } catch {
+                    setCopyState({ id: u.id, kind: "unavailable" });
+                  }
+                }}>
+                  {t(copyState?.id === u.id && copyState.kind === "copied" ? "upload.list.nzbCopied" : "upload.list.copyNzb")}
+                </Button>
+              )}
+              {copyState?.id === u.id && copyState.kind !== "copied" && (
+                <p className="text-[12px] text-amber-700 dark:text-amber-300">{t(`upload.list.nzb${copyState.kind === "failed" ? "ClipboardFallback" : "Unavailable"}`)}</p>
+              )}
+              {copyFallback?.id === u.id && (
+                <textarea
+                  readOnly
+                  aria-label={t("upload.list.nzbClipboardFallback")}
+                  className="w-full rounded-lg border border-line bg-field p-2 font-mono text-xs text-ink"
+                  rows={6}
+                  autoFocus
+                  value={copyFallback.xml}
+                  onFocus={(event) => event.currentTarget.select()}
+                />
+              )}
+              {u.state === "duplicate" && (
+                <p className="flex items-center gap-1 text-[12px] text-amber-700 dark:text-amber-300">
+                  <AlertTriangle size={12} />{t("upload.duplicate")}
+                </p>
+              )}
+              {u.warnings.map((warning) => warning === "duplicate_check_unsupported" || warning === "duplicate_check_failed" ? (
+                <p key={warning} className="flex items-center gap-1 text-[12px] text-amber-700 dark:text-amber-300">
+                  <AlertTriangle size={12} />{t(`upload.warning.${warning}`)}
+                </p>
+              ) : null)}
             </li>
           );
         })}

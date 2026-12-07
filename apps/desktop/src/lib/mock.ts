@@ -49,7 +49,7 @@ export function installMocks() {
   // the «Subir» tab has its own list (`scope: "upload"`).
   const mr = renamerMock();
   const mrUpload = renamerMock();
-  const uploadsMock = uploadMock(mrUpload);
+  const uploadsMock = uploadMock(mrUpload, () => joined, q.get("upload"));
   const t0 = Date.now();
   mockIPC((cmd, args) => {
     if (cmd.startsWith("mr_") || cmd === "plugin:dialog|open") {
@@ -214,20 +214,21 @@ function renamerMock() {
 }
 
 /** «Subir»: uploads advance at ~400 MB/s after a short wait in the queue. */
-function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown) {
-  type Up = { id: string; title: string; files: { name: string; folder: string[]; size: number }[]; total_bytes: number; started: number; cancelled: boolean; created_at: number };
+function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, joined: () => boolean, scenario: string | null) {
+  type Up = { id: string; title: string; files: { name: string; folder: string[]; size: number }[]; total_bytes: number; started: number; cancelled: boolean; created_at: number; duplicate: boolean };
   let list: Up[] = [];
   let n = 0;
   const view = (u: Up) => {
     const el = (Date.now() - u.started) / 1000;
-    const sent = Math.max(0, Math.min(u.total_bytes, (el - 2) * 400e6));
-    const state = u.cancelled ? "cancelled" : el < 2 ? "queued" : sent >= u.total_bytes ? "done" : "running";
+    const sent = u.duplicate ? 0 : Math.max(0, Math.min(u.total_bytes, (el - 2) * 400e6));
+    const state = u.duplicate ? "duplicate" : u.cancelled ? "cancelled" : el < 2 ? "queued" : sent >= u.total_bytes ? "done" : "running";
+    const coordinator = state === "done" && joined() ? scenario === "fallback" ? "unsupported" : scenario === "send-failed" ? "failed" : "submitted" : null;
     return {
       id: u.id, title: u.title, files: u.files, total_bytes: u.total_bytes, state,
       progress: { total_bytes: u.total_bytes, total_segments: 0, bytes_downloaded: sent, bytes_uploaded: sent, bytes_confirmed: sent, segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: state === "running" ? 30 : 0 },
-      nzb_path: state === "done" ? `/Users/demo/Library/Application Support/reborn/nzb/${u.title}.nzb` : null,
+      nzb_available: state === "done" && coordinator !== "submitted",
       manifest_path: state === "done" ? `/Users/demo/Library/Application Support/reborn/nzb/${u.title}.manifest.json` : null,
-      error: null, warnings: [], created_at: u.created_at, finished_at: state === "done" ? u.created_at : null,
+      coordinator, error: null, warnings: state === "done" && scenario === "fallback" ? ["duplicate_check_unsupported"] : state === "done" && scenario === "check-failed" ? ["duplicate_check_failed"] : [], created_at: u.created_at, finished_at: state === "done" || state === "duplicate" ? u.created_at : null,
     };
   };
   return (cmd: string, a: Record<string, unknown>) => {
@@ -243,12 +244,13 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown) {
           const stem = name.replace(/\.[^.]+$/, "");
           const show = it.chosen ? `${it.chosen.title} (${it.chosen.year}) [tvdbid=412]` : it.title;
           const folder = it.kind === "tv" ? [show, "Temporada 2 1080p"] : [];
-          list.push({ id: `u${++n}`, title: it.kind === "tv" ? `${show} - ${stem}` : stem, files: [{ name, folder, size: it.details.size }], total_bytes: it.details.size, started: Date.now(), cancelled: false, created_at: Math.floor(Date.now() / 1000) });
+          list.push({ id: `u${++n}`, title: it.kind === "tv" ? `${show} - ${stem}` : stem, files: [{ name, folder, size: it.details.size }], total_bytes: it.details.size, started: scenario === "duplicate" ? Date.now() - 10_000 : Date.now(), cancelled: false, created_at: Math.floor(Date.now() / 1000), duplicate: scenario === "duplicate" });
           started.push(id);
         }
         return { started, failed, state: mr("mr_remove", { ids: started }) };
       }
       case "up_list": return list.map(view).reverse();
+      case "up_nzb": return list.some((u) => u.id === a.id) ? "<?xml version=\"1.0\"?><nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\"></nzb>" : null;
       case "up_cancel": { const u = list.find((x) => x.id === a.id); if (u) u.cancelled = true; return !!u; }
       case "up_dismiss": { const before = list.length; list = list.filter((x) => x.id !== a.id || ["queued", "running"].includes(view(x).state)); return list.length !== before; }
       default: return null;

@@ -1,10 +1,10 @@
 //! «Subir» tab: uploads files from this computer to the user's Usenet
-//! account, with the names the media renamer gives them, and leaves the NZB
-//! and its manifest in the output folder. Needs no origin (AllDebrid or NZB
-//! account); the coordinator is not told yet (local MVP).
+//! account, with the names the media renamer gives them, and keeps only the
+//! manifest in the output folder. The NZB stays in memory. Needs no origin (AllDebrid or NZB
+//! account); joined coordinators receive the selected media metadata.
 //!
 //! The files are identified with the renamer commands on the `upload`
-//! scope; these commands only start, list, cancel and clear uploads.
+//! scope; these commands start, list, cancel, dismiss and retrieve in-memory NZBs.
 
 use crate::media_renamer::commands::{RenamerState, Snapshot};
 use crate::media_renamer::session::{Status, UploadPlan};
@@ -40,6 +40,7 @@ pub fn job_of(plan: UploadPlan, account: Option<String>) -> LocalJob {
                 folder: plan.folder.clone(),
             })
             .collect(),
+        metadata: Some(plan.metadata),
     }
 }
 
@@ -102,4 +103,9 @@ pub async fn up_cancel(app: State<'_, Arc<LocalService>>, id: String) -> Res<boo
 #[tauri::command]
 pub async fn up_dismiss(app: State<'_, Arc<LocalService>>, id: String) -> Res<bool> {
     Ok(app.local_upload_dismiss(&id))
+}
+
+#[tauri::command]
+pub async fn up_nzb(app: State<'_, Arc<LocalService>>, id: String) -> Res<Option<String>> {
+    Ok(app.local_upload_nzb(&id))
 }

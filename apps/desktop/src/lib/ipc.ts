@@ -428,10 +428,11 @@ export const renamer = renamerApi();
 export const uploadRenamer = renamerApi("upload");
 
 // ---------------------------------------------------------------------------
-// «Subir» (src-tauri/src/upload.rs): local files → Usenet → NZB + manifest
-// in the output folder, with the renamer's names. No origin, no coordinator.
+// «Subir» (src-tauri/src/upload.rs): local files → Usenet, with an in-memory
+// NZB and a local manifest. Joined coordinators receive supported metadata.
 
-export type LocalUploadState = "queued" | "running" | "done" | "failed" | "cancelled";
+export type LocalUploadState = "queued" | "running" | "done" | "failed" | "cancelled" | "duplicate";
+export type LocalPublicationStatus = "submitted" | "unsupported" | "failed";
 export interface LocalUpload {
   id: string;
   title: string;
@@ -440,8 +441,9 @@ export interface LocalUpload {
   files: { name: string; folder: string[]; size: number }[];
   total_bytes: number;
   state: LocalUploadState;
+  coordinator: LocalPublicationStatus | null;
   progress: Progress;
-  nzb_path: string | null;
+  nzb_available: boolean;
   manifest_path: string | null;
   error: string | null;
   warnings: string[];
@@ -453,6 +455,7 @@ export const uploads = {
   list: () => call<LocalUpload[]>("up_list"),
   cancel: (id: string) => call<boolean>("up_cancel", { id }),
   dismiss: (id: string) => call<boolean>("up_dismiss", { id }),
+  nzb: (id: string) => call<string | null>("up_nzb", { id }),
 };
 
 /** Native file/folder picker (tauri-plugin-dialog). `null` = cancelled. */
