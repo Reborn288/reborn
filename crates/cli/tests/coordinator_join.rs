@@ -3,9 +3,11 @@
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use reborn_core::ByteSize;
 use reborn_core::Secret;
 use reborn_protocol::{NetworkOverview, RegisterResponse};
 use reborn_testkit::alldebrid_mock::MOCK_API_KEY;
+use reborn_worker::config::{UsenetProfile, UsenetRole};
 use reborn_worker::secrets::{EnvSecretStore, LayeredStore, names};
 use reborn_worker::{Paths, WorkerConfig, WorkerContext, coordinated};
 use std::path::Path;
@@ -25,6 +27,9 @@ fn cli(home: &Path) -> Command {
         .env("REBORN_HOME", home)
         .env("NO_PROXY", "127.0.0.1")
         .env("REBORN_ALLDEBRID_API_KEY", MOCK_API_KEY)
+        // Never fetch a published release: it would replace the binary
+        // under test (and used to hide this test hanging).
+        .env("REBORN_NO_AUTO_UPDATE", "1")
         .env_remove(TOKEN_ENV)
         .env_remove(FILE_ENV);
     command
@@ -62,6 +67,11 @@ async fn cli_joins_with_existing_environment_worker_token_and_runs_without_worke
                     Ok(Json(NetworkOverview::default()))
                 }
             }),
+        )
+        // The worker shares its (now required) nick before claiming work.
+        .route(
+            "/api/v1/worker/profile",
+            post(|| async { StatusCode::NO_CONTENT }),
         )
         .route(
             "/api/v1/worker/register",
@@ -117,6 +127,48 @@ async fn cli_joins_with_existing_environment_worker_token_and_runs_without_worke
         assert_eq!(config.coordinator.url.as_deref(), Some(url.as_str()));
         assert!(config.coordinator.consent_at.is_some());
         assert_eq!(config.coordinator.worker_id, None);
+
+        // No anonymous collaborators: without a nick the worker does not start.
+        if !use_file {
+            let mut anonymous = cli(home.path());
+            anonymous.arg("worker");
+            let result = run(anonymous).await;
+            assert!(!result.status.success());
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(stderr.contains("a nick is required"), "{stderr}");
+        }
+        let mut nick = cli(home.path());
+        nick.args(["coordinator", "nick", "tester"]);
+        assert!(run(nick).await.status.success());
+        if !use_file {
+            let mut clear = cli(home.path());
+            clear.args(["coordinator", "nick", "--clear"]);
+            assert!(
+                !run(clear).await.status.success(),
+                "cannot clear while joined"
+            );
+        }
+
+        // With no enabled upload account the worker idles instead of
+        // claiming: give it one so it reaches the claim the mock rejects.
+        let config_file = Paths::under(home.path()).config_file;
+        let mut config = WorkerConfig::load(&config_file).unwrap();
+        config.usenet_profiles.push(UsenetProfile {
+            name: "upload".into(),
+            host: "127.0.0.1".into(),
+            port: 119,
+            tls: false,
+            username: None,
+            max_connections: 1,
+            usage_percent: 100,
+            newsgroups: vec!["alt.binaries.test".into()],
+            segment_size: ByteSize(700_000),
+            ca_pem: None,
+            role: Some(UsenetRole::Upload),
+            enabled: true,
+        });
+        config.active_usenet_profile = Some("upload".into());
+        config.save(&config_file).unwrap();
 
         let mut worker = cli(home.path());
         worker.arg("worker");

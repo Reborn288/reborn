@@ -9,7 +9,7 @@
 //! Endpoints it does not model answer the way an older coordinator does
 //! (`404` for duplicate checks and the community overview, no replica work).
 
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -33,6 +33,9 @@ struct Inner {
     active: HashMap<String, (String, String, String)>,
     completed: Vec<proto::CompleteRequest>,
     failed: Vec<proto::FailRequest>,
+    local_publications: Vec<(String, proto::LocalPublicationRequest)>,
+    accepts_local: bool,
+    duplicate_hashes: Vec<(u64, String)>,
 }
 
 impl Inner {
@@ -90,7 +93,11 @@ impl CoordinatorMock {
             .route("/heartbeat", post(heartbeat))
             .route("/complete", post(complete))
             .route("/fail", post(fail))
-            .route("/check-duplicate", post(not_offered))
+            .route("/check-duplicate", post(check_duplicate))
+            .route(
+                "/local-publication",
+                post(local_publication).layer(DefaultBodyLimit::max(proto::MAX_NZB_BYTES * 2)),
+            )
             .route("/replica/poll", post(replica_poll))
             .route("/replica/report", post(ok_empty))
             .route("/overview", get(overview))
@@ -151,6 +158,29 @@ impl CoordinatorMock {
     pub fn failed(&self) -> Vec<proto::FailRequest> {
         self.state.lock().unwrap().failed.clone()
     }
+
+    /// Opt in to the local-worker endpoints. The default models an older server.
+    pub fn enable_local_uploads(&self) {
+        self.state.lock().unwrap().accepts_local = true;
+    }
+
+    pub fn seed_local_duplicate(&self, size: u64, hash: String) {
+        self.state
+            .lock()
+            .unwrap()
+            .duplicate_hashes
+            .push((size, hash));
+    }
+
+    pub fn local_publications(&self) -> Vec<proto::LocalPublicationRequest> {
+        self.state
+            .lock()
+            .unwrap()
+            .local_publications
+            .iter()
+            .map(|(_, request)| request.clone())
+            .collect()
+    }
 }
 
 fn worker_of(s: &Inner, headers: &HeaderMap) -> Option<String> {
@@ -190,6 +220,59 @@ async fn ok_empty(State(st): State<Shared>, headers: HeaderMap) -> StatusCode {
 
 async fn not_offered() -> StatusCode {
     StatusCode::NOT_FOUND
+}
+
+async fn local_publication(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<proto::LocalPublicationRequest>,
+) -> StatusCode {
+    let mut state = st.lock().unwrap();
+    if !state.accepts_local {
+        return StatusCode::NOT_FOUND;
+    }
+    let Some(worker) = worker_of(&state, &headers) else {
+        return StatusCode::UNAUTHORIZED;
+    };
+    if !state
+        .local_publications
+        .iter()
+        .any(|(id, prior)| id == &worker && prior.manifest.job_id == request.manifest.job_id)
+    {
+        state.local_publications.push((worker, request));
+    }
+    StatusCode::NO_CONTENT
+}
+
+async fn check_duplicate(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    Json(query): Json<proto::DuplicateCheckQuery>,
+) -> Response {
+    use proto::DuplicateStatus;
+    let state = st.lock().unwrap();
+    let proto::DuplicateCheckQuery::Local(request) = query else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !state.accepts_local {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if worker_of(&state, &headers).is_none() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let matches = |f: &proto::DuplicateCheckFile| {
+        state.duplicate_hashes.iter().any(|(size, hash)| {
+            f.size == *size && f.sample_hash.as_ref().is_none_or(|sample| sample == hash)
+        })
+    };
+    let status = if request.files.is_empty() || !request.files.iter().all(matches) {
+        DuplicateStatus::Unique
+    } else if request.files.iter().any(|f| f.sample_hash.is_none()) {
+        DuplicateStatus::NeedSamples
+    } else {
+        DuplicateStatus::Reused
+    };
+    Json(proto::DuplicateCheckResponse { status }).into_response()
 }
 
 async fn overview(State(st): State<Shared>, headers: HeaderMap) -> Response {

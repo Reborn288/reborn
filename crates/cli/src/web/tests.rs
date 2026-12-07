@@ -261,6 +261,7 @@ async fn service(
             segment_size: ByteSize(16_384),
             ca_pem: None,
             role: None,
+            enabled: true,
         },
         UsenetProfile {
             name: "destination".into(),
@@ -274,6 +275,7 @@ async fn service(
             segment_size: ByteSize(16_384),
             ca_pem: None,
             role: None,
+            enabled: true,
         },
     ];
     config.active_usenet_profile = Some("destination".into());
@@ -546,4 +548,46 @@ async fn manual_browser_fixture() {
     let _ = tokio::signal::ctrl_c().await;
     service.shutdown().await;
     server.abort();
+}
+
+/// No anonymous collaborators: without a nick the coordinated worker does not
+/// start (and says why), and joined local uploads are not shared.
+#[tokio::test]
+async fn collaborating_requires_a_nick() {
+    let temp = tempfile::tempdir().unwrap();
+    let alldebrid = AllDebridMock::start().await;
+    let nntp = mock_nntp().await;
+    let coord = coordinator().await;
+    let (service, _secrets) = service(&temp, &alldebrid, &nntp).await;
+    let mut config = service.get_config().await.unwrap();
+    assert_eq!(config.nick, None);
+    config.coordinator.url = Some(coord.url.clone());
+    config.coordinator.enabled = true;
+    // saving settings still works without a nick
+    service
+        .save_config(config.clone(), Some(true))
+        .await
+        .unwrap();
+
+    service.worker_start().await.unwrap();
+    let ov = serde_json::to_value(service.overview().await.unwrap()).unwrap();
+    assert_eq!(ov["worker_running"], false);
+    assert_eq!(ov["worker_error"], reborn_worker::service::NICK_REQUIRED);
+
+    let file = temp.path().join("movie.mkv");
+    std::fs::write(&file, b"data").unwrap();
+    let job = reborn_worker::local_upload::LocalJob {
+        title: "Movie".into(),
+        files: vec![reborn_worker::local_upload::LocalFile {
+            path: file,
+            name: "Movie.mkv".into(),
+            folder: vec![],
+        }],
+        account: None,
+        metadata: None,
+    };
+    assert_eq!(
+        service.upload_local(job).await.unwrap_err(),
+        "nick_required"
+    );
 }

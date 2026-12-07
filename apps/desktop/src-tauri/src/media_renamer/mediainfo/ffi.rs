@@ -68,6 +68,15 @@ fn candidates() -> Vec<PathBuf> {
             out.push(dir.join(n));
         }
     }
+    // Dev builds (`tauri dev`) are not bundled: use the copy fetched by
+    // `scripts/fetch-mediainfo.sh` in the source tree, so they analyze files
+    // with MediaInfo exactly like a release does.
+    if cfg!(debug_assertions) {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/mediainfo");
+        for n in names {
+            out.push(dir.join(n));
+        }
+    }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {

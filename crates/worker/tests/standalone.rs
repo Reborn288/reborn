@@ -39,6 +39,7 @@ async fn env(schedule: schedule::SchedulePolicy) -> Env {
         segment_size: ByteSize(100_000),
         ca_pem: None,
         role: None,
+        enabled: true,
     });
     cfg.active_usenet_profile = Some("main".into());
     cfg.schedule = schedule;
@@ -370,4 +371,378 @@ async fn wrong_announced_size_uses_the_server_size() {
         .await
         .unwrap();
     assert_eq!(d.sha256, synthetic::sha256_hex(71, size));
+}
+
+#[tokio::test]
+async fn local_files_to_nzb_in_memory_and_named_manifest() {
+    use reborn_worker::local_upload::{LocalFile, LocalJob, LocalUploadState, LocalUploads};
+    let e = env(Default::default()).await;
+    let src = tempfile::tempdir().unwrap();
+    let video = src.path().join("dark.s02e08.1080p.mkv");
+    std::fs::write(&video, synthetic::bytes(7, 0, 345_678)).unwrap();
+    let subs = src.path().join("dark.s02e08.es.srt");
+    std::fs::write(&subs, b"1\n00:00:01,000 --> 00:00:02,000\nHola\n").unwrap();
+    let folder = vec!["Dark (2017)".to_string(), "Temporada 2".to_string()];
+    let job = LocalJob {
+        title: "Dark (2017) - S02E08 - Fin y principio".into(),
+        files: vec![
+            LocalFile {
+                path: video.clone(),
+                name: "Dark (2017) - S02E08 - Fin y principio.mkv".into(),
+                folder: folder.clone(),
+            },
+            LocalFile {
+                path: subs.clone(),
+                name: "Dark (2017) - S02E08 - Fin y principio.spa.srt".into(),
+                folder: folder.clone(),
+            },
+        ],
+        account: None,
+        metadata: None,
+    };
+
+    let r = e
+        .ctx
+        .run_local(&job, &TransferControl::new(), None, 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        r.manifest_path.file_name().unwrap(),
+        "Dark (2017) - S02E08 - Fin y principio.manifest.json"
+    );
+    // published names stay random: the NZB never carries the title
+    let xml = &r.nzb_xml;
+    assert!(!xml.contains("Dark") && !xml.contains("dark"));
+    let manifest: reborn_transfer::naming::Manifest =
+        serde_json::from_slice(&std::fs::read(&r.manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest.files.len(), 2);
+    assert_eq!(
+        manifest.files[0].original_name,
+        "Dark (2017) - S02E08 - Fin y principio.mkv"
+    );
+    assert_eq!(manifest.files[0].path, folder);
+    assert_eq!(manifest.files[0].sha256, synthetic::sha256_hex(7, 345_678));
+    let nzb = Nzb::parse(xml.as_bytes()).unwrap();
+    let nntp = e.ctx.nntp_config(e.ctx.profile().unwrap()).unwrap();
+    let video_entry = nzb
+        .files
+        .iter()
+        .find(|f| f.subject.contains(&manifest.files[0].publish_name))
+        .unwrap();
+    let d = reborn_transfer::verify::download_file(&nntp, video_entry, None)
+        .await
+        .unwrap();
+    assert_eq!(d.sha256, synthetic::sha256_hex(7, 345_678));
+
+    // the same files again: same job, nothing posted twice
+    let posts = e.nntp.article_count();
+    let r2 = e
+        .ctx
+        .run_local(&job, &TransferControl::new(), None, 3)
+        .await
+        .unwrap();
+    assert_eq!(r2.job_id, r.job_id);
+    assert_eq!(r2.manifest_path, r.manifest_path);
+    assert_eq!(e.nntp.article_count(), posts);
+
+    // Interrupt a durable queued job before it can acquire a transfer slot.
+    // Reopening the queue resumes the job with the same completed checkpoints.
+    let ctx = Arc::new(e.ctx);
+    let queue_path = ctx.paths.data_dir.join("local_uploads.json");
+    let slot = ctx.job_slots.acquire().await.unwrap();
+    let uploads = Arc::new(LocalUploads::open(&queue_path).unwrap());
+    let id = uploads.start(Arc::clone(&ctx), job.clone()).unwrap();
+    assert_eq!(id, r.job_id);
+    uploads.preserve_for_restart();
+    assert!(uploads.wait_stopped(Duration::from_secs(5)).await);
+    drop(uploads);
+    drop(slot);
+    let uploads = Arc::new(LocalUploads::open(&queue_path).unwrap());
+    assert_eq!(uploads.list()[0].state, LocalUploadState::Queued);
+    uploads.resume_pending(ctx.clone());
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    assert_eq!(e.nntp.article_count(), posts);
+    let list = uploads.list();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].state, LocalUploadState::Done, "{:?}", list[0].error);
+    assert_eq!(list[0].total_bytes, 345_678 + 37);
+    assert!(
+        list[0]
+            .manifest_path
+            .as_deref()
+            .unwrap()
+            .ends_with("Fin y principio.manifest.json")
+    );
+    assert!(list[0].nzb_available);
+    let xml = uploads.nzb(&id).unwrap();
+    Nzb::parse(xml.as_bytes()).unwrap();
+    let durable_queue = std::fs::read_to_string(queue_path).unwrap();
+    assert!(!durable_queue.contains("<nzb"));
+    assert!(
+        ctx.output_dir().read_dir().unwrap().all(|entry| entry
+            .unwrap()
+            .path()
+            .extension()
+            .unwrap()
+            != "nzb")
+    );
+    assert!(uploads.dismiss(&id));
+    assert!(uploads.list().is_empty());
+
+    // with one chosen account: its own job, posted with that account
+    let mut chosen = job.clone();
+    chosen.account = Some("main".into());
+    let id2 = uploads.start(Arc::clone(&ctx), chosen.clone()).unwrap();
+    assert_ne!(id2, id);
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    let list = uploads.list();
+    assert_eq!(list[0].state, LocalUploadState::Done, "{:?}", list[0].error);
+    assert_eq!(list[0].account.as_deref(), Some("main"));
+    // an account that is not an upload account is refused before starting
+    chosen.account = Some("missing".into());
+    assert!(matches!(
+        uploads.start(Arc::clone(&ctx), chosen),
+        Err(WorkerError::NotConfigured(_))
+    ));
+}
+
+#[tokio::test]
+async fn local_upload_needs_an_upload_account() {
+    use reborn_worker::local_upload::{LocalFile, LocalJob, LocalUploads};
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("a.mkv");
+    std::fs::write(&f, b"data").unwrap();
+    let ctx = WorkerContext::open(
+        Paths::under(dir.path()),
+        WorkerConfig::default(),
+        Arc::new(MemorySecretStore::default()),
+    )
+    .unwrap();
+    let job = LocalJob {
+        title: "A".into(),
+        files: vec![LocalFile {
+            path: f,
+            name: "A.mkv".into(),
+            folder: vec![],
+        }],
+        account: None,
+        metadata: None,
+    };
+    let err = Arc::new(LocalUploads::default())
+        .start(Arc::new(ctx), job)
+        .unwrap_err();
+    assert!(matches!(err, WorkerError::NotConfigured(_)));
+}
+
+#[tokio::test]
+async fn coordinated_worker_leaves_jobs_queued_when_upload_accounts_are_disabled() {
+    use reborn_testkit::coordinator_mock::CoordinatorMock;
+    use reborn_worker::coordinated::{
+        CoordinatorClient, LoopTiming, UpdateHooks, run_loop_with_updates,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio_util::sync::CancellationToken;
+
+    let coordinator = CoordinatorMock::start().await;
+    coordinator.enqueue("https://hoster.example/queued");
+    let (_, token) = coordinator.register_worker("desktop");
+    let client = Arc::new(CoordinatorClient::new(&coordinator.url, Secret::new(token)).unwrap());
+    let mut e = env(Default::default()).await;
+    e.ctx.config.usenet_profiles[0].enabled = false;
+    let parked = Arc::new(AtomicBool::new(false));
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(run_loop_with_updates(
+        Arc::new(e.ctx),
+        client.clone(),
+        stop.clone(),
+        LoopTiming::default(),
+        None,
+        UpdateHooks {
+            parked: Some(parked.clone()),
+            ..Default::default()
+        },
+    ));
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !parked.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let overview = client.overview().await.unwrap();
+    assert_eq!(overview.jobs_pending, 1);
+    assert_eq!(overview.jobs_active, 0);
+    stop.cancel();
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn local_upload_checks_duplicates_and_delivers_from_memory() {
+    use reborn_protocol::LocalPublicationConfidence;
+    use reborn_testkit::coordinator_mock::CoordinatorMock;
+    use reborn_worker::local_upload::{
+        LocalFile, LocalJob, LocalMediaKind, LocalMediaMetadata, LocalPublicationStatus,
+        LocalUploadState, LocalUploads,
+    };
+
+    let coordinator = CoordinatorMock::start().await;
+    let (worker_id, token) = coordinator.register_worker("desktop");
+    let mut e = env(Default::default()).await;
+    e.ctx.config.coordinator.enabled = true;
+    e.ctx.config.coordinator.url = Some(coordinator.url.clone());
+    e.ctx.config.coordinator.worker_id = Some(worker_id);
+    e.ctx
+        .secrets
+        .set(names::COORDINATOR_TOKEN, &Secret::new(token))
+        .unwrap();
+    let ctx = Arc::new(e.ctx);
+    let uploads = Arc::new(LocalUploads::default());
+    let src = tempfile::tempdir().unwrap();
+    let bytes = synthetic::bytes(41, 0, 333_444);
+    let path = src.path().join("input.mkv");
+    std::fs::write(&path, &bytes).unwrap();
+    let metadata = LocalMediaMetadata {
+        kind: LocalMediaKind::Tv,
+        tmdb_id: Some(70523),
+        tvdb_id: Some(334824),
+        season: Some(2),
+        episodes: vec![8],
+    };
+    let job = LocalJob {
+        title: "Dark (2017) - S02E08".into(),
+        files: vec![LocalFile {
+            path,
+            name: "Dark - S02E08.mkv".into(),
+            folder: vec!["Dark (2017)".into(), "Temporada 2".into()],
+        }],
+        account: None,
+        metadata: Some(metadata.clone()),
+    };
+
+    // Both endpoints are absent on the older coordinator.
+    let id = uploads.start(ctx.clone(), job.clone()).unwrap();
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    let first = &uploads.list()[0];
+    assert_eq!(first.state, LocalUploadState::Done);
+    assert_eq!(first.coordinator, Some(LocalPublicationStatus::Unsupported));
+    assert!(
+        first
+            .warnings
+            .iter()
+            .any(|w| w == "duplicate_check_unsupported")
+    );
+    let xml = uploads.nzb(&id).unwrap();
+    Nzb::parse(xml.as_bytes()).unwrap();
+    assert!(coordinator.local_publications().is_empty());
+
+    // Re-queueing can deliver the NZB after the coordinator is upgraded.
+    coordinator.enable_local_uploads();
+    let posts = e.nntp.article_count();
+    assert_eq!(uploads.start(ctx.clone(), job.clone()).unwrap(), id);
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    let delivered = &uploads.list()[0];
+    assert_eq!(
+        delivered.coordinator,
+        Some(LocalPublicationStatus::Submitted)
+    );
+    assert!(uploads.nzb(&id).is_none());
+    assert_eq!(e.nntp.article_count(), posts);
+    let publications = coordinator.local_publications();
+    assert_eq!(publications.len(), 1);
+    let publication = &publications[0];
+    assert_eq!(publication.metadata, Some(metadata));
+    assert_eq!(
+        publication.confidence,
+        LocalPublicationConfidence::Unverified
+    );
+    assert_eq!(publication.manifest.job_id, id);
+    assert_eq!(publication.manifest.files[0].path, job.files[0].folder);
+    assert!(
+        !serde_json::to_string(publication)
+            .unwrap()
+            .contains(src.path().to_str().unwrap())
+    );
+    assert_eq!(publication.nzb_xml, xml);
+
+    // A copy in a different path cannot reuse the first job's checkpoints.
+    // The sample check still finds the healthy copy, before posting to Usenet.
+    let mut sample = reborn_core::SampleHasher::new(bytes.len() as u64);
+    sample.update(0, &bytes);
+    coordinator.seed_local_duplicate(bytes.len() as u64, sample.finalize_hex().unwrap());
+    let mut copy = job;
+    copy.files[0].path = src.path().join("copy.mkv");
+    std::fs::write(&copy.files[0].path, bytes).unwrap();
+    let copy_id = uploads.start(ctx.clone(), copy).unwrap();
+    assert_ne!(copy_id, id);
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    assert_eq!(uploads.list()[0].state, LocalUploadState::Duplicate);
+    assert_eq!(e.nntp.article_count(), posts);
+    assert_eq!(coordinator.local_publications().len(), 1);
+    assert!(
+        ctx.output_dir().read_dir().unwrap().all(|entry| entry
+            .unwrap()
+            .path()
+            .extension()
+            .unwrap()
+            != "nzb")
+    );
+}
+
+/// «Subir» and «Colaborar» pause separately: the worker's manual pause does
+/// not hold local uploads, and an upload's own pause holds only that upload.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_uploads_have_their_own_pause() {
+    use reborn_worker::local_upload::{LocalFile, LocalJob, LocalUploadState, LocalUploads};
+    let e = env(Default::default()).await;
+    let src = tempfile::tempdir().unwrap();
+    let file = |name: &str, seed: u64| {
+        let path = src.path().join(name);
+        std::fs::write(&path, synthetic::bytes(seed, 0, 1_000_000)).unwrap();
+        LocalJob {
+            title: name.into(),
+            files: vec![LocalFile {
+                path,
+                name: format!("{name}.mkv"),
+                folder: vec![],
+            }],
+            account: None,
+            metadata: None,
+        }
+    };
+    let ctx = Arc::new(e.ctx);
+    let uploads = Arc::new(LocalUploads::default());
+
+    // «Colaborar» paused: the local upload still runs to the end.
+    ctx.scheduler.lock().await.set_manual_pause(true);
+    assert_eq!(ctx.availability().await, Availability::Paused);
+    let first = uploads.start(Arc::clone(&ctx), file("first", 11)).unwrap();
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    let view = uploads.list().into_iter().find(|u| u.id == first).unwrap();
+    assert_eq!(view.state, LocalUploadState::Done, "{:?}", view.error);
+    // what was posted is counted for its account (per-account speed)
+    let account = ctx.config.upload_profiles()[0].clone();
+    let key = reborn_transfer::account_key(&account.host, account.username.as_deref());
+    assert!(ctx.limits.uploaded_by(&key) >= 1_000_000);
+    assert_eq!(ctx.limits.uploaded_by(&key), ctx.limits.upload.total());
+    ctx.scheduler.lock().await.set_manual_pause(false);
+
+    // Its own pause holds it (set while queued, before any article), and
+    // resuming lets it finish.
+    let slot = ctx.job_slots.acquire().await.unwrap();
+    let second = uploads.start(Arc::clone(&ctx), file("second", 12)).unwrap();
+    assert!(uploads.set_paused(&second, true));
+    assert!(uploads.list().iter().any(|u| u.id == second && u.paused));
+    drop(slot);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let held = uploads.list().into_iter().find(|u| u.id == second).unwrap();
+    assert_eq!(held.state, LocalUploadState::Running);
+    assert!(held.progress.bytes_confirmed < 1_000_000);
+    assert!(uploads.set_paused(&second, false));
+    assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+    let view = uploads.list().into_iter().find(|u| u.id == second).unwrap();
+    assert_eq!(view.state, LocalUploadState::Done, "{:?}", view.error);
+    assert!(!view.paused);
+    // a finished upload cannot be paused
+    assert!(!uploads.set_paused(&second, true));
 }

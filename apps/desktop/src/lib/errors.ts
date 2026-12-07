@@ -1,7 +1,7 @@
 // Turns backend error text into a short, human message plus where to fix it.
 // The original text is kept for a "details" disclosure, never shown first.
 
-export type FixTarget = "source" | "destination" | "token" | "checker" | null;
+export type FixTarget = "alldebrid" | "source" | "destination" | "token" | "checker" | "metadata" | null;
 export interface Friendly {
   key: string;
   fix: FixTarget;
@@ -14,8 +14,9 @@ const has = (m: string, ...needles: (string | RegExp)[]) =>
 export function explain(raw: unknown, side?: "source" | "destination" | "coordinator"): Friendly {
   const m = String((raw as { message?: string })?.message ?? raw ?? "");
   if (m === "no_keyring") return { key: "noKeyring", fix: null };
-  if (has(m, "AUTH_BAD_APIKEY", "apikey", "api key")) return { key: "alldebridKey", fix: "source" };
-  if (has(m, "premium", "AUTH_USER_BANNED", "MUST_BE_PREMIUM")) return { key: "alldebridPremium", fix: "source" };
+  if (has(m, "nick required", "nick_required")) return { key: "nickRequired", fix: "token" };
+  if (has(m, "AUTH_BAD_APIKEY", "apikey", "api key")) return { key: "alldebridKey", fix: "alldebrid" };
+  if (has(m, "premium", "AUTH_USER_BANNED", "MUST_BE_PREMIUM")) return { key: "alldebridPremium", fix: "alldebrid" };
   if (has(m, "too many connections", "connection limit")) return { key: "tooManyConnections", fix: side === "source" ? "source" : "destination" };
   if (has(m, "posting not permitted")) return { key: "cannotPost", fix: "destination" };
   if (has(m, "authentication failed", /\b48[12]\b/)) return { key: "usenetLogin", fix: side === "source" ? "source" : "destination" };

@@ -252,6 +252,21 @@ impl CoordinatorClient {
         &self,
         req: &proto::DuplicateCheckRequest,
     ) -> Result<Option<proto::DuplicateCheckResponse>, CoordError> {
+        self.check_duplicate_request(req, false).await
+    }
+
+    pub(crate) async fn check_local_duplicate(
+        &self,
+        req: &proto::LocalDuplicateCheckRequest,
+    ) -> Result<Option<proto::DuplicateCheckResponse>, CoordError> {
+        self.check_duplicate_request(req, true).await
+    }
+
+    async fn check_duplicate_request(
+        &self,
+        req: &impl serde::Serialize,
+        local: bool,
+    ) -> Result<Option<proto::DuplicateCheckResponse>, CoordError> {
         let r = self
             .http
             .post(format!("{}/api/v1/worker/check-duplicate", self.base))
@@ -269,9 +284,39 @@ impl CoordinatorClient {
                 .map_err(|_| CoordError::Http("invalid coordinator response".into())),
             // Older coordinator without pre-upload dedup endpoint.
             404 => Ok(None),
+            // Older coordinators with dedup only accept assignment requests.
+            422 if local => Ok(None),
             401 | 403 => Err(CoordError::Unauthorized),
             s => Err(CoordError::Http(format!("HTTP {s}"))),
         }
+    }
+
+    pub(crate) async fn publish_local(
+        &self,
+        req: &proto::LocalPublicationRequest,
+    ) -> Result<bool, CoordError> {
+        let response = self
+            .http
+            .post(format!("{}/api/v1/worker/local-publication", self.base))
+            .bearer_auth(self.token.expose())
+            .json(req)
+            .send()
+            .await
+            .map_err(|e| CoordError::Http(reborn_core::redact(&e.without_url().to_string())))?;
+        match response.status().as_u16() {
+            204 => Ok(true),
+            404 => Ok(false),
+            401 | 403 => Err(CoordError::Unauthorized),
+            status => Err(CoordError::Http(format!("HTTP {status}"))),
+        }
+    }
+
+    pub(crate) fn still_authorized(&self, ctx: &WorkerContext) -> bool {
+        ctx.secrets
+            .get(names::COORDINATOR_TOKEN)
+            .ok()
+            .flatten()
+            .is_some_and(|token| token.expose() == self.token.expose())
     }
 
     pub async fn heartbeat(
@@ -831,6 +876,7 @@ async fn run_inner(
     prefetched: &mut Option<Prefetched>,
 ) -> Result<LoopExit, WorkerError> {
     let to_err = |e: CoordError| WorkerError::Other(e.to_string());
+    let can_upload = ctx.config.active_profile().is_some();
     let mut prev_tail = None;
     loop {
         if stop.is_cancelled() {
@@ -855,6 +901,18 @@ async fn run_inner(
             tail_result?;
             let _parked = ParkGuard::enter(&updates.parked);
             sleep_or_stop(Duration::from_secs(1), &stop).await;
+            continue;
+        }
+        if !can_upload {
+            // Keep the replica loop available without leasing any upload jobs.
+            let _ = client
+                .status(
+                    proto::WorkerStatus::Paused,
+                    Some("no enabled Usenet upload account".into()),
+                )
+                .await;
+            let _parked = ParkGuard::enter(&updates.parked);
+            sleep_or_stop(timing.idle_poll, &stop).await;
             continue;
         }
         let avail = ctx.availability().await;
@@ -2013,6 +2071,7 @@ mod tests {
             segment_size: ByteSize(100_000),
             ca_pem: None,
             role: None,
+            enabled: true,
         });
         cfg.active_usenet_profile = Some("test".into());
         let secrets = Arc::new(MemorySecretStore::default());

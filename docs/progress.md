@@ -1,6 +1,6 @@
 # Estado del proyecto
 
-Última actualización: 2026-12-06.
+Última actualización: 2026-12-07.
 
 Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real**
 (probado con servicios reales) · **Pendiente** · **Bloqueado**.
@@ -44,9 +44,14 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > - Hasta cinco cuentas por equipo con rol de subida, descarga o ambos. Las
 >   cuentas de subida publican a la vez. Un trabajo NZB usa la primera cuenta
 >   de descarga o la principal de subida. Los trabajos terminan al confirmar
->   la publicación de sus segmentos. La comprobación de Omicron se ejecuta en
->   segundo plano con una cuenta de lectura dedicada, opcional, en
->   **Ajustes → Comprobador** (escritorio y web) o `setup usenet --role checker`.
+>   la publicación de sus segmentos. En **Ajustes**, cada cuenta se puede
+>   desactivar y reactivar conservando su configuración y sus credenciales.
+>   El interruptor de la fila guarda ese cambio al instante.
+>   Al final de Ajustes, el selector **Comprobador** permite elegir una cuenta
+>   activa de descarga o de ambos roles para comprobar Omicron en segundo plano.
+>   La selección y la desactivación del comprobador se guardan al instante.
+>   Sigue admitiéndose una cuenta de lectura dedicada ya configurada o creada
+>   con `setup usenet --role checker` en la CLI.
 > - El worker toma la huella de esa cuenta al guardarla y al iniciar si falta
 >   una medida fresca. Actualiza la medida a diario. El coordinador recibe los
 >   números de artículo, la fecha, un indicador Highwinds y un identificador
@@ -248,6 +253,63 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > - Ranking paginado en el cliente (10 por página sobre el top 50 que manda el coordinador,
 >   «Ir a mi posición» y tu fila fija al final si estás por debajo del 50).
 > - Todo aplica igual en `reborn web` (mismo frontend embebido y mismos comandos).
+
+> **Pestaña «Subir» de la app de escritorio, MVP local (2026-12-07)** — **Validado real (película, TMDB)**:
+> sube archivos del propio equipo a la cuenta de Usenet del usuario, sin origen (ni AllDebrid
+> ni cuenta NZB), con los nombres normalizados del renombrador. Con un coordinador
+> configurado, la app comprueba duplicados binarios antes de publicar y después entrega
+> el NZB y el manifiesto con los metadatos TMDB/TheTVDB para registrar la subida como
+> `unverified`.
+> - Identificación: los mismos comandos del renombrador (`mr_*`) con `scope: "upload"` sobre
+>   una segunda sesión (`Session::for_upload`) que nunca renombra en disco; un archivo que ya
+>   tiene su nombre normalizado o cuyo nombre propuesto ya existe se puede subir igual.
+>   `Session::upload_plan` da los nombres (los del renombrador, en su sitio) y las carpetas
+>   lógicas (`[carpeta de la serie, carpeta de la temporada]` en series; ninguna en películas).
+> - Subida: `WorkerContext::run_local` (`crates/worker/src/local_upload.rs`) con
+>   `LocalFileSource` (`crates/providers/src/local.rs`, validadores tamaño + fecha de
+>   modificación) sobre el mismo motor que el resto: nombres aleatorios, saneado de
+>   contenedores, PAR2, checkpoints, comparte los huecos de transferencia, horario, cuotas,
+>   topes y descansos (globales). La pausa es propia: la pausa manual de «Colaborar» no la
+>   detiene (`Scheduler::availability_ignoring_pause`) y cada subida se pausa y reanuda
+>   desde la lista (`LocalUploads::set_paused`, `up_pause`, persiste en `local_uploads.json`).
+>   Colaborar y Subir no trabajan a la vez por decisión del usuario: reanudar una subida con
+>   Colaborar en curso, o reanudar Colaborar con subidas en curso, avisa y pide confirmar
+>   antes de pausar el otro (el menú de la bandeja reanuda Colaborar sin preguntar).
+>   Los archivos y carpetas también se pueden arrastrar a la ventana.
+>   Id estable por ruta + tamaño + fecha: añadir los mismos archivos reanuda sin repetir artículos.
+>   Conserva `<título>.manifest.json` en la carpeta de salida (con ` [id corto]` si ese
+>   nombre ya es de otro trabajo). Genera el NZB en memoria y lo envía al coordinador.
+>   Si el coordinador no admite la entrega o falla, la app muestra un aviso y permite
+>   copiar el XML mientras siga disponible en memoria.
+> - La cola de `LocalService` persiste trabajos y estados en `local_uploads.json`.
+>   Los interrumpidos se reanudan con sus checkpoints si los archivos conservan su
+>   identidad, y los cancelados permanecen cancelados.
+> - Ajustes globales (botón en la barra superior, en todas las pestañas): cuentas Usenet,
+>   credenciales de AllDebrid, colaboración, claves de TMDB/TheTVDB (antes en el panel del renombrador, que se
+>   queda sólo con sus opciones de renombrado), horario y general. Sin coordinador, la sección
+>   de colaboración permite unirse con el token (`coordinator_join`); sin origen el worker no
+>   arranca, así que unirse sólo inscribe el equipo y no recibe trabajos.
+> - Elección de cuenta con desplegables: en «Subir», «Publicar con» elige una cuenta de subida
+>   para ese envío (`LocalJob.account`, entra en el id) o todas. En la cabecera de «Colaborar», «Origen»
+>   (AllDebrid, una cuenta Usenet de descarga como preferida, o ambos) y «Publicar con»
+>   (ajuste nuevo `collaborate_upload_profile`; si esa cuenta ya no sube, se usan todas, y
+>   las configuraciones antiguas sin el campo siguen igual). Al cambiar el origen, los
+>   papeles inferidos de configuraciones antiguas se escriben explícitos para no alterarlos.
+> - Pruebas: `local_files_to_nzb_named_after_the_title` y `local_upload_needs_an_upload_account`
+>   (worker contra `MockNntp`: descarga y SHA-256, reanudación idempotente, cola),
+>   `upload_session_proposes_names_without_renaming` (renombrador contra `metadata_mock`) y
+>   las unitarias de `local.rs`/`local_upload.rs`. UI revisada con `VITE_MOCK=1`.
+> - Pruebas añadidas: `local_uploads_have_their_own_pause` (la pausa de Colaborar no frena
+>   Subir; la pausa propia sí) y etiquetas `tmdbid=`/`tvdbid=` sin corchetes en `parse.rs`.
+> - **Validado real (2026-12-07)**: una película propia de 2,38 GB, identificada por
+>   `tmdbid=` en el nombre con la clave real de TMDB y analizada con la libmediainfo incluida,
+>   subida a una cuenta Usenet real desde la app (`tauri dev`) contra el coordinador de
+>   producción. La comprobación de duplicados devolvió «única», la UI mostró «Enviado al
+>   coordinador» y `catalog_files` la registra con `provenance=local_generated`,
+>   `confidence=unverified`, `kind=movie` y `tmdb_id=438413`. En el worker sólo quedó el
+>   manifiesto: ningún `.nzb` en disco.
+> - **Sin validar con servicios reales**: series con TheTVDB, la detección de un duplicado
+>   real (rama «reused») y el aviso de copia del XML ante un fallo de entrega.
 
 > **Renombrador multimedia (pestaña de la app de escritorio, 2026-12-03)** — **Simulado**:
 > renombrado local de películas y series que reproduce tinyMediaManager 3.1.18 con los
@@ -570,5 +632,7 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 - Modo coordinado con más de una transferencia simultánea (el modo
   independiente ya respeta `max_concurrent_jobs`, 1 por defecto; el bucle
   coordinado procesa un trabajo cada vez).
+- Pestaña «Subir»: entrega real validada con una película (TMDB); falta validar
+  series con TheTVDB y la detección de un duplicado real con el coordinador.
 - Renombrador multimedia: validar con claves reales de TMDB/TheTVDB y con las
   instalaciones de la release (macOS, Windows y Linux) que la `libmediainfo` incluida carga.

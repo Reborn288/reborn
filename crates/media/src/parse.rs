@@ -300,6 +300,13 @@ static ID_TAG_STRIP_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)[\[\{\(]\s*(?:tmdb|tvdb)(?:_?id)?\s*[-=:]\s*\d{1,9}\s*[\]\}\)]")
         .expect("id tag strip")
 });
+/// Bare `tmdbid=…` / `tvdb_id:…` tags (no brackets), e.g. in
+/// `La_virtud_del_amor_tmdbid=438413_1928.mkv`; the `id` suffix is required
+/// so a title word like `tmdb` alone is never touched.
+static BARE_ID_TAG_STRIP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(^|[^a-z0-9])(?:tmdb|tvdb)_?id\s*[-=:]\s*\d{1,9}($|[^0-9])")
+        .expect("bare id tag strip")
+});
 static DIM_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?i){DELIMITER}\d{{3,4}}x\d{{3,4}}({DELIMITER}|$)"
@@ -328,10 +335,11 @@ pub fn detect_imdb_id(text: &str) -> String {
 }
 
 /// Extracts an explicit TMDB id tag from file name or parent folders:
-/// `[tmdbid=27205]`, `{tmdb-27205}`, `[tmdbid-27205]`, `tmdb_id:27205`, etc.
+/// `[tmdbid=27205]`, `{tmdb-27205}`, `[tmdbid-27205]`, `tmdb_id:27205`,
+/// `Title_tmdbid=27205_1080p` (bare tags may sit between `_` or `.`), etc.
 pub fn detect_tmdb_id(text: &str) -> String {
     static TMDB_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:[\[\{\(]\s*tmdb(?:_?id)?\s*[-=:]\s*(\d{1,9})\s*[\]\}\)]|\btmdb_?id\s*[-=:]\s*(\d{1,9})\b)")
+        Regex::new(r"(?i)(?:[\[\{\(]\s*tmdb(?:_?id)?\s*[-=:]\s*(\d{1,9})\s*[\]\}\)]|(?:^|[^a-z0-9])tmdb_?id\s*[-=:]\s*(\d{1,9})(?:$|[^0-9]))")
             .expect("tmdb tag regex")
     });
     TMDB_TAG_RE
@@ -342,10 +350,11 @@ pub fn detect_tmdb_id(text: &str) -> String {
 }
 
 /// Extracts an explicit TheTVDB id tag from file name or parent folders:
-/// `[tvdbid=81189]`, `{tvdb-81189}`, `[tvdb-81189]`, `tvdb_id:81189`, etc.
+/// `[tvdbid=81189]`, `{tvdb-81189}`, `[tvdbid-81189]`, `tvdb_id:81189`,
+/// `Show_tvdbid=81189_S01E01` (bare tags may sit between `_` or `.`), etc.
 pub fn detect_tvdb_id(text: &str) -> String {
     static TVDB_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:[\[\{\(]\s*tvdb(?:_?id)?\s*[-=:]\s*(\d{1,9})\s*[\]\}\)]|\btvdb_?id\s*[-=:]\s*(\d{1,9})\b)")
+        Regex::new(r"(?i)(?:[\[\{\(]\s*tvdb(?:_?id)?\s*[-=:]\s*(\d{1,9})\s*[\]\}\)]|(?:^|[^a-z0-9])tvdb_?id\s*[-=:]\s*(\d{1,9})(?:$|[^0-9]))")
             .expect("tvdb tag regex")
     });
     TVDB_TAG_RE
@@ -468,6 +477,13 @@ pub fn detect_clean_title_and_year_at(filename: &str, this_year: i32) -> (String
     {
         fname = s;
     }
+    let mut had_bare_id_tag = false;
+    if fname.to_ascii_lowercase().contains("db")
+        && let std::borrow::Cow::Owned(s) = BARE_ID_TAG_STRIP_RE.replace_all(&fname, "$1 $2")
+    {
+        fname = s;
+        had_bare_id_tag = true;
+    }
     if fname.as_bytes().iter().any(|&b| b == b'x' || b == b'X')
         && let std::borrow::Cow::Owned(s) = DIM_RE.replace(&fname, " ")
     {
@@ -547,11 +563,27 @@ pub fn detect_clean_title_and_year_at(filename: &str, this_year: i32) -> (String
         }
     }
 
+    let mut words: Vec<&String> = s
+        .iter()
+        .take(first_stop)
+        .filter(|w| !w.is_empty())
+        .collect();
+    // Some names repeat the title around a bare id tag
+    // (`Title_tmdbid=1_Title_1928`): keep one copy when the words are exactly
+    // the same sequence twice. Only then, so `Bora Bora` stays intact.
+    let half = words.len() / 2;
+    if had_bare_id_tag
+        && half > 0
+        && words.len().is_multiple_of(2)
+        && words[..half]
+            .iter()
+            .zip(&words[half..])
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+    {
+        words.truncate(half);
+    }
     let mut name = String::new();
-    for word in s.iter().take(first_stop) {
-        if word.is_empty() {
-            continue;
-        }
+    for word in words {
         match word.to_uppercase().as_str() {
             "I" | "II" | "III" | "IV" | "V" | "VI" | "VII" | "VIII" | "IX" | "X" => {
                 name.push_str(&word.to_uppercase())
@@ -1773,6 +1805,26 @@ mod tests {
         assert_eq!(detect_tmdb_id("Origen (2010) [tmdbid=27205].mkv"), "27205");
         assert_eq!(detect_tmdb_id("Dark (2017) {tmdb-70523}"), "70523");
         assert_eq!(detect_tvdb_id("Breaking Bad [tvdbid=81189]"), "81189");
+        // Bare tags between `_`/`.` delimiters (no word boundary there).
+        let bare = "La_virtud_del_amor_tmdbid=438413_La_virtud_del_amor_1928_1080p_spa.mkv";
+        assert_eq!(detect_tmdb_id(bare), "438413");
+        assert_eq!(detect_tvdb_id("Show.tvdb_id-81189.S01E01.mkv"), "81189");
+        assert_eq!(detect_tmdb_id("Origen tmdbid=27205"), "27205");
+        // Not an id tag: digits glued to more digits/letters around it.
+        assert_eq!(detect_tmdb_id("notmdbid=1"), "");
+        assert_eq!(
+            detect_clean_title_and_year_at(bare, 2026),
+            ("La Virtud Del Amor".to_string(), "1928".to_string())
+        );
+        assert_eq!(
+            detect_clean_title_and_year_at("Origen.tmdbid=27205.2010.1080p.mkv", 2026),
+            ("Origen".to_string(), "2010".to_string())
+        );
+        // A genuinely doubled title without an id tag is kept.
+        assert_eq!(
+            detect_clean_title_and_year_at("Bora.Bora.2011.1080p.mkv", 2026),
+            ("Bora Bora".to_string(), "2011".to_string())
+        );
         assert_eq!(detect_imdb_id("foo.tt0133093.mkv"), "tt0133093");
 
         assert!(looks_like_random_name("a8f9c2e1b4d70931f2a4.mkv"));

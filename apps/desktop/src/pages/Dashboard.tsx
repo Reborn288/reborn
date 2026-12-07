@@ -1,10 +1,10 @@
 // The one screen: what the app is doing, one main button, and the network.
-import { AlertTriangle, ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Flag, Moon, Pause, Play, Plug, Radio, RotateCw, Search, Server, Settings2, ShieldCheck, Trophy, Users } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Flag, Moon, Pause, Play, Plug, Radio, RotateCw, Search, Server, ShieldCheck, Trophy, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Card, Logo, Notice, ProgressBar } from "../components/ui";
 import { explainStatus, type FixTarget } from "../lib/errors";
-import { formatBytes, formatSpeed, ipc, isWeb, openExternal, type CommunityOverview, type Overview } from "../lib/ipc";
+import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, uploads, type CommunityOverview, type Overview, type WorkerConfig } from "../lib/ipc";
 
 type State = "uploading" | "waiting" | "paused" | "resting" | "capped" | "stopped" | "problem";
 
@@ -24,6 +24,31 @@ function useSpeeds(ov: Overview) {
     setSpeed((s) => ({ up: s.up * 0.4 + up * 0.6, down: s.down * 0.4 + down * 0.6 }));
   }, [ov.bytes_up_total, ov.bytes_down_total]);
   return speed;
+}
+
+/** Upload speed of each account that posts, when there is more than one. */
+function useAccountSpeeds(ov: Overview) {
+  const last = useRef<{ t: number; by: Record<string, number> } | null>(null);
+  const [speeds, setSpeeds] = useState<Record<string, number>>({});
+  const accounts = (ov.usenet_accounts ?? []).filter((a) => a.enabled !== false && roleUploads(a.role) && a.bytes_up_total !== undefined);
+  const key = accounts.map((a) => `${a.name}:${a.bytes_up_total}`).join("|");
+  useEffect(() => {
+    const now = performance.now();
+    const by = Object.fromEntries(accounts.map((a) => [a.name, a.bytes_up_total ?? 0]));
+    const prev = last.current;
+    last.current = { t: now, by };
+    if (!prev) return;
+    const dt = (now - prev.t) / 1000;
+    if (dt <= 0.2) return;
+    setSpeeds((s) => Object.fromEntries(Object.entries(by).map(([name, total]) => {
+      const v = Math.max(0, (total - (prev.by[name] ?? total)) / dt);
+      return [name, (s[name] ?? v) * 0.4 + v * 0.6];
+    })));
+  }, [key]);
+  // labelled by provider (`news.vipernews.com` → vipernews) to fit the tile;
+  // by profile name when two share a server
+  const label = (a: (typeof accounts)[number]) => (accounts.filter((b) => b.host === a.host).length > 1 ? a.name : a.host.replace(/^(news|reader|nntp)\d*\./i, "").replace(/\.[a-z]+$/i, ""));
+  return accounts.length > 1 ? accounts.map((a) => ({ name: a.name, label: label(a), speed: speeds[a.name] ?? 0 })) : [];
 }
 
 function stateOf(ov: Overview, up: number): State {
@@ -72,19 +97,41 @@ function useWhy(ov: Overview) {
   }
 }
 
-export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings: (focus?: FixTarget) => void }) {
+export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview; onSettings: (focus?: FixTarget) => void; onChanged: () => Promise<unknown> }) {
   const { t } = useTranslation();
   const speed = useSpeeds(ov);
+  const perAccount = useAccountSpeeds(ov);
   const state = stateOf(ov, speed.up);
   const [busy, setBusy] = useState(false);
   const [updating, setUpdating] = useState(false);
+  // «Subir» uploads in progress that must be paused before «Colaborar» works.
+  const [otherActive, setOtherActive] = useState<string[] | null>(null);
   const style = stateStyle[state];
   const Icon = style.icon;
   const why = useWhy(ov);
 
-  async function primary() {
+  /** Live, unpaused «Subir» uploads (none in the web build). */
+  async function activeLocalUploads(): Promise<string[]> {
+    if (isWeb()) return [];
+    const list = await uploads.list().catch(() => []);
+    return list.filter((u) => (u.state === "queued" || u.state === "running") && !u.paused).map((u) => u.id);
+  }
+
+  async function primary(confirmed = false) {
+    const resuming = state === "paused" || state === "stopped" || state === "problem";
+    if (resuming && !confirmed) {
+      const active = await activeLocalUploads();
+      if (active.length) {
+        setOtherActive(active);
+        return;
+      }
+    }
     setBusy(true);
     try {
+      if (confirmed && otherActive) {
+        await Promise.all(otherActive.map((id) => uploads.pause(id, true)));
+        setOtherActive(null);
+      }
       if (state === "capped") {
         await ipc.resetUploadCap();
       } else if (state === "paused") {
@@ -112,11 +159,10 @@ export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings
 
   return (
     <div className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-4 px-4 py-5 sm:px-6">
-      <header className="flex items-center justify-between">
+      {/* Settings are global (top bar); the shortcuts below open them where needed. */}
+      <header className="flex flex-wrap items-start justify-between gap-3">
         <Logo />
-        <Button variant="ghost" onClick={() => onSettings()} icon={<Settings2 size={17} />} className="h-9 px-3">
-          <span className="hidden sm:inline">{t("dash.settings")}</span>
-        </Button>
+        <Accounts ov={ov} onSettings={() => onSettings("destination")} onChanged={onChanged} />
       </header>
 
       {ov.update_required_version && (
@@ -209,10 +255,30 @@ export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings
             </h1>
             <p className="mt-0.5 text-sm text-muted">{(state === "resting" || state === "capped") && why ? why : t(`dash.stateText.${state}`)}</p>
           </div>
-          <Button onClick={primary} loading={busy} icon={primaryIcon} variant={state === "uploading" || state === "waiting" || state === "resting" ? "secondary" : "primary"} className="h-11 min-w-32 px-5">
+          <Button onClick={() => primary()} loading={busy} icon={primaryIcon} variant={state === "uploading" || state === "waiting" || state === "resting" ? "secondary" : "primary"} className="h-11 min-w-32 px-5">
             {primaryLabel}
           </Button>
         </div>
+
+        {otherActive && (
+          <div className="border-t border-line px-6 py-4">
+            <Notice
+              tone="warn"
+              action={
+                <div className="flex shrink-0 gap-2">
+                  <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setOtherActive(null)}>
+                    {t("common.cancel")}
+                  </Button>
+                  <Button className="h-8 px-3 text-xs" onClick={() => primary(true)}>
+                    {t("dash.pauseUploadsYes")}
+                  </Button>
+                </div>
+              }
+            >
+              {t("dash.uploadsActive", { n: otherActive.length })}
+            </Notice>
+          </div>
+        )}
 
         {job && job.total_bytes > 0 && (
           <div className="border-t border-line bg-field/50 px-6 py-4">
@@ -250,7 +316,22 @@ export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings
       )}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat icon={<ArrowUp size={15} />} label={t("dash.up")} value={formatSpeed(speed.up)} accent />
+        <Stat
+          icon={<ArrowUp size={15} />}
+          label={t("dash.up")}
+          value={formatSpeed(speed.up)}
+          accent
+          detail={perAccount.length > 0 && (
+            <ul className="mt-1 space-y-0.5 text-[11px] leading-tight text-muted" aria-label={t("dash.upByAccount")}>
+              {perAccount.map((a) => (
+                <li key={a.name} className="flex justify-between gap-2">
+                  <span className="truncate" title={a.name}>{a.label}</span>
+                  <span className="shrink-0 tabular-nums">{formatSpeed(a.speed)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        />
         <Stat icon={<ArrowDown size={15} />} label={t("dash.down")} value={formatSpeed(speed.down)} />
         <Stat icon={<Radio size={15} />} label={t("dash.today")} value={formatBytes(ov.usage.uploaded_today)} />
         <Stat icon={<Plug size={15} />} label={t("dash.conns")} value={`${ov.connections_open}`} sub={t("dash.connsOf", { max: ov.connections_max })} />
@@ -258,14 +339,12 @@ export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings
 
       <CheckerStatus ov={ov} onSettings={() => onSettings("checker")} />
 
-      <Accounts ov={ov} onSettings={() => onSettings("destination")} />
-
       <Community />
     </div>
   );
 }
 
-function Stat({ icon, label, value, sub, accent }: { icon: React.ReactNode; label: string; value: string; sub?: string; accent?: boolean }) {
+function Stat({ icon, label, value, sub, accent, detail }: { icon: React.ReactNode; label: string; value: string; sub?: string; accent?: boolean; detail?: React.ReactNode }) {
   return (
     <div className="rounded-2xl border border-line bg-card px-4 py-3.5 shadow-card">
       <div className={`flex items-center gap-1.5 text-xs font-medium ${accent ? "text-violet-600 dark:text-violet-400" : "text-muted"}`}>
@@ -276,6 +355,7 @@ function Stat({ icon, label, value, sub, accent }: { icon: React.ReactNode; labe
         {value}
         {sub && <span className="ml-1 text-xs font-normal text-muted">{sub}</span>}
       </div>
+      {detail}
     </div>
   );
 }
@@ -286,7 +366,9 @@ const roleIcon = { download: ArrowDown, upload: ArrowUp, both: ArrowDownUp };
  *  green when it is set up, red when it is missing or has no password. */
 function CheckerStatus({ ov, onSettings }: { ov: Overview; onSettings: () => void }) {
   const { t } = useTranslation();
-  const account = (ov.usenet_accounts ?? []).find((a) => a.role === "checker");
+  const account = (ov.usenet_accounts ?? []).find((a) => a.enabled !== false && (
+    ov.checker_profile === undefined ? a.role === "checker" : a.name === ov.checker_profile
+  ));
   const on = !!account?.ready;
   const hint = on ? t("checker.onHint", { host: account.host || account.name }) : account ? t("checker.notReady") : t("checker.offHint");
   return (
@@ -310,34 +392,111 @@ function CheckerStatus({ ov, onSettings }: { ov: Overview; onSettings: () => voi
   );
 }
 
-/** Usenet accounts in use. Hidden with a single account. */
-function Accounts({ ov, onSettings }: { ov: Overview; onSettings: () => void }) {
+/** Where jobs come from and which upload accounts post them, plus the
+ *  Usenet accounts in use (the list is hidden with a single account). */
+function Accounts({ ov, onSettings, onChanged }: { ov: Overview; onSettings: () => void; onChanged: () => Promise<unknown> }) {
   const { t } = useTranslation();
-  const list = (ov.usenet_accounts ?? []).filter(
-    (a): a is typeof a & { role: keyof typeof roleIcon } => a.role != null && a.role !== "checker",
-  );
-  if (list.length < 2) return null;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const [cfg, setCfg] = useState<WorkerConfig | null>(null);
+  const all = ov.usenet_accounts ?? [];
+  const list = all.filter((a): a is typeof a & { role: keyof typeof roleIcon } => a.enabled !== false && a.role != null && a.role !== "checker");
+  const uploaders = list.filter((a) => roleUploads(a.role));
+  const readers = list.filter((a) => a.role === "download" || a.role === "both");
+  const signature = all.map((a) => `${a.name}:${a.role}:${a.enabled !== false}`).join("|") + `|${ov.source}`;
+  useEffect(() => {
+    ipc.getConfig().then(setCfg).catch(() => {});
+  }, [signature]);
+  if (!cfg) return null;
+
+  // «Origen»: AllDebrid, a Usenet download account (the preferred one; the
+  // others still fill in missing articles) or both kinds of job.
+  const usenetOptions = readers.length ? readers.map((a) => ({ value: `usenet:${a.name}`, label: `Usenet · ${a.host || a.name}` })) : [{ value: "usenet:", label: t("accounts.choose.usenet") }];
+  const sourceOptions = [
+    ...(ov.alldebrid_configured ? [{ value: "alldebrid", label: "AllDebrid" }] : []),
+    ...usenetOptions,
+    ...(ov.alldebrid_configured || cfg.source == null ? [{ value: "both", label: t("accounts.choose.both") }] : []),
+  ];
+  const preferred = cfg.source_usenet_profile && readers.some((a) => a.name === cfg.source_usenet_profile) ? cfg.source_usenet_profile : readers[0]?.name ?? "";
+  const sourceValue = cfg.source == null ? "both" : cfg.source === "alldebrid" ? "alldebrid" : `usenet:${preferred}`;
+  const chosenUpload = uploaders.some((a) => a.name === cfg.collaborate_upload_profile) ? cfg.collaborate_upload_profile! : "";
+
+  async function change(edit: (c: WorkerConfig) => WorkerConfig) {
+    setBusy(true);
+    setError(false);
+    try {
+      const current = await ipc.getConfig();
+      // Roles inferred from old configs follow `source_usenet_profile`:
+      // write them down so a new choice does not change what an account does.
+      const roles = new Map(all.map((a) => [a.name, a.role]));
+      const fixed = { ...current, usenet_profiles: current.usenet_profiles.map((p) => (p.role ? p : { ...p, role: roles.get(p.name) ?? null })) };
+      const next = edit(fixed);
+      await ipc.saveConfig(next, true);
+      setCfg(next);
+      await onChanged();
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function chooseSource(v: string) {
+    change((c) => {
+      if (v === "alldebrid") return { ...c, source: "alldebrid" };
+      if (v === "both") return { ...c, source: null };
+      const name = v.slice("usenet:".length);
+      return { ...c, source: "usenet", source_usenet_profile: name || c.source_usenet_profile || null };
+    });
+  }
+
+  const select = "h-9 w-full min-w-0 max-w-56 rounded-xl border border-line bg-field px-2 text-sm text-ink focus:border-violet-500 focus:outline-none disabled:opacity-60";
   return (
-    <div className="rounded-2xl border border-line bg-card px-4 py-3.5 shadow-card">
-      <div className="flex items-center justify-between gap-2">
-        <button type="button" onClick={onSettings} className="flex items-center gap-1.5 text-xs font-medium text-muted hover:text-ink">
+    <div className="min-w-0">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <label className="flex min-w-0 items-center gap-2 text-[13px] text-muted">
+          <span className="flex shrink-0 items-center gap-1.5"><ArrowDown size={13} />{t("accounts.choose.source")}</span>
+          <select aria-label={t("accounts.choose.source")} value={sourceValue} disabled={busy} onChange={(e) => chooseSource(e.target.value)} className={select}>
+            {sourceOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        </label>
+        <label className="flex min-w-0 items-center gap-2 text-[13px] text-muted">
+          <span className="flex shrink-0 items-center gap-1.5"><ArrowUp size={13} />{t("accounts.choose.postWith")}</span>
+          <select
+            aria-label={t("accounts.choose.postWith")}
+            value={chosenUpload}
+            disabled={busy || uploaders.length === 0}
+            onChange={(e) => {
+              const name = e.target.value || null;
+              change((c) => ({ ...c, collaborate_upload_profile: name }));
+            }}
+            className={select}
+          >
+            {uploaders.length !== 1 && <option value="">{t("accounts.choose.allUploads", { n: uploaders.length })}</option>}
+            {uploaders.map((a) => <option key={a.name} value={a.name}>{a.host || a.name}</option>)}
+          </select>
+        </label>
+        <button type="button" onClick={onSettings} className="flex h-9 items-center gap-1.5 rounded-xl px-2 text-xs font-medium text-muted hover:bg-field hover:text-ink">
           <Server size={15} />
           {t("accounts.dashTitle")}
         </button>
       </div>
-      <ul className="mt-2 flex flex-wrap gap-2">
-        {list.map((a) => {
-          const Icon = roleIcon[a.role];
-          return (
-            <li key={a.name} title={t(`accounts.roleHint.${a.role}`)} className="flex min-w-0 items-center gap-1.5 rounded-lg border border-line bg-field/40 px-2.5 py-1 text-xs">
-              <Icon size={12} className="shrink-0 text-violet-600 dark:text-violet-400" />
-              <span className="truncate font-medium">{a.host || a.name}</span>
-              <span className="text-muted">{t(`accounts.roles.${a.role}`)} · {a.connections}</span>
-              {!a.ready && <span className="text-amber-600 dark:text-amber-400">· {t("accounts.notReady")}</span>}
-            </li>
-          );
-        })}
-      </ul>
+      {error && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{t("accounts.choose.error")}</p>}
+      {list.length >= 2 && (
+        <ul className="mt-2 flex flex-wrap gap-2">
+          {list.map((a) => {
+            const Icon = roleIcon[a.role];
+            return (
+              <li key={a.name} title={t(`accounts.roleHint.${a.role}`)} className="flex min-w-0 items-center gap-1.5 rounded-lg border border-line bg-field/40 px-2.5 py-1 text-xs">
+                <Icon size={12} className="shrink-0 text-violet-600 dark:text-violet-400" />
+                <span className="truncate font-medium">{a.host || a.name}</span>
+                <span className="text-muted">{t(`accounts.roles.${a.role}`)} · {a.connections}</span>
+                {!a.ready && <span className="text-amber-600 dark:text-amber-400">· {t("accounts.notReady")}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }

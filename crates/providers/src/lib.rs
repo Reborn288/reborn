@@ -12,9 +12,11 @@ use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 pub mod http;
+pub mod local;
 pub mod net_guard;
 
 pub use http::{HttpByteSource, HttpClientOptions};
+pub use local::{LocalFileSource, local_file_validators};
 
 /// One file behind a link.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

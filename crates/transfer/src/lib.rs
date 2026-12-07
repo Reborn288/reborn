@@ -25,7 +25,7 @@ pub use job::{
     JobHooks, JobOutcome, OnFinalize, transfer_job, transfer_job_with_hooks,
     transfer_job_with_observer,
 };
-pub use limiter::{Limits, RateLimiter};
+pub use limiter::{Limits, RateLimiter, account_key};
 pub use pool::NntpPool;
 pub use reborn_obfuscate::{ObfuscationConfig, ObfuscationProfile};
 pub use reborn_par2::{Par2Config, Par2Volume};

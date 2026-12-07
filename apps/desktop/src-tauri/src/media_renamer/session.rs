@@ -30,6 +30,10 @@ pub const SUBTITLE_EXTENSIONS: &[&str] = &[
 const MAX_FILES: usize = 20_000;
 const MAX_DEPTH: usize = 12;
 
+fn positive_id(value: &str) -> Option<u64> {
+    value.parse().ok().filter(|id| *id > 0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ScanMode {
@@ -191,6 +195,24 @@ pub struct Session {
     journal: Vec<(u32, PathBuf, PathBuf)>,
     /// Optional persistent JSONL history file (used by the desktop app).
     history_path: Option<PathBuf>,
+    /// Session of the «Subir» tab: names are only proposed for the upload
+    /// (nothing is moved on disk), so a file that already has its normalized
+    /// name is ready, and existing files are not conflicts.
+    upload: bool,
+}
+
+/// What an item is uploaded as («Subir» tab): normalized names and folders,
+/// the same the renamer would give the files. Nothing is renamed on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadPlan {
+    /// Normalized title used in the NZB and local manifest.
+    pub title: String,
+    /// Logical folders, e.g. `["Dark (2017) [tmdbid=70523]", "Temporada 2 1080p"]`.
+    pub folder: Vec<String>,
+    /// Each file on disk and its normalized name.
+    pub files: Vec<(PathBuf, String)>,
+    /// Provider identity and episode selection used when publishing this upload.
+    pub metadata: reborn_worker::local_upload::LocalMediaMetadata,
 }
 
 /// Non-video extensions skipped immediately without opening the file to sniff
@@ -372,6 +394,14 @@ impl Session {
     pub fn with_history(path: PathBuf) -> Self {
         Self {
             history_path: Some(path),
+            ..Self::default()
+        }
+    }
+
+    /// Session of the «Subir» tab (see [`Session::upload`]).
+    pub fn for_upload() -> Self {
+        Self {
+            upload: true,
             ..Self::default()
         }
     }
@@ -827,6 +857,117 @@ impl Session {
         show.merged(&v)
     }
 
+    /// Values of every episode of `it`, for the file and season names.
+    fn episodes_values(it: &Item, show: &Values) -> Vec<Values> {
+        it.episodes
+            .iter()
+            .map(|e| {
+                // TvShowEpisodeAndSeasonParser.cleanEpisodeTitle: the
+                // title tmm parsed from the file stays when the
+                // provider has none
+                let title = it
+                    .episode_titles
+                    .get(&(it.season, *e))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        parse::clean_episode_title(&name_of(&it.parts[0].path), &it.title)
+                    });
+                Self::episode_values(it, show, *e, &title)
+            })
+            .collect()
+    }
+
+    /// Normalized names and folders of item `id` for an upload: the file
+    /// names the renamer would give (in place), plus the show and season
+    /// folders for episodes. Fails like [`Session::plan`], with a problem
+    /// code.
+    pub fn upload_plan(&self, id: u32) -> Result<UploadPlan, String> {
+        let it = self
+            .items
+            .iter()
+            .find(|i| i.id == id)
+            .ok_or_else(|| "not_found".to_string())?;
+        let c = it
+            .chosen
+            .as_ref()
+            .ok_or_else(|| "unidentified".to_string())?;
+        // names in place: the folders are given separately
+        let in_place = Session {
+            options: Options::default(),
+            ..Session::default()
+        };
+        let moves = in_place.plan(it).map_err(|code| {
+            if code.is_empty() {
+                "unidentified".to_string()
+            } else {
+                code
+            }
+        })?;
+        let files: Vec<(PathBuf, String)> =
+            moves.into_iter().map(|(f, t)| (f, name_of(&t))).collect();
+        let stem = Path::new(&files[0].1)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (title, folder) = match it.kind {
+            MediaKind::Movie => (stem, Vec::new()),
+            MediaKind::Tv => {
+                let show = Self::show_values(c);
+                let eps = Self::episodes_values(it, &show);
+                let show_folder = naming::tv_show_folder(naming::TV_SHOW_FOLDER, &show);
+                let season_folder = naming::tv_season_folder(
+                    naming::TV_SEASON_FOLDER,
+                    naming::TV_FILENAME,
+                    i64::from(it.season),
+                    &eps[0],
+                );
+                for comp in [&show_folder, &season_folder] {
+                    if let Err(p) = fsops::check_component(comp) {
+                        return Err(problem_code(p).into());
+                    }
+                }
+                // the episode file name lacks the show: put it first
+                (
+                    format!("{show_folder} - {stem}"),
+                    vec![show_folder, season_folder],
+                )
+            }
+        };
+        Ok(UploadPlan {
+            title,
+            folder,
+            files,
+            metadata: reborn_worker::local_upload::LocalMediaMetadata {
+                kind: match it.kind {
+                    MediaKind::Movie => reborn_worker::local_upload::LocalMediaKind::Movie,
+                    MediaKind::Tv => reborn_worker::local_upload::LocalMediaKind::Tv,
+                },
+                tmdb_id: positive_id(&c.tmdb_id).or_else(|| {
+                    (c.provider == Provider::Tmdb)
+                        .then(|| positive_id(&c.id))
+                        .flatten()
+                }),
+                tvdb_id: positive_id(&c.tvdb_id).or_else(|| {
+                    (c.provider == Provider::Tvdb)
+                        .then(|| positive_id(&c.id))
+                        .flatten()
+                }),
+                season: (it.kind == MediaKind::Tv)
+                    .then(|| u32::try_from(it.season).ok())
+                    .flatten(),
+                episodes: if it.kind == MediaKind::Tv {
+                    it.episodes
+                        .iter()
+                        .filter_map(|episode| u32::try_from(*episode).ok())
+                        .filter(|episode| *episode > 0)
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+            },
+        })
+    }
+
     /// New paths for every file of `it`, or why there are none.
     pub fn plan(&self, it: &Item) -> Result<Vec<(PathBuf, PathBuf)>, String> {
         let Some(c) = &it.chosen else {
@@ -894,23 +1035,7 @@ impl Session {
                     return Err("episode_unknown".into());
                 }
                 let show = Self::show_values(c);
-                let eps: Vec<Values> = it
-                    .episodes
-                    .iter()
-                    .map(|e| {
-                        // TvShowEpisodeAndSeasonParser.cleanEpisodeTitle: the
-                        // title tmm parsed from the file stays when the
-                        // provider has none
-                        let title = it
-                            .episode_titles
-                            .get(&(it.season, *e))
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                parse::clean_episode_title(&name_of(&it.parts[0].path), &it.title)
-                            });
-                        Self::episode_values(it, &show, *e, &title)
-                    })
-                    .collect();
+                let eps = Self::episodes_values(it, &show);
                 let base = naming::tv_episode_filename(naming::TV_FILENAME, &eps);
                 if base.is_empty() {
                     return Err("name_empty".into());
@@ -1066,12 +1191,15 @@ impl Session {
                     if claims.get(&fsops::compare_key(to)).copied().unwrap_or(0) > 1 {
                         status = Status::Conflict;
                         problem = Some("duplicate".into());
-                    } else if to.symlink_metadata().is_ok() && !fsops::same_file(from, to) {
+                    } else if !self.upload
+                        && to.symlink_metadata().is_ok()
+                        && !fsops::same_file(from, to)
+                    {
                         status = Status::Conflict;
                         problem = Some("exists".into());
                     }
                 }
-                if unchanged {
+                if unchanged && !self.upload {
                     status = Status::Unchanged;
                 }
                 proposed = list.first().map(|(_, t)| name_of(t));
@@ -1119,6 +1247,13 @@ impl Session {
     /// Renames the given items (those ready and without conflicts). Each
     /// item's files move together: if one fails, the item is put back.
     pub fn rename(&mut self, ids: &[u32]) -> RenameReport {
+        if self.upload {
+            return RenameReport {
+                renamed: 0,
+                skipped: ids.len(),
+                failed: Vec::new(),
+            };
+        }
         let views: HashMap<u32, ItemView> = self.views().into_iter().map(|v| (v.id, v)).collect();
         let mut report = RenameReport {
             renamed: 0,
@@ -1765,6 +1900,69 @@ mod tests {
             runtime_mins: None,
             seasons_count: 0,
         }
+    }
+
+    #[test]
+    fn upload_plan_carries_provider_identity_and_tv_episodes() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let root = dir.path();
+        write(&root.join("Alien.1979.mkv"), b"movie");
+        write(&root.join("The.Office.S02E03.720p.mkv"), b"episode");
+
+        let mut movies = Session::default();
+        movies.scan(&[root.to_path_buf()], ScanMode::Movies);
+        let alien = movies
+            .items
+            .iter_mut()
+            .find(|item| item.title == "Alien")
+            .expect("alien");
+        let alien_id = alien.id;
+        alien.chosen = Some(movie("Alien", 1979, "348"));
+        let movie_plan = movies.upload_plan(alien_id).expect("movie plan");
+        assert_eq!(
+            movie_plan.metadata.kind,
+            reborn_worker::local_upload::LocalMediaKind::Movie
+        );
+        assert_eq!(movie_plan.metadata.tmdb_id, Some(348));
+        assert_eq!(movie_plan.metadata.season, None);
+        assert!(movie_plan.metadata.episodes.is_empty());
+
+        let mut tv = Session::default();
+        tv.scan(&[root.to_path_buf()], ScanMode::Tv);
+        let office = tv
+            .items
+            .iter_mut()
+            .find(|item| item.kind == MediaKind::Tv)
+            .expect("office");
+        let id = office.id;
+        office.season = 2;
+        office.episodes = vec![3];
+        office.episode_titles.insert((2, 3), "The Convict".into());
+        office.chosen = Some(Candidate {
+            provider: Provider::Tvdb,
+            kind: MediaKind::Tv,
+            id: "73244".into(),
+            title: "The Office".into(),
+            original_title: "The Office".into(),
+            year: 2005,
+            overview: String::new(),
+            has_poster: false,
+            score: 1.0,
+            tmdb_id: "2316".into(),
+            tvdb_id: "73244".into(),
+            release_date: String::new(),
+            runtime_mins: None,
+            seasons_count: 9,
+        });
+        let tv_plan = tv.upload_plan(id).expect("TV plan");
+        assert_eq!(
+            tv_plan.metadata.kind,
+            reborn_worker::local_upload::LocalMediaKind::Tv
+        );
+        assert_eq!(tv_plan.metadata.tmdb_id, Some(2316));
+        assert_eq!(tv_plan.metadata.tvdb_id, Some(73244));
+        assert_eq!(tv_plan.metadata.season, Some(2));
+        assert_eq!(tv_plan.metadata.episodes, vec![3]);
     }
 
     #[test]

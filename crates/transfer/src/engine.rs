@@ -2351,6 +2351,13 @@ async fn post_loop(
                     _ = ctx.limits.upload.acquire(size) => {}
                     _ = ctx.stop.cancelled() => return Ok(()),
                 }
+                {
+                    let a = &ctx.accounts[account];
+                    ctx.limits.note_upload(
+                        &crate::limiter::account_key(&a.host, a.username.as_deref()),
+                        size,
+                    );
+                }
                 if ctx.stop.is_cancelled() {
                     return Ok(());
                 }

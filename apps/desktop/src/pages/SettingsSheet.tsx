@@ -1,23 +1,33 @@
-// Settings in a side panel for transfers, collaboration and replica checks.
+// Global settings (top bar, every tab): Usenet and AllDebrid accounts, coordinator,
+// metadata keys, transfers and replica checks.
 import { CalendarClock, CloudDownload, Server, ShieldCheck, SlidersHorizontal, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { CoordinatorJoin } from "../components/CoordinatorJoin";
 import EnvSecretHelp from "../components/EnvSecretHelp";
+import { MetadataKeys } from "../components/MetadataKeys";
 import { ScheduleForm, browserZone, scheduleDraft, schedulePolicy, type ScheduleDraft } from "../components/ScheduleForm";
 import { accountsFrom, accountsProblem, profilesFrom, UsenetAccounts, type AccountDraft } from "../components/UsenetAccounts";
-import { draftMissing } from "../components/UsenetForm";
-import { Button, Choice, Field, Input, More, Notice, PasswordInput, Section, Sheet } from "../components/ui";
+import { draftFrom } from "../components/UsenetForm";
+import { Button, Field, Input, More, Notice, PasswordInput, Section, Sheet } from "../components/ui";
 import { explain, type FixTarget } from "../lib/errors";
-import { ipc, isWeb, normalizeNick, roleUploads, type Overview, type SourceKind, type WorkerConfig } from "../lib/ipc";
+import { ipc, isWeb, normalizeNick, roleDownloads, roleUploads, type Overview, type WorkerConfig } from "../lib/ipc";
 
-const tabs = ["general", "checker"] as const;
-type SettingsTab = typeof tabs[number];
+function readableAccounts(config: WorkerConfig) {
+  return accountsFrom(config).filter((a) => a.enabled && (roleDownloads(a.role) || a.role === "checker"));
+}
+
+function uploadLimitMBs(config: WorkerConfig) {
+  return Math.round((config.limits.upload / 1e6) * 10) / 10;
+}
+
+function accountEdits(accounts: AccountDraft[]) {
+  return accounts.map(({ name, role, draft }) => ({ name, role, draft }));
+}
 
 export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: { ov: Overview; open: boolean; focus: FixTarget; onClose: () => void; onRecheck: () => Promise<unknown> }) {
   const { t, i18n } = useTranslation();
-  const [tab, setTab] = useState<SettingsTab>("general");
   const [cfg, setCfg] = useState<WorkerConfig | null>(null);
-  const [source, setSource] = useState<SourceKind>("alldebrid");
   const [apiKey, setApiKey] = useState("");
   const [accounts, setAccounts] = useState<AccountDraft[]>([]);
   const [nick, setNick] = useState("");
@@ -28,50 +38,77 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "good" | "bad" | "warn"; text: string } | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
   const headless = isWeb() && !ov.keyring_available;
-  const refs = { source: useRef<HTMLDivElement>(null), destination: useRef<HTMLDivElement>(null), token: useRef<HTMLDivElement>(null) };
+  const usenetRef = useRef<HTMLDivElement>(null);
+  const refs = { alldebrid: useRef<HTMLDivElement>(null), source: usenetRef, destination: usenetRef, token: useRef<HTMLDivElement>(null), metadata: useRef<HTMLDivElement>(null), checker: useRef<HTMLDivElement>(null) };
 
   useEffect(() => {
-    if (open) setTab(focus === "checker" ? "checker" : "general");
-  }, [open, focus]);
-
-  useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setCfg(null);
+      return;
+    }
     setMsg(null);
     setApiKey("");
     setConfirmLeave(false);
+    setConfirmClose(false);
+    let active = true;
     ipc.getConfig().then((c) => {
+      if (!active) return;
       setCfg(c);
-      setSource(c.source ?? (ov.alldebrid_configured ? "alldebrid" : "usenet"));
       setAccounts(accountsFrom(c));
       setNick(c.nick ?? "");
-      setUpMBs(c.limits.upload ? Math.round((c.limits.upload / 1e6) * 10) / 10 : 0);
+      setUpMBs(uploadLimitMBs(c));
       setSchedule(scheduleDraft(c.schedule));
       setLanguage(c.language);
     });
-  }, [open, ov.alldebrid_configured]);
+    return () => { active = false; };
+  }, [open]);
 
   useEffect(() => {
     if (open) setSinceReset(ov.usage.uploaded_since_reset ?? 0);
   }, [open, ov.usage.uploaded_since_reset]);
 
   useEffect(() => {
-    if (open && focus && focus !== "checker" && cfg && tab === "general") refs[focus].current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (open && focus && cfg) refs[focus].current?.scrollIntoView({ behavior: "smooth", block: "start" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, focus, cfg]);
 
   if (!cfg) return null;
+  const checkerAccounts = readableAccounts(cfg);
+  const checkerProfile = cfg.checker ? cfg.checker.profile : cfg.usenet_profiles.find((p) => p.role === "checker")?.name ?? null;
+  const checkerUnavailable = checkerProfile !== null && !checkerAccounts.some((a) => a.name === checkerProfile);
+  const savedAccountNames = new Set(cfg.usenet_profiles.map((p) => p.name));
+  // Compare the editable form after applying its display defaults. The backend
+  // config also contains legacy fields and values the form rounds for display.
+  const hasChanges = (!headless && apiKey.trim() !== "")
+    || nick !== (cfg.nick ?? "")
+    || language !== cfg.language
+    || upMBs !== uploadLimitMBs(cfg)
+    || JSON.stringify(schedule) !== JSON.stringify(scheduleDraft(cfg.schedule))
+    || JSON.stringify(accountEdits(accounts)) !== JSON.stringify(accountEdits(accountsFrom(cfg)));
+  const askingToClose = confirmClose && hasChanges;
+
+  function requestClose() {
+    if (busy) return;
+    if (hasChanges) setConfirmClose(!askingToClose);
+    else onClose();
+  }
 
   function build(): WorkerConfig {
-    const { profiles, active, source: src } = profilesFrom(accounts, cfg!.usenet_profiles);
+    const { profiles, active, source: src } = profilesFrom(accounts, cfg!);
+    const checker = cfg!.checker;
+    const checkerRemoved = checker?.profile && !profiles.some(
+      (p) => p.name === checker.profile && (roleDownloads(p.role) || p.role === "checker"),
+    );
     return {
       ...cfg!,
       language,
       nick: normalizeNick(nick) ?? null,
-      source,
       usenet_profiles: profiles,
       active_usenet_profile: active,
       source_usenet_profile: src,
+      checker: checkerRemoved ? { profile: null } : checker,
       limits: { ...cfg!.limits, upload: Math.max(0, Math.round(upMBs * 1e6)) },
       schedule: schedulePolicy(cfg!.schedule, schedule),
     };
@@ -87,39 +124,101 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
         setMsg({ tone: "warn", text: t("err.noKeyring") });
       }
     };
-    if (source === "alldebrid" && apiKey.trim()) await put("alldebrid", apiKey);
+    if (apiKey.trim()) await put("alldebrid", apiKey);
     for (const a of accounts) if (a.draft.pass) await put("usenet", a.draft.pass, a.name);
   }
 
-  /** Accounts after saving: passwords are stored, fields are cleared. */
-  const kept = (list: AccountDraft[]) => list.map((a) => (a.draft.pass ? { ...a, kept: true, draft: { ...a.draft, pass: "" } } : a));
+  /** Reflect the saved values while preserving edits made during the request. */
+  function applySavedConfig(next: WorkerConfig) {
+    setCfg(next);
+    setApiKey((value) => value === apiKey ? "" : value);
+    setNick((value) => value === nick ? next.nick ?? "" : value);
+    setUpMBs((value) => value === upMBs ? uploadLimitMBs(next) : value);
+    setSchedule((value) => value === schedule ? scheduleDraft(next.schedule) : value);
+    setAccounts((drafts) => drafts.map((a) => {
+      const submitted = accounts.find((p) => p.name === a.name);
+      const saved = next.usenet_profiles.find((p) => p.name === a.name);
+      return saved && a.draft === submitted?.draft ? { ...a, kept: true, draft: draftFrom(saved) } : a;
+    }));
+  }
 
   function validateAccounts() {
     const problem = accountsProblem(accounts, headless);
     if (!problem) return true;
-    const incomplete = accounts.find((a) => a.role !== "checker" && draftMissing(a.draft, a.kept || headless));
-    setTab(problem === "accounts.needUpload" || incomplete ? "general" : "checker");
+    usenetRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     setMsg({ tone: "bad", text: t(problem) });
     return false;
   }
 
-  async function save() {
+  async function saveImmediate(change: (current: WorkerConfig) => WorkerConfig | null, message: string) {
+    if (busy) return;
+    setBusy(true);
+    setMsg(null);
+    function syncSavedConfig(current: WorkerConfig) {
+      setCfg(current);
+      const saved = new Map(current.usenet_profiles.map((p) => [p.name, p.enabled !== false]));
+      setAccounts((drafts) => drafts.map((a) => ({ ...a, enabled: saved.get(a.name) ?? a.enabled })));
+    }
+    try {
+      const current = await ipc.getConfig();
+      const next = change(current);
+      if (!next) {
+        syncSavedConfig(current);
+        setMsg({ tone: "bad", text: t("accounts.unavailable") });
+        return;
+      }
+      await ipc.saveConfig(next, true);
+      syncSavedConfig(next);
+      setMsg({ tone: "good", text: message });
+    } catch (e) {
+      // Reload the saved settings if restarting the worker failed after the write.
+      await ipc.getConfig().then(syncSavedConfig).catch(() => {});
+      setMsg({ tone: "bad", text: t(`err.${explain(e).key}`) });
+    } finally {
+      setBusy(false);
+    }
+    void onRecheck().catch(() => {});
+  }
+
+  function setAccountEnabled(name: string, enabled: boolean) {
+    return saveImmediate((current) => current.usenet_profiles.some((p) => p.name === name)
+      ? { ...current, usenet_profiles: current.usenet_profiles.map((p) => p.name === name ? { ...p, enabled } : p) }
+      : null, t(enabled ? "accounts.enabledSaved" : "accounts.disabledSaved"));
+  }
+
+  function setChecker(profile: string | null) {
+    return saveImmediate((current) => profile === null || readableAccounts(current).some((a) => a.name === profile)
+      ? { ...current, checker: { profile } }
+      : null, t(profile === null ? "checker.disabledSaved" : "checker.saved"));
+  }
+
+  async function save(closeAfter = false) {
+    if (busy) return;
     if (normalizeNick(nick) === undefined) {
-      setTab("general");
+      setConfirmClose(false);
       return setMsg({ tone: "bad", text: t("err.nick") });
     }
-    if (!validateAccounts()) return;
+    // No anonymous collaborators: a joined worker cannot drop its nick.
+    if (normalizeNick(nick) === null && ov.coordinator_joined) {
+      setConfirmClose(false);
+      return setMsg({ tone: "bad", text: t("err.nickMissing") });
+    }
+    if (!validateAccounts()) {
+      setConfirmClose(false);
+      return;
+    }
     setBusy(true);
     setMsg(null);
     try {
       const next = build();
       await storeSecrets();
       await ipc.saveConfig(next, true);
-      setCfg(next);
-      setAccounts(kept);
+      applySavedConfig(next);
       if (language !== i18n.language) i18n.changeLanguage(language);
-      setMsg((m) => m ?? { tone: "good", text: t("settings.saved") });
+      if (closeAfter) onClose();
+      else setMsg((m) => m ?? { tone: "good", text: t("settings.saved") });
     } catch (e) {
+      setConfirmClose(false);
       setMsg({ tone: "bad", text: t(`err.${explain(e).key}`) });
     } finally {
       setBusy(false);
@@ -135,9 +234,11 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     try {
       const next = build();
       await storeSecrets();
-      await ipc.saveConfig(next, target !== "alldebrid" && target.role === "checker");
-      setCfg(next);
-      setAccounts(kept);
+      const previousRoles = new Map(accountsFrom(cfg!).map((a) => [a.name, a.role]));
+      const changedAccounts = previousRoles.size !== next.usenet_profiles.length
+        || next.usenet_profiles.some((p) => previousRoles.get(p.name) !== p.role);
+      await ipc.saveConfig(next, changedAccounts || (target !== "alldebrid" && target.role === "checker"));
+      applySavedConfig(next);
       if (target === "alldebrid") await ipc.checkAlldebrid();
       else {
         const r = await ipc.checkUsenet(side, target.name);
@@ -178,90 +279,53 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   return (
     <Sheet
       open={open}
-      onClose={onClose}
+      onClose={requestClose}
       title={t("settings.title")}
-      footer={
+      footer={(msg || hasChanges) && (
         <div className="space-y-2">
           {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
-          <Button onClick={save} loading={busy} className="w-full">
-            {t("settings.save")}
-          </Button>
-        </div>
-      }
-    >
-      <div role="tablist" aria-label={t("settings.title")} className="flex gap-1 rounded-xl border border-line bg-field p-1">
-        {tabs.map((item) => (
-          <button
-            key={item}
-            id={`settings-tab-${item}`}
-            type="button"
-            role="tab"
-            aria-selected={tab === item}
-            aria-controls={`settings-panel-${item}`}
-            tabIndex={tab === item ? 0 : -1}
-            onClick={() => setTab(item)}
-            onKeyDown={(e) => {
-              if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
-              e.preventDefault();
-              const next = e.key === "Home" || (e.key !== "End" && item === "checker") ? "general" : "checker";
-              setTab(next);
-              document.getElementById(`settings-tab-${next}`)?.focus();
-            }}
-            className={`flex-1 rounded-lg px-3 py-2 text-sm font-medium ${tab === item ? "bg-card text-ink shadow-card" : "text-muted hover:text-ink"}`}
-          >
-            {t(item === "checker" ? "checker.tab" : "settings.general")}
-          </button>
-        ))}
-      </div>
-      <div id="settings-panel-checker" role="tabpanel" aria-labelledby="settings-tab-checker" hidden={tab !== "checker"}>
-        <Section title={t("accounts.title")} icon={<ShieldCheck size={16} />}>
-          <p className="text-sm text-muted">{t("checker.help")}</p>
-          <Notice tone="warn">{t("checker.notUpload")}</Notice>
-          <UsenetAccounts value={accounts} onChange={setAccounts} onTest={test} busy={busy} headless={headless} onRecheck={onRecheck} checker />
-        </Section>
-      </div>
-      <div id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" hidden={tab !== "general"} className="space-y-5">
-        <div ref={refs.source}>
-          <Section title={t("settings.source")} icon={<CloudDownload size={16} />} aside={source === "alldebrid" ? <TestButton onClick={() => test("alldebrid")} disabled={busy} /> : undefined}>
-            <p className="text-xs text-muted">{t("settings.sourceHelp")}</p>
-            <div className="grid grid-cols-2 gap-2">
-              <Choice selected={source === "alldebrid"} onClick={() => setSource("alldebrid")} icon={<CloudDownload size={16} />} title="AllDebrid" text={t("settings.alldebridText")} />
-              <Choice selected={source === "usenet"} onClick={() => setSource("usenet")} icon={<Server size={16} />} title="Usenet" text={t("settings.usenetText")} />
+          {askingToClose ? (
+            <div className="space-y-2" role="group" aria-label={t("settings.unsaved")}>
+              <Notice tone="warn">{t("settings.unsaved")}</Notice>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button variant="ghost" className="px-3" autoFocus onClick={() => setConfirmClose(false)} disabled={busy}>{t("settings.keepEditing")}</Button>
+                <Button variant="secondary" className="px-3" onClick={onClose} disabled={busy}>{t("settings.discard")}</Button>
+                <Button className="px-3" onClick={() => save(true)} loading={busy}>{t("settings.saveAndClose")}</Button>
+              </div>
             </div>
-            {source === "usenet" && ov.alldebrid_configured && (
-              <Notice
-                tone="warn"
-                action={
-                  <Button variant="secondary" className="h-8 shrink-0 px-3 text-xs" onClick={() => setSource("alldebrid")}>
-                    {t("settings.useAlldebrid")}
-                  </Button>
-                }
-              >
-                {t("settings.alldebridUnused")}
-              </Notice>
-            )}
-            {source === "alldebrid" ? (
-              headless ? <EnvSecretHelp name="REBORN_ALLDEBRID_API_KEY_FILE" onRecheck={onRecheck} /> :
-                <Field label={t("settings.apikey")}><PasswordInput value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={ov.alldebrid_configured ? t("settings.apikeyKept") : ""} /></Field>
-            ) : (
-              <p className="text-xs text-muted">{t("accounts.sourceHint")}</p>
-            )}
+          ) : hasChanges && (
+            <Button onClick={() => save()} loading={busy} className="w-full">
+              {t("settings.save")}
+            </Button>
+          )}
+        </div>
+      )}
+    >
+      <div className="space-y-5" inert={askingToClose}>
+        <div ref={usenetRef}>
+          <Section title={t("accounts.title")} icon={<Server size={16} />}>
+            <p className="text-xs text-muted">{t("accounts.text")}</p>
+            <UsenetAccounts value={accounts} onChange={setAccounts} onTest={(a) => test(a)} onToggle={setAccountEnabled} savedNames={savedAccountNames} busy={busy} headless={headless} onRecheck={onRecheck} />
           </Section>
         </div>
 
-        <div ref={refs.destination}>
-          <Section title={t("accounts.title")} icon={<Server size={16} />}>
-            <p className="text-xs text-muted">{t("accounts.text")}</p>
-            <UsenetAccounts value={accounts} onChange={setAccounts} onTest={(a) => test(a)} busy={busy} headless={headless} onRecheck={onRecheck} />
+        <div ref={refs.alldebrid}>
+          <Section title="AllDebrid" icon={<CloudDownload size={16} />} aside={<TestButton onClick={() => test("alldebrid")} disabled={busy} />}>
+            {headless ? <EnvSecretHelp name="REBORN_ALLDEBRID_API_KEY_FILE" onRecheck={onRecheck} /> :
+              <Field label={t("settings.apikey")}><PasswordInput value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={ov.alldebrid_configured ? t("settings.apikeyKept") : ""} /></Field>}
           </Section>
         </div>
 
         <div ref={refs.token}>
           <Section title={t("settings.uploader")} icon={<Users size={16} />}>
-            {headless && <EnvSecretHelp name="REBORN_COORDINATOR_TOKEN_FILE" onRecheck={onRecheck} coordinator />}
+            {headless && ov.coordinator_joined && <EnvSecretHelp name="REBORN_COORDINATOR_TOKEN_FILE" onRecheck={onRecheck} coordinator />}
             <Field label={t("settings.nick")} hint={t("setup.token.nickHint")}>
               <Input value={nick} onChange={(e) => setNick(e.target.value)} placeholder="@" maxLength={33} />
             </Field>
+            {!ov.coordinator_joined ? (
+              <CoordinatorJoin ov={ov} nick={nick} headless={headless} onJoined={onRecheck} />
+            ) : (
+            <>
             <div className="flex items-center justify-between gap-3 text-sm">
               <span className="min-w-0">
                 <span className="block text-xs text-muted">{t("settings.coordinator")}</span>
@@ -290,8 +354,16 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
                 {t("settings.leaveConfirm")}
               </Notice>
             )}
+            </>
+            )}
           </Section>
         </div>
+
+        {!isWeb() && (
+          <div ref={refs.metadata}>
+            <MetadataKeys open={open} />
+          </div>
+        )}
 
         <Section title={t("settings.schedule")} icon={<CalendarClock size={16} />}>
           <ScheduleForm value={schedule} onChange={setSchedule} timezone={cfg.schedule?.timezone ?? browserZone()} uploadedSinceReset={sinceReset} onResetCap={resetCap} busy={busy} />
@@ -318,6 +390,19 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
             <p className="text-xs text-muted">{t("settings.version", { v: ov.app_version })}</p>
           </More>
         </Section>
+        <div ref={refs.checker}>
+          <Section title={t("checker.tab")} icon={<ShieldCheck size={16} />}>
+            <Field label={t("checker.account")} hint={t("checker.help")}>
+              <select aria-label={t("checker.account")} value={checkerProfile ?? ""} onChange={(e) => setChecker(e.target.value || null)} disabled={busy} className="h-10 w-full rounded-xl border border-line bg-field px-3 text-sm text-ink focus:border-violet-500 focus:outline-none">
+                <option value="">{t("checker.disabled")}</option>
+                {checkerUnavailable && <option value={checkerProfile} disabled>{t("checker.unavailable", { account: checkerProfile })}</option>}
+                {checkerAccounts.map((a) => (
+                  <option key={a.name} value={a.name}>{a.draft.host.trim() || a.name}{a.draft.user.trim() ? ` · ${a.draft.user.trim()}` : ""}</option>
+                ))}
+              </select>
+            </Field>
+          </Section>
+        </div>
       </div>
     </Sheet>
   );

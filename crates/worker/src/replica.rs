@@ -110,8 +110,9 @@ fn shared(ctx: &WorkerContext, profile: &UsenetProfile) -> bool {
         || (ctx.config.accepts_nzb_links()
             && ctx
                 .config
-                .source_profile()
-                .is_some_and(|p| p.same_account(profile)))
+                .download_profiles()
+                .iter()
+                .any(|p| p.same_account(profile)))
 }
 
 fn fresh(at: i64, now: i64) -> bool {
@@ -199,7 +200,7 @@ async fn run_task(
     // The local budget is shorter than the lease and independent of clock
     // skew. Tokio drops every STAT and BODY socket when it cancels this future.
     let is_shared = shared(ctx, account.profile);
-    let max_conns = account.profile.connections();
+    let max_conns = account.profile.connections().min(4);
     ctx.replica
         .use_account(is_shared, false, async {
             if is_shared {
@@ -363,6 +364,7 @@ mod tests {
             segment_size: ByteSize(100_000),
             ca_pem: None,
             role: Some(role),
+            enabled: true,
         }
     }
 
@@ -549,5 +551,43 @@ mod tests {
         assert!(load(&ctx, &both_p).is_none());
         assert_eq!(checker.state.group_commands.load(Ordering::Relaxed), 3);
         assert!(load(&ctx, &checker_p).is_some());
+    }
+
+    #[tokio::test]
+    async fn selected_download_profile_is_fingerprinted_for_checker_use() {
+        use crate::config::CheckerSettings;
+        let mock = MockNntp::start(MockNntpConfig {
+            credentials: None,
+            greeting: 201,
+            posting_allowed: false,
+            group_high: HashMap::from([
+                ("alt.binaries.boneless".into(), 36_851_580),
+                ("alt.binaries.test".into(), 28_467_488_505),
+            ]),
+            ..Default::default()
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let selected = profile(&mock, "download", UsenetRole::Download);
+        let mut cfg = WorkerConfig {
+            usenet_profiles: vec![selected.clone()],
+            ..Default::default()
+        };
+        cfg.checker = Some(CheckerSettings {
+            profile: Some("download".into()),
+        });
+        let ctx = WorkerContext::open(
+            Paths::under(dir.path()),
+            cfg,
+            Arc::new(MemorySecretStore::default()),
+        )
+        .unwrap();
+
+        ctx.refresh_usenet_fingerprint("download").await;
+
+        assert!(load(&ctx, &selected).is_some());
+        assert_eq!(mock.state.group_commands.load(Ordering::Relaxed), 3);
+        assert_eq!(mock.state.connections_total.load(Ordering::Relaxed), 1);
+        assert_eq!(mock.state.posts_received.load(Ordering::Relaxed), 0);
     }
 }

@@ -6,6 +6,7 @@
 // makes the destination check fail with a login error; `?rank=low` puts you
 // below the top 50 of the ranking.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { roleDownloads, roleUploads, type WorkerConfig } from "./ipc";
 
 export function installMocks() {
   mockWindows("main");
@@ -17,6 +18,7 @@ export function installMocks() {
   let paused = forced === "paused";
   let running = forced !== "stopped" && forced !== "problem";
   let up = 0;
+  const upBy: Record<string, number> = {};
   let down = 0;
   let sinceReset = forced === "cap" ? 500e9 : 120e9;
   const nicks = ["marta_ul", "kiko88", null, "n0va", "lince", "pixel", "otto", null, "rayo", "bea_up"];
@@ -32,10 +34,12 @@ export function installMocks() {
       : forced === "quota" ? { state: "quota_reached", resets_at: inHours(7) }
       : forced === "cap" && sinceReset > 0 ? { state: "upload_cap_reached", limit: 500e9 }
       : { state: "available" };
-  const cfg: Record<string, unknown> = {
+  const cfg: WorkerConfig = {
     version: 1, language: "es",
     usenet_profiles: joined
       ? [{ name: "destino", host: "news.vipernews.com", port: 563, tls: true, username: "demo", max_connections: 40, usage_percent: 75, newsgroups: ["alt.binaries.flowed"], segment_size: 716800, ca_pem: null, role: "upload" },
+         { name: "subida2", host: "news.newshosting.com", port: 563, tls: true, username: "demo3", max_connections: 30, usage_percent: 50, newsgroups: ["alt.binaries.flowed"], segment_size: 716800, ca_pem: null, role: "both" },
+         { name: "origen", host: "news.usenetexpress.com", port: 563, tls: true, username: "demo4", max_connections: 20, usage_percent: 50, newsgroups: [], segment_size: 716800, ca_pem: null, role: "download" },
          { name: "comprobador", host: "news.eweka.nl", port: 563, tls: true, username: "demo2", max_connections: 20, usage_percent: 50, newsgroups: [], segment_size: 716800, ca_pem: null, role: "checker" }]
       : [],
     active_usenet_profile: joined ? "destino" : null,
@@ -43,35 +47,57 @@ export function installMocks() {
     schedule: forced === "cap" ? { stop_after_upload: 500e9 } : {}, coordinator: { enabled: joined, url: joined ? "https://coord.example" : null, worker_id: joined ? "w1" : null, consent_at: null },
     output_dir: null, nick: "zeta", source: joined ? "alldebrid" : null, source_usenet_profile: null,
   };
-  // «Renombrador multimedia»: a small in-memory session with sample items.
+  // «Renombrador multimedia»: a small in-memory session with sample items;
+  // the «Subir» tab has its own list (`scope: "upload"`).
   const mr = renamerMock();
+  const mrUpload = renamerMock();
+  const uploadsMock = uploadMock(mrUpload, () => joined, q.get("upload"));
   const t0 = Date.now();
   mockIPC((cmd, args) => {
-    if (cmd.startsWith("mr_") || cmd === "plugin:dialog|open") return mr(cmd, args as Record<string, unknown>);
+    if (cmd.startsWith("mr_") || cmd === "plugin:dialog|open") {
+      const a = (args ?? {}) as Record<string, unknown>;
+      return (a.scope === "upload" ? mrUpload : mr)(cmd, a);
+    }
+    if (cmd.startsWith("up_")) return uploadsMock(cmd, (args ?? {}) as Record<string, unknown>);
     const el = (Date.now() - t0) / 1000;
     const now = Math.floor(Date.now() / 1000);
     switch (cmd) {
       case "overview": {
-        const active = running && !paused && (!forced || (forced === "cap" && sinceReset === 0));
+        const { usenet_profiles: profiles, checker } = cfg;
+        const enabled = profiles.filter((p) => p.enabled !== false);
+        const destination = destOk && enabled.some((p) => roleUploads(p.role) || (!p.role && p.name === cfg.active_usenet_profile));
+        const checkerProfile = enabled.find((p) => checker
+          ? p.name === checker.profile && (roleDownloads(p.role) || p.role === "checker")
+          : p.role === "checker");
+        const active = running && destination && !paused && (!forced || (forced === "cap" && sinceReset === 0));
+        // per-account split of what is posted (by connections, with drift)
+        const posters = enabled.filter((p) => roleUploads(p.role));
+        const conns = (p: (typeof profiles)[number]) => Math.max(1, Math.floor((p.max_connections * p.usage_percent) / 100));
         if (active) {
-          up += 38e6 * 2 + Math.sin(el) * 3e6;
+          const step = 38e6 * 2 + Math.sin(el) * 3e6;
+          const weights = posters.map((p, i) => conns(p) * (1 + 0.25 * Math.sin(el / 3 + i * 2)));
+          const sum = weights.reduce((a, b) => a + b, 0) || 1;
+          posters.forEach((p, i) => { upBy[p.name] = (upBy[p.name] ?? 0) + (step * weights[i]) / sum; });
+          up += step;
           down += 40e6 * 2;
         }
         const total = 4.7e9;
         return {
-          alldebrid_configured: sourceOk, source: cfg.source, source_configured: sourceOk, destination_configured: destOk, coordinator_joined: joined,
+          alldebrid_configured: sourceOk, source: cfg.source, source_configured: sourceOk, destination_configured: destination, coordinator_joined: joined,
           keyring_available: true, coordinator_url: joined ? "https://coord.example" : null, default_coordinator_url: "https://coord.example",
-          worker_running: running, worker_error: forced === "problem" ? "worker: usenet: authentication failed (481): Authentication failed" : null,
+          worker_running: running && destination, worker_error: forced === "problem" ? "worker: usenet: authentication failed (481): Authentication failed" : null,
           worker_job: active ? { total_bytes: total, total_segments: 6556, bytes_downloaded: 0, bytes_uploaded: 0, bytes_confirmed: Math.min(total, 1.9e9 + el * 76e6), segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: 30 } : null,
           current_file: active ? "Sintel.2010.2160p.mkv" : null,
           availability: availability(),
           usage: { downloaded_today: 31.2e9, uploaded_today: 32.9e9 + up, active_secs_today: 3600, break_until: null, manual_pause: paused, uploaded_since_reset: sinceReset + up },
-          language: cfg.language, setup_complete: joined && sourceOk && destOk,
+          language: cfg.language, setup_complete: joined && sourceOk && destination,
           bytes_down_total: down, bytes_up_total: up,
           connections_open: active ? 30 : 0, connections_max: 30,
           app_version: "0.1.22", update_available: null, update_required_version: null,
-          usenet_accounts: (cfg.usenet_profiles as { name: string; host: string; role?: string; max_connections: number; usage_percent: number }[]).map((p) => ({
-            name: p.name, host: p.host, role: p.role ?? null, connections: Math.max(1, Math.floor((p.max_connections * p.usage_percent) / 100)), ready: true,
+          checker_profile: checkerProfile?.name ?? null,
+          usenet_accounts: profiles.map((p) => ({
+            name: p.name, host: p.host, role: p.role ?? null, enabled: p.enabled !== false, connections: conns(p), ready: true,
+            bytes_up_total: Math.round(upBy[p.name] ?? 0),
           })),
           status: {
             last_error: null, coordinator_last_contact: now - 20, coordinator_unreachable_since: null, lease_expires_at: now + 240,
@@ -200,6 +226,59 @@ function renamerMock() {
       }
       case "mr_history": return structuredClone(history.slice(0, Number(a?.limit ?? 100)));
       default: return state();
+    }
+  };
+}
+
+/** «Subir»: uploads advance at ~400 MB/s after a short wait in the queue. */
+function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, joined: () => boolean, scenario: string | null) {
+  type Up = { id: string; title: string; files: { name: string; folder: string[]; size: number }[]; total_bytes: number; started: number; cancelled: boolean; created_at: number; duplicate: boolean; pausedAt?: number };
+  let list: Up[] = [];
+  let n = 0;
+  const view = (u: Up) => {
+    const el = ((u.pausedAt ?? Date.now()) - u.started) / 1000;
+    const sent = u.duplicate ? 0 : Math.max(0, Math.min(u.total_bytes, (el - 2) * 400e6));
+    const state = u.duplicate ? "duplicate" : u.cancelled ? "cancelled" : el < 2 ? "queued" : sent >= u.total_bytes ? "done" : "running";
+    const coordinator = state === "done" && joined() ? scenario === "fallback" ? "unsupported" : scenario === "send-failed" ? "failed" : "submitted" : null;
+    return {
+      id: u.id, title: u.title, files: u.files, total_bytes: u.total_bytes, state,
+      progress: { total_bytes: u.total_bytes, total_segments: 0, bytes_downloaded: sent, bytes_uploaded: sent, bytes_confirmed: sent, segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: state === "running" ? 30 : 0 },
+      nzb_available: state === "done" && coordinator !== "submitted",
+      manifest_path: state === "done" ? `/Users/demo/Library/Application Support/reborn/nzb/${u.title}.manifest.json` : null,
+      paused: u.pausedAt != null && (state === "queued" || state === "running"),
+      coordinator, error: null, warnings: state === "done" && scenario === "fallback" ? ["duplicate_check_unsupported"] : state === "done" && scenario === "check-failed" ? ["duplicate_check_failed"] : [], created_at: u.created_at, finished_at: state === "done" || state === "duplicate" ? u.created_at : null,
+    };
+  };
+  return (cmd: string, a: Record<string, unknown>) => {
+    switch (cmd) {
+      case "up_start": {
+        const st = mr("mr_state", {}) as { items: { id: number; kind: string; status: string; proposed: string | null; title: string; chosen: { title: string; year: number } | null; details: { size: number } }[] };
+        const started: number[] = [];
+        const failed: [number, string][] = [];
+        for (const id of a.ids as number[]) {
+          const it = st.items.find((i) => i.id === id);
+          if (!it || it.status !== "ready" || !it.proposed) { failed.push([id, "not_ready"]); continue; }
+          const name = it.proposed.split("/").pop()!;
+          const stem = name.replace(/\.[^.]+$/, "");
+          const show = it.chosen ? `${it.chosen.title} (${it.chosen.year}) [tvdbid=412]` : it.title;
+          const folder = it.kind === "tv" ? [show, "Temporada 2 1080p"] : [];
+          list.push({ id: `u${++n}`, title: it.kind === "tv" ? `${show} - ${stem}` : stem, files: [{ name, folder, size: it.details.size }], total_bytes: it.details.size, started: scenario === "duplicate" ? Date.now() - 10_000 : Date.now(), cancelled: false, created_at: Math.floor(Date.now() / 1000), duplicate: scenario === "duplicate" });
+          started.push(id);
+        }
+        return { started, failed, state: mr("mr_remove", { ids: started }) };
+      }
+      case "up_list": return list.map(view).reverse();
+      case "up_nzb": return list.some((u) => u.id === a.id) ? "<?xml version=\"1.0\"?><nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\"></nzb>" : null;
+      case "up_pause": {
+        const u = list.find((x) => x.id === a.id);
+        if (!u || !["queued", "running"].includes(view(u).state)) return false;
+        if (a.paused && u.pausedAt == null) u.pausedAt = Date.now();
+        if (!a.paused && u.pausedAt != null) { u.started += Date.now() - u.pausedAt; u.pausedAt = undefined; }
+        return true;
+      }
+      case "up_cancel": { const u = list.find((x) => x.id === a.id); if (u) u.cancelled = true; return !!u; }
+      case "up_dismiss": { const before = list.length; list = list.filter((x) => x.id !== a.id || ["queued", "running"].includes(view(x).state)); return list.length !== before; }
+      default: return null;
     }
   };
 }

@@ -1,6 +1,7 @@
 //! Local worker controls shared by the desktop and browser interfaces.
 
 use crate::config::{Paths, SourceKind, UsenetProfile};
+use crate::local_upload::{LocalJob, LocalUploadView, LocalUploads};
 use crate::runner::{self, RunObserver, WorkerContext};
 use crate::secrets::{LayeredStore, SecretStore, names};
 use crate::{WorkerConfig, coordinated};
@@ -29,6 +30,7 @@ pub struct LocalService {
     worker_parked: Arc<AtomicBool>,
     updater: Arc<reborn_updater::Updater>,
     updater_stop: CancellationToken,
+    local_uploads: Arc<LocalUploads>,
 }
 
 #[derive(Default)]
@@ -101,6 +103,11 @@ impl LocalService {
             ))
             .map_err(err)?,
         );
+        let local_uploads = if web {
+            LocalUploads::default()
+        } else {
+            LocalUploads::open(ctx.paths.data_dir.join("local_uploads.json")).map_err(err)?
+        };
         Ok(Self {
             paths: ctx.paths.clone(),
             secrets,
@@ -113,6 +120,7 @@ impl LocalService {
             worker_parked: Arc::new(AtomicBool::new(false)),
             updater,
             updater_stop: CancellationToken::new(),
+            local_uploads: Arc::new(local_uploads),
         })
     }
 
@@ -126,6 +134,9 @@ impl LocalService {
 
     pub async fn auto_start(&self) -> Res<()> {
         let mut lifecycle = self.operations.lock().await;
+        if lifecycle.closed {
+            return Err("worker service is shutting down".into());
+        }
         if !lifecycle.updater_started && !lifecycle.closed {
             lifecycle.updater_started = true;
             let loop_running = Arc::clone(&self.worker_loop_running);
@@ -136,6 +147,8 @@ impl LocalService {
             );
         }
         let ctx = self.ctx.read().await.clone();
+        // Local uploads do not depend on coordinator readiness or its pull loop.
+        self.local_uploads.resume_pending(ctx.clone());
         if self.readiness(&ctx)?.complete() {
             self.start_worker(&mut lifecycle, ctx).await?;
         }
@@ -143,10 +156,51 @@ impl LocalService {
     }
 
     pub async fn shutdown(&self) {
-        self.updater_stop.cancel();
         let mut lifecycle = self.operations.lock().await;
         lifecycle.closed = true;
+        self.local_uploads.preserve_for_restart();
+        let _ = self
+            .local_uploads
+            .wait_stopped(std::time::Duration::from_secs(2))
+            .await;
+        self.updater_stop.cancel();
         lifecycle.stop().await;
+    }
+
+    /// Queues an upload of local files («Subir» tab). Needs only a Usenet
+    /// upload account: no origin, and the worker loop need not be running.
+    pub async fn upload_local(&self, job: LocalJob) -> Res<String> {
+        let lifecycle = self.operations.lock().await;
+        if lifecycle.closed {
+            return Err("worker service is shutting down".into());
+        }
+        let ctx = self.ctx.read().await.clone();
+        // Joined uploads are shared with the coordinator: never anonymously.
+        let settings = &ctx.config.coordinator;
+        if settings.enabled && settings.url.is_some() && ctx.config.nick.is_none() {
+            return Err("nick_required".into());
+        }
+        self.local_uploads.start(ctx, job).map_err(err)
+    }
+
+    pub fn local_uploads(&self) -> Vec<LocalUploadView> {
+        self.local_uploads.list()
+    }
+
+    pub fn local_upload_nzb(&self, id: &str) -> Option<String> {
+        self.local_uploads.nzb(id)
+    }
+
+    pub fn local_upload_pause(&self, id: &str, paused: bool) -> bool {
+        self.local_uploads.set_paused(id, paused)
+    }
+
+    pub fn local_upload_cancel(&self, id: &str) -> bool {
+        self.local_uploads.cancel(id)
+    }
+
+    pub fn local_upload_dismiss(&self, id: &str) -> bool {
+        self.local_uploads.dismiss(id)
     }
 
     pub async fn update_status(&self) -> Res<reborn_updater::UpdateStatus> {
@@ -170,6 +224,14 @@ impl LocalService {
             return Err("worker service is shutting down".into());
         }
         if lifecycle.running() {
+            return Ok(());
+        }
+        // No anonymous collaborators: the coordinator must know who uploads.
+        // Not an error for the caller (start-up, saving settings): the loop
+        // just stays stopped and «Colaborar» shows why, with a way to fix it.
+        if ctx.config.nick.is_none() {
+            lifecycle.stop().await;
+            *self.worker_error.lock().await = Some(NICK_REQUIRED.to_string());
             return Ok(());
         }
         lifecycle.stop().await;
@@ -316,6 +378,10 @@ impl LocalService {
         Ok(Overview {
             alldebrid_configured: ready.alldebrid,
             source: ctx.config.source,
+            checker_profile: ctx
+                .config
+                .selected_checker_profile()
+                .map(|p| p.name.clone()),
             source_configured: ready.source,
             destination_configured: ready.destination,
             coordinator_joined: ready.joined,
@@ -347,7 +413,12 @@ impl LocalService {
                     name: p.name.clone(),
                     host: p.host.clone(),
                     role: ctx.config.role_of(p),
+                    enabled: p.enabled,
                     connections: p.connections(),
+                    bytes_up_total: ctx.limits.uploaded_by(&reborn_transfer::account_key(
+                        &p.host,
+                        p.username.as_deref(),
+                    )),
                     ready: p.username.is_none()
                         || matches!(
                             ctx.secrets.get(&names::usenet_password(&p.name)),
@@ -577,6 +648,9 @@ impl LocalService {
     }
 }
 
+/// Error text when collaborating without a nick (the app maps it to Settings).
+pub const NICK_REQUIRED: &str = "nick required: set a nickname to collaborate";
+
 fn coordinator_url(raw: &str) -> Res<()> {
     let url = url::Url::parse(raw.trim()).map_err(|_| "invalid coordinator URL")?;
     if !url.username().is_empty()
@@ -606,6 +680,7 @@ impl Readiness {
 pub struct Overview {
     alldebrid_configured: bool,
     source: Option<SourceKind>,
+    checker_profile: Option<String>,
     source_configured: bool,
     destination_configured: bool,
     coordinator_joined: bool,
@@ -640,8 +715,11 @@ struct AccountView {
     name: String,
     host: String,
     role: Option<crate::config::UsenetRole>,
+    enabled: bool,
     /// Connections the app opens on it.
     connections: usize,
+    /// Bytes posted through it since the worker started (per-account speed).
+    bytes_up_total: u64,
     /// Password stored (or not needed).
     ready: bool,
 }

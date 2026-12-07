@@ -7,6 +7,7 @@
 //! keeps the long-run average at the configured rate.
 
 use reborn_core::ByteRate;
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -96,6 +97,19 @@ impl RateLimiter {
 pub struct Limits {
     pub download: RateLimiter,
     pub upload: RateLimiter,
+    /// Bytes posted per Usenet account (`account_key`), for per-account
+    /// speed displays; the sum matches `upload.total()` for posts.
+    uploaded_by_account: Mutex<HashMap<String, u64>>,
+}
+
+/// Identifies a Usenet account by server and login (two accounts at the same
+/// provider differ by user name).
+pub fn account_key(host: &str, username: Option<&str>) -> String {
+    format!(
+        "{}\u{1f}{}",
+        host.to_ascii_lowercase(),
+        username.unwrap_or("")
+    )
 }
 
 impl Limits {
@@ -103,7 +117,29 @@ impl Limits {
         Self {
             download: RateLimiter::new(download),
             upload: RateLimiter::new(upload),
+            uploaded_by_account: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Counts `n` bytes posted through the account `key` (see `account_key`).
+    pub fn note_upload(&self, key: &str, n: u64) {
+        let mut map = self.uploaded_by_account.lock().unwrap();
+        match map.get_mut(key) {
+            Some(v) => *v += n,
+            None => {
+                map.insert(key.to_string(), n);
+            }
+        }
+    }
+
+    /// Bytes posted through the account `key` since the worker started.
+    pub fn uploaded_by(&self, key: &str) -> u64 {
+        self.uploaded_by_account
+            .lock()
+            .unwrap()
+            .get(key)
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn unlimited() -> Self {
@@ -114,6 +150,22 @@ impl Limits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_uploads_per_account() {
+        let l = Limits::unlimited();
+        let a = account_key("News.Example", Some("ana"));
+        let b = account_key("news.example", Some("bea"));
+        l.note_upload(&a, 700);
+        l.note_upload(&b, 300);
+        l.note_upload(&a, 50);
+        assert_eq!(
+            l.uploaded_by(&account_key("news.example", Some("ana"))),
+            750
+        );
+        assert_eq!(l.uploaded_by(&b), 300);
+        assert_eq!(l.uploaded_by(&account_key("other", None)), 0);
+    }
     use std::sync::Arc;
 
     #[tokio::test]

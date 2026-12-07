@@ -310,6 +310,14 @@ impl Scheduler {
         if self.counters.manual_pause {
             return Availability::Paused;
         }
+        self.availability_ignoring_pause(now)
+    }
+
+    /// Like [`Self::availability`] but without the worker's manual pause:
+    /// the schedule, quotas, caps and breaks are global, while «Subir» has
+    /// its own pause per upload.
+    pub fn availability_ignoring_pause(&mut self, now: Timestamp) -> Availability {
+        self.roll_day(now);
         if let Some(limit) = self
             .policy
             .stop_after_upload

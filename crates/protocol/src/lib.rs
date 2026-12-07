@@ -12,6 +12,7 @@
 //! | `POST /api/v1/worker/status`      | report availability without a job         |
 //! | `POST /api/v1/worker/claim`       | ask for a job (may return none)           |
 //! | `POST /api/v1/worker/check-duplicate` | check binary duplicates before upload |
+//! | `POST /api/v1/worker/local-publication` | submit a local upload for verification |
 //! | `POST /api/v1/worker/heartbeat`   | renew lease, report progress, learn cancel|
 //! | `POST /api/v1/worker/complete`    | submit NZB + file hashes (idempotent)     |
 //! | `POST /api/v1/worker/fail`        | report failure                            |
@@ -198,6 +199,27 @@ pub struct DuplicateCheckRequest {
     pub files: Vec<DuplicateCheckFile>,
 }
 
+/// Read-only duplicate check for a local upload, without an assignment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalDuplicateCheckRequest {
+    pub scope: LocalDuplicateScope,
+    pub files: Vec<DuplicateCheckFile>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalDuplicateScope {
+    Local,
+}
+
+/// The existing assignment request retains its wire representation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DuplicateCheckQuery {
+    Assignment(DuplicateCheckRequest),
+    Local(LocalDuplicateCheckRequest),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DuplicateStatus {
@@ -205,7 +227,7 @@ pub enum DuplicateStatus {
     Unique,
     /// Size candidates exist: compute `sample_hash` and re-check.
     NeedSamples,
-    /// Exact binary match found: job marked `reused` and assignment released.
+    /// Exact binary match found. For an assignment the job is marked `reused`.
     Reused,
 }
 
@@ -460,6 +482,59 @@ pub struct CompleteRequest {
     /// Legacy worker telemetry. Accepted for wire compatibility and ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<UploadVerification>,
+}
+
+/// An authenticated worker's local upload. Replays of the same manifest job
+/// ID by the same worker are idempotent. Local paths are never included.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalPublicationRequest {
+    pub title: String,
+    pub metadata: Option<LocalMediaMetadata>,
+    pub nzb_xml: String,
+    pub manifest: LocalPublicationManifest,
+    pub confidence: LocalPublicationConfidence,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalPublicationConfidence {
+    Unverified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalMediaMetadata {
+    pub kind: LocalMediaKind,
+    pub tmdb_id: Option<u64>,
+    pub tvdb_id: Option<u64>,
+    pub season: Option<u32>,
+    pub episodes: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalMediaKind {
+    Movie,
+    Tv,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalPublicationManifest {
+    pub format: String,
+    pub job_id: String,
+    pub created_at: i64,
+    pub files: Vec<LocalPublicationFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalPublicationFile {
+    pub publish_name: String,
+    pub original_name: String,
+    pub path: Vec<String>,
+    pub size: u64,
+    pub sha256: String,
+    /// Input byte fingerprint, if the worker has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_hash: Option<String>,
 }
 
 /// What a worker checked after posting a job (pipelined `STAT` of every

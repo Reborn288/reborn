@@ -249,7 +249,7 @@ impl RunObserver {
 }
 
 /// Accounts one job uses (see [`WorkerContext::plan_accounts`]).
-struct AccountPlan {
+pub(crate) struct AccountPlan {
     accounts: Vec<engine::PostAccount>,
     split: Option<Arc<ConnectionSplit>>,
     fetch: Option<NzbFetch>,
@@ -412,8 +412,26 @@ impl WorkerContext {
     /// * An NZB job that downloads from an upload account shares it: alone
     ///   it is split adaptively (D35); next to other upload accounts it
     ///   gives half its connections to the download.
-    fn plan_accounts(&self, nzb_job: bool) -> Result<AccountPlan, WorkerError> {
-        let uploads = self.config.upload_profiles();
+    pub(crate) fn plan_accounts(&self, nzb_job: bool) -> Result<AccountPlan, WorkerError> {
+        self.plan_accounts_only(nzb_job, self.config.collaborate_upload_choice())
+    }
+
+    /// Like [`Self::plan_accounts`]; with `only`, posts with that upload
+    /// account alone (a local upload where the user picked one).
+    pub(crate) fn plan_accounts_only(
+        &self,
+        nzb_job: bool,
+        only: Option<&str>,
+    ) -> Result<AccountPlan, WorkerError> {
+        let mut uploads = self.config.upload_profiles();
+        if let Some(name) = only {
+            uploads.retain(|p| p.name == name);
+            if uploads.is_empty() {
+                return Err(WorkerError::NotConfigured(format!(
+                    "Usenet upload profile '{name}'"
+                )));
+            }
+        }
         if uploads.is_empty() {
             return Err(WorkerError::NotConfigured("Usenet upload profile".into()));
         }
@@ -485,7 +503,7 @@ impl WorkerContext {
         !is_nzb_index_link(link) && self.config.upload_profiles().len() == 1
     }
 
-    fn engine(
+    pub(crate) fn engine(
         &self,
         plan: &AccountPlan,
         par2_allowed: bool,
@@ -731,8 +749,12 @@ impl WorkerContext {
 
         let accounted = Arc::new(std::sync::Mutex::new((0u64, 0u64)));
         let started = std::time::Instant::now();
-        let supervisor =
-            self.spawn_supervisor(control.clone(), progress.clone(), Arc::clone(&accounted));
+        let supervisor = self.spawn_supervisor(
+            control.clone(),
+            progress.clone(),
+            Arc::clone(&accounted),
+            None,
+        );
         let result = async {
             let mut attempt = 0;
             let mut reset_done = false;
@@ -873,19 +895,27 @@ impl WorkerContext {
         }
         .await;
         supervisor.abort();
-        let outcome = {
-            // Account the traffic not yet seen by the supervisor.
-            let mut s = self.scheduler.lock().await;
-            let tail = started.elapsed().as_secs() % self.overrides.schedule_tick.as_secs().max(1);
-            account(&mut s, &progress, &accounted, tail);
-            let outcome = result;
-            if outcome.is_ok() {
-                s.record_job_finished(jiff::Timestamp::now());
-            }
-            let _ = s.save(&self.paths.counters_file());
-            outcome?
-        };
-        self.export(job_id, outcome)
+        self.settle_accounting(&progress, &accounted, started, result.is_ok())
+            .await;
+        self.export(job_id, result?)
+    }
+
+    /// Accounts the traffic the supervisor has not seen yet and, for a
+    /// finished job, records it in the persisted counters.
+    pub(crate) async fn settle_accounting(
+        &self,
+        progress: &[Arc<Progress>],
+        accounted: &std::sync::Mutex<(u64, u64)>,
+        started: std::time::Instant,
+        finished: bool,
+    ) {
+        let mut s = self.scheduler.lock().await;
+        let tail = started.elapsed().as_secs() % self.overrides.schedule_tick.as_secs().max(1);
+        account(&mut s, progress, accounted, tail);
+        if finished {
+            s.record_job_finished(jiff::Timestamp::now());
+        }
+        let _ = s.save(&self.paths.counters_file());
     }
 
     async fn resolve_nzb(
@@ -1052,38 +1082,70 @@ impl WorkerContext {
 
     /// Pauses the transfer whenever breaks/quotas/schedule require it and
     /// resumes it afterwards; accounts traffic into the persisted counters.
-    fn spawn_supervisor(
+    ///
+    /// `own_pause` is for «Subir» uploads: they ignore the worker's manual
+    /// pause (that belongs to «Colaborar») and follow their own instead,
+    /// applied as soon as it changes. Schedule, quotas and breaks still apply.
+    pub(crate) fn spawn_supervisor(
         &self,
         control: TransferControl,
         progress: Vec<Arc<Progress>>,
         accounted: Arc<std::sync::Mutex<(u64, u64)>>,
+        mut own_pause: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> tokio::task::JoinHandle<()> {
         let sched = Arc::clone(&self.scheduler);
         let file = self.paths.counters_file();
         let tick = self.overrides.schedule_tick;
+        let local = own_pause.is_some();
         tokio::spawn(async move {
             let mut paused_by_us = false;
+            let mut schedule_ok = true;
+            let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
             loop {
-                tokio::time::sleep(tick).await;
+                let own_paused = own_pause.as_ref().is_some_and(|rx| *rx.borrow());
+                let want_pause = !schedule_ok || own_paused;
+                if want_pause != paused_by_us {
+                    if want_pause {
+                        control.pause();
+                    } else {
+                        control.resume();
+                    }
+                    paused_by_us = want_pause;
+                }
+                let ticked = match own_pause.as_mut() {
+                    Some(rx) => tokio::select! {
+                        _ = ticks.tick() => true,
+                        changed = rx.changed() => {
+                            if changed.is_err() {
+                                own_pause = None;
+                            }
+                            false
+                        }
+                    },
+                    None => {
+                        ticks.tick().await;
+                        true
+                    }
+                };
+                if !ticked {
+                    continue;
+                }
                 let now = jiff::Timestamp::now();
                 let mut s = sched.lock().await;
                 let active = if paused_by_us { 0 } else { tick.as_secs() };
                 account(&mut s, &progress, &accounted, active);
-                let avail = s.availability(now);
+                let avail = if local {
+                    s.availability_ignoring_pause(now)
+                } else {
+                    s.availability(now)
+                };
                 let _ = s.save(&file);
                 drop(s);
-                match (avail.is_available(), paused_by_us) {
-                    (false, false) => {
-                        tracing::info!(?avail, "pausing transfer (schedule/quota/break)");
-                        control.pause();
-                        paused_by_us = true;
-                    }
-                    (true, true) => {
-                        control.resume();
-                        paused_by_us = false;
-                    }
-                    _ => {}
+                let ok = avail.is_available();
+                if !ok && schedule_ok {
+                    tracing::info!(?avail, "pausing transfer (schedule/quota/break)");
                 }
+                schedule_ok = ok;
             }
         })
     }

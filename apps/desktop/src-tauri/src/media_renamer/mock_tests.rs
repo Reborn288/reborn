@@ -432,3 +432,99 @@ async fn extensionless_random_mkv_spanish_season_and_persistent_history() {
     assert_eq!(hist.len(), 2);
     assert!(hist.iter().all(|h| h.action == "rename"));
 }
+
+#[tokio::test]
+async fn upload_session_proposes_names_without_renaming() {
+    let m = MetadataMock::start().await;
+    let c = client(&m, Some(MOCK_TMDB_KEY), Some(MOCK_TVDB_KEY));
+    let dir = tempfile::tempdir().expect("tmp");
+    let root = dir.path();
+    std::fs::write(root.join("Dune.2021.1080p.mkv"), b"movie").expect("write");
+    // already has its normalized name: still ready to upload
+    std::fs::write(
+        root.join("Alien, el octavo pasajero (1979) [tmdbid=348] (0,00 G).mkv"),
+        b"movie",
+    )
+    .expect("write");
+    std::fs::create_dir_all(root.join("Breaking Bad/Season 1")).expect("mkdir");
+    std::fs::write(
+        root.join("Breaking Bad/Season 1/Breaking.Bad.S01E03.720p.mkv"),
+        b"episode",
+    )
+    .expect("write");
+    std::fs::write(
+        root.join("Breaking Bad/Season 1/Breaking.Bad.S01E03.720p.spa.srt"),
+        b"sub",
+    )
+    .expect("write");
+
+    let session = tokio::sync::Mutex::new(Session::for_upload());
+    session
+        .lock()
+        .await
+        .scan(&[root.to_path_buf()], ScanMode::Auto);
+    let ids: Vec<u32> = session.lock().await.views().iter().map(|v| v.id).collect();
+    Session::identify(&session, &c, &ids)
+        .await
+        .expect("identify");
+    let views = session.lock().await.views();
+    assert!(
+        views.iter().all(|v| v.status == Status::Ready),
+        "{views:#?}"
+    );
+
+    let s = session.lock().await;
+    let dune = views.iter().find(|v| v.title == "Dune").expect("dune");
+    let plan = s.upload_plan(dune.id).expect("dune plan");
+    assert_eq!(plan.title, "Dune (2021) [tmdbid=438631] (0,00 G)");
+    assert!(plan.folder.is_empty());
+    assert_eq!(
+        plan.files,
+        vec![(
+            root.join("Dune.2021.1080p.mkv"),
+            "Dune (2021) [tmdbid=438631] (0,00 G).mkv".to_string()
+        )]
+    );
+
+    let bb = views
+        .iter()
+        .find(|v| v.kind == MediaKind::Tv)
+        .expect("show");
+    let plan = s.upload_plan(bb.id).expect("bb plan");
+    assert_eq!(plan.folder.len(), 2);
+    assert!(
+        plan.folder[0].starts_with("Breaking Bad (2008)"),
+        "{:?}",
+        plan.folder
+    );
+    assert!(
+        plan.folder[1].starts_with("Temporada 1"),
+        "{:?}",
+        plan.folder
+    );
+    assert_eq!(
+        plan.title,
+        format!(
+            "{} - 01x03 - ...And the Bag's in the River (0,00 G)",
+            plan.folder[0]
+        )
+    );
+    let names: Vec<&str> = plan.files.iter().map(|(_, n)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "01x03 - ...And the Bag's in the River (0,00 G).mkv",
+            "01x03 - ...And the Bag's in the River (0,00 G).spa.srt"
+        ]
+    );
+    drop(s);
+
+    // nothing was renamed, and renaming is refused in this session
+    let report = session.lock().await.rename(&ids);
+    assert_eq!(report.renamed, 0);
+    assert!(root.join("Dune.2021.1080p.mkv").exists());
+    assert!(
+        root.join("Breaking Bad/Season 1/Breaking.Bad.S01E03.720p.mkv")
+            .exists()
+    );
+}
