@@ -38,6 +38,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "good" | "bad" | "warn"; text: string } | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
   const headless = isWeb() && !ov.keyring_available;
   const usenetRef = useRef<HTMLDivElement>(null);
   const refs = { alldebrid: useRef<HTMLDivElement>(null), source: usenetRef, destination: usenetRef, token: useRef<HTMLDivElement>(null), metadata: useRef<HTMLDivElement>(null), checker: useRef<HTMLDivElement>(null) };
@@ -50,6 +51,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     setMsg(null);
     setApiKey("");
     setConfirmLeave(false);
+    setConfirmClose(false);
     let active = true;
     ipc.getConfig().then((c) => {
       if (!active) return;
@@ -85,6 +87,13 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     || upMBs !== uploadLimitMBs(cfg)
     || JSON.stringify(schedule) !== JSON.stringify(scheduleDraft(cfg.schedule))
     || JSON.stringify(accountEdits(accounts)) !== JSON.stringify(accountEdits(accountsFrom(cfg)));
+  const askingToClose = confirmClose && hasChanges;
+
+  function requestClose() {
+    if (busy) return;
+    if (hasChanges) setConfirmClose(!askingToClose);
+    else onClose();
+  }
 
   function build(): WorkerConfig {
     const { profiles, active, source: src } = profilesFrom(accounts, cfg!);
@@ -183,11 +192,16 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
       : null, t(profile === null ? "checker.disabledSaved" : "checker.saved"));
   }
 
-  async function save() {
+  async function save(closeAfter = false) {
+    if (busy) return;
     if (normalizeNick(nick) === undefined) {
+      setConfirmClose(false);
       return setMsg({ tone: "bad", text: t("err.nick") });
     }
-    if (!validateAccounts()) return;
+    if (!validateAccounts()) {
+      setConfirmClose(false);
+      return;
+    }
     setBusy(true);
     setMsg(null);
     try {
@@ -196,8 +210,10 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
       await ipc.saveConfig(next, true);
       applySavedConfig(next);
       if (language !== i18n.language) i18n.changeLanguage(language);
-      setMsg((m) => m ?? { tone: "good", text: t("settings.saved") });
+      if (closeAfter) onClose();
+      else setMsg((m) => m ?? { tone: "good", text: t("settings.saved") });
     } catch (e) {
+      setConfirmClose(false);
       setMsg({ tone: "bad", text: t(`err.${explain(e).key}`) });
     } finally {
       setBusy(false);
@@ -258,20 +274,29 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   return (
     <Sheet
       open={open}
-      onClose={onClose}
+      onClose={requestClose}
       title={t("settings.title")}
       footer={(msg || hasChanges) && (
         <div className="space-y-2">
           {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
-          {hasChanges && (
-            <Button onClick={save} loading={busy} className="w-full">
+          {askingToClose ? (
+            <div className="space-y-2" role="group" aria-label={t("settings.unsaved")}>
+              <Notice tone="warn">{t("settings.unsaved")}</Notice>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button variant="ghost" className="px-3" autoFocus onClick={() => setConfirmClose(false)} disabled={busy}>{t("settings.keepEditing")}</Button>
+                <Button variant="secondary" className="px-3" onClick={onClose} disabled={busy}>{t("settings.discard")}</Button>
+                <Button className="px-3" onClick={() => save(true)} loading={busy}>{t("settings.saveAndClose")}</Button>
+              </div>
+            </div>
+          ) : hasChanges && (
+            <Button onClick={() => save()} loading={busy} className="w-full">
               {t("settings.save")}
             </Button>
           )}
         </div>
       )}
     >
-      <div className="space-y-5">
+      <div className="space-y-5" inert={askingToClose}>
         <div ref={usenetRef}>
           <Section title={t("accounts.title")} icon={<Server size={16} />}>
             <p className="text-xs text-muted">{t("accounts.text")}</p>

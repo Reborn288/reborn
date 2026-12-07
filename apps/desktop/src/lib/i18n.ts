@@ -71,6 +71,8 @@ const es = {
   },
   settings: {
     title: "Ajustes", save: "Guardar cambios", saved: "Cambios guardados", test: "Probar conexión", testOk: "Conexión correcta",
+    unsaved: "Tienes cambios pendientes. ¿Quieres guardarlos antes de cerrar?",
+    keepEditing: "Seguir editando", discard: "Descartar cambios", saveAndClose: "Guardar y cerrar",
     source: "Origen", destination: "Destino", uploader: "Colaboración", general: "General",
     sourceKind: "Descargar desde", apikey: "Clave de API de AllDebrid", apikeyKept: "Guardada · escribe para cambiarla",
     same: "Misma cuenta que el origen",
@@ -320,6 +322,8 @@ const en: typeof es = {
   },
   settings: {
     title: "Settings", save: "Save changes", saved: "Changes saved", test: "Test connection", testOk: "Connection OK",
+    unsaved: "You have unsaved changes. Save them before closing?",
+    keepEditing: "Keep editing", discard: "Discard changes", saveAndClose: "Save and close",
     source: "Source", destination: "Destination", uploader: "Collaboration", general: "General",
     sourceKind: "Download from", apikey: "AllDebrid API key", apikeyKept: "Saved · type to change it",
     same: "Same account as the source",
