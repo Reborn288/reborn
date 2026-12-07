@@ -103,9 +103,11 @@ impl LocalService {
             ))
             .map_err(err)?,
         );
-        let local_uploads = Arc::new(
-            LocalUploads::open(ctx.paths.data_dir.join("local_uploads.json")).map_err(err)?,
-        );
+        let local_uploads = if web {
+            LocalUploads::default()
+        } else {
+            LocalUploads::open(ctx.paths.data_dir.join("local_uploads.json")).map_err(err)?
+        };
         Ok(Self {
             paths: ctx.paths.clone(),
             secrets,
@@ -118,7 +120,7 @@ impl LocalService {
             worker_parked: Arc::new(AtomicBool::new(false)),
             updater,
             updater_stop: CancellationToken::new(),
-            local_uploads,
+            local_uploads: Arc::new(local_uploads),
         })
     }
 
