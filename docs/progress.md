@@ -273,12 +273,12 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 >   Los interrumpidos se reanudan con sus checkpoints si los archivos conservan su
 >   identidad, y los cancelados permanecen cancelados.
 > - Ajustes globales (botón en la barra superior, en todas las pestañas): cuentas Usenet,
->   origen, colaboración, claves de TMDB/TheTVDB (antes en el panel del renombrador, que se
+>   credenciales de AllDebrid, colaboración, claves de TMDB/TheTVDB (antes en el panel del renombrador, que se
 >   queda sólo con sus opciones de renombrado), horario y general. Sin coordinador, la sección
 >   de colaboración permite unirse con el token (`coordinator_join`); sin origen el worker no
 >   arranca, así que unirse sólo inscribe el equipo y no recibe trabajos.
 > - Elección de cuenta con desplegables: en «Subir», «Publicar con» elige una cuenta de subida
->   para ese envío (`LocalJob.account`, entra en el id) o todas. En «Colaborar», «Origen»
+>   para ese envío (`LocalJob.account`, entra en el id) o todas. En la cabecera de «Colaborar», «Origen»
 >   (AllDebrid, una cuenta Usenet de descarga como preferida, o ambos) y «Publicar con»
 >   (ajuste nuevo `collaborate_upload_profile`; si esa cuenta ya no sube, se usan todas, y
 >   las configuraciones antiguas sin el campo siguen igual). Al cambiar el origen, los

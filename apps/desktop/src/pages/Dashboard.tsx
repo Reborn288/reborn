@@ -113,8 +113,9 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
   return (
     <div className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-4 px-4 py-5 sm:px-6">
       {/* Settings are global (top bar); the shortcuts below open them where needed. */}
-      <header className="flex items-center justify-between">
+      <header className="flex flex-wrap items-start justify-between gap-3">
         <Logo />
+        <Accounts ov={ov} onSettings={() => onSettings("destination")} onChanged={onChanged} />
       </header>
 
       {ov.update_required_version && (
@@ -256,8 +257,6 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
 
       <CheckerStatus ov={ov} onSettings={() => onSettings("checker")} />
 
-      <Accounts ov={ov} onSettings={() => onSettings("destination")} onChanged={onChanged} />
-
       <Community />
     </div>
   );
@@ -366,24 +365,18 @@ function Accounts({ ov, onSettings, onChanged }: { ov: Overview; onSettings: () 
     });
   }
 
-  const select = "h-9 w-full min-w-0 rounded-xl border border-line bg-field px-2 text-sm text-ink focus:border-violet-500 focus:outline-none disabled:opacity-60";
+  const select = "h-9 w-full min-w-0 max-w-56 rounded-xl border border-line bg-field px-2 text-sm text-ink focus:border-violet-500 focus:outline-none disabled:opacity-60";
   return (
-    <div className="rounded-2xl border border-line bg-card px-4 py-3.5 shadow-card">
-      <div className="flex items-center justify-between gap-2">
-        <button type="button" onClick={onSettings} className="flex items-center gap-1.5 text-xs font-medium text-muted hover:text-ink">
-          <Server size={15} />
-          {t("accounts.dashTitle")}
-        </button>
-      </div>
-      <div className="mt-2 grid gap-3 sm:grid-cols-2">
-        <label className="space-y-1 text-xs font-medium text-muted">
-          <span className="flex items-center gap-1.5"><ArrowDown size={12} />{t("accounts.choose.source")}</span>
+    <div className="min-w-0">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <label className="flex min-w-0 items-center gap-2 text-[13px] text-muted">
+          <span className="flex shrink-0 items-center gap-1.5"><ArrowDown size={13} />{t("accounts.choose.source")}</span>
           <select aria-label={t("accounts.choose.source")} value={sourceValue} disabled={busy} onChange={(e) => chooseSource(e.target.value)} className={select}>
             {sourceOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
           </select>
         </label>
-        <label className="space-y-1 text-xs font-medium text-muted">
-          <span className="flex items-center gap-1.5"><ArrowUp size={12} />{t("accounts.choose.postWith")}</span>
+        <label className="flex min-w-0 items-center gap-2 text-[13px] text-muted">
+          <span className="flex shrink-0 items-center gap-1.5"><ArrowUp size={13} />{t("accounts.choose.postWith")}</span>
           <select
             aria-label={t("accounts.choose.postWith")}
             value={chosenUpload}
@@ -398,10 +391,14 @@ function Accounts({ ov, onSettings, onChanged }: { ov: Overview; onSettings: () 
             {uploaders.map((a) => <option key={a.name} value={a.name}>{a.host || a.name}</option>)}
           </select>
         </label>
+        <button type="button" onClick={onSettings} className="flex h-9 items-center gap-1.5 rounded-xl px-2 text-xs font-medium text-muted hover:bg-field hover:text-ink">
+          <Server size={15} />
+          {t("accounts.dashTitle")}
+        </button>
       </div>
       {error && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{t("accounts.choose.error")}</p>}
       {list.length >= 2 && (
-        <ul className="mt-3 flex flex-wrap gap-2">
+        <ul className="mt-2 flex flex-wrap gap-2">
           {list.map((a) => {
             const Icon = roleIcon[a.role];
             return (

@@ -1,4 +1,4 @@
-// Global settings (top bar, every tab): Usenet accounts, origin, coordinator,
+// Global settings (top bar, every tab): Usenet and AllDebrid accounts, coordinator,
 // metadata keys, transfers and replica checks.
 import { CalendarClock, CloudDownload, Server, ShieldCheck, SlidersHorizontal, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -9,9 +9,9 @@ import { MetadataKeys } from "../components/MetadataKeys";
 import { ScheduleForm, browserZone, scheduleDraft, schedulePolicy, type ScheduleDraft } from "../components/ScheduleForm";
 import { accountsFrom, accountsProblem, profilesFrom, UsenetAccounts, type AccountDraft } from "../components/UsenetAccounts";
 import { draftMissing } from "../components/UsenetForm";
-import { Button, Choice, Field, Input, More, Notice, PasswordInput, Section, Sheet } from "../components/ui";
+import { Button, Field, Input, More, Notice, PasswordInput, Section, Sheet } from "../components/ui";
 import { explain, type FixTarget } from "../lib/errors";
-import { ipc, isWeb, normalizeNick, roleUploads, type Overview, type SourceKind, type WorkerConfig } from "../lib/ipc";
+import { ipc, isWeb, normalizeNick, roleUploads, type Overview, type WorkerConfig } from "../lib/ipc";
 
 const tabs = ["general", "checker"] as const;
 type SettingsTab = typeof tabs[number];
@@ -20,7 +20,6 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   const { t, i18n } = useTranslation();
   const [tab, setTab] = useState<SettingsTab>("general");
   const [cfg, setCfg] = useState<WorkerConfig | null>(null);
-  const [source, setSource] = useState<SourceKind>("alldebrid");
   const [apiKey, setApiKey] = useState("");
   const [accounts, setAccounts] = useState<AccountDraft[]>([]);
   const [nick, setNick] = useState("");
@@ -32,7 +31,8 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   const [msg, setMsg] = useState<{ tone: "good" | "bad" | "warn"; text: string } | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const headless = isWeb() && !ov.keyring_available;
-  const refs = { source: useRef<HTMLDivElement>(null), destination: useRef<HTMLDivElement>(null), token: useRef<HTMLDivElement>(null), metadata: useRef<HTMLDivElement>(null) };
+  const usenetRef = useRef<HTMLDivElement>(null);
+  const refs = { alldebrid: useRef<HTMLDivElement>(null), source: usenetRef, destination: usenetRef, token: useRef<HTMLDivElement>(null), metadata: useRef<HTMLDivElement>(null) };
 
   useEffect(() => {
     if (open) setTab(focus === "checker" ? "checker" : "general");
@@ -45,14 +45,13 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     setConfirmLeave(false);
     ipc.getConfig().then((c) => {
       setCfg(c);
-      setSource(c.source ?? (ov.alldebrid_configured ? "alldebrid" : "usenet"));
       setAccounts(accountsFrom(c));
       setNick(c.nick ?? "");
       setUpMBs(c.limits.upload ? Math.round((c.limits.upload / 1e6) * 10) / 10 : 0);
       setSchedule(scheduleDraft(c.schedule));
       setLanguage(c.language);
     });
-  }, [open, ov.alldebrid_configured]);
+  }, [open]);
 
   useEffect(() => {
     if (open) setSinceReset(ov.usage.uploaded_since_reset ?? 0);
@@ -66,12 +65,11 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   if (!cfg) return null;
 
   function build(): WorkerConfig {
-    const { profiles, active, source: src } = profilesFrom(accounts, cfg!.usenet_profiles);
+    const { profiles, active, source: src } = profilesFrom(accounts, cfg!);
     return {
       ...cfg!,
       language,
       nick: normalizeNick(nick) ?? null,
-      source,
       usenet_profiles: profiles,
       active_usenet_profile: active,
       source_usenet_profile: src,
@@ -90,7 +88,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
         setMsg({ tone: "warn", text: t("err.noKeyring") });
       }
     };
-    if (source === "alldebrid" && apiKey.trim()) await put("alldebrid", apiKey);
+    if (apiKey.trim()) await put("alldebrid", apiKey);
     for (const a of accounts) if (a.draft.pass) await put("usenet", a.draft.pass, a.name);
   }
 
@@ -224,38 +222,17 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
         </Section>
       </div>
       <div id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" hidden={tab !== "general"} className="space-y-5">
-        <div ref={refs.source}>
-          <Section title={t("settings.source")} icon={<CloudDownload size={16} />} aside={source === "alldebrid" ? <TestButton onClick={() => test("alldebrid")} disabled={busy} /> : undefined}>
-            <p className="text-xs text-muted">{t("settings.sourceHelp")}</p>
-            <div className="grid grid-cols-2 gap-2">
-              <Choice selected={source === "alldebrid"} onClick={() => setSource("alldebrid")} icon={<CloudDownload size={16} />} title="AllDebrid" text={t("settings.alldebridText")} />
-              <Choice selected={source === "usenet"} onClick={() => setSource("usenet")} icon={<Server size={16} />} title="Usenet" text={t("settings.usenetText")} />
-            </div>
-            {source === "usenet" && ov.alldebrid_configured && (
-              <Notice
-                tone="warn"
-                action={
-                  <Button variant="secondary" className="h-8 shrink-0 px-3 text-xs" onClick={() => setSource("alldebrid")}>
-                    {t("settings.useAlldebrid")}
-                  </Button>
-                }
-              >
-                {t("settings.alldebridUnused")}
-              </Notice>
-            )}
-            {source === "alldebrid" ? (
-              headless ? <EnvSecretHelp name="REBORN_ALLDEBRID_API_KEY_FILE" onRecheck={onRecheck} /> :
-                <Field label={t("settings.apikey")}><PasswordInput value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={ov.alldebrid_configured ? t("settings.apikeyKept") : ""} /></Field>
-            ) : (
-              <p className="text-xs text-muted">{t("accounts.sourceHint")}</p>
-            )}
-          </Section>
-        </div>
-
-        <div ref={refs.destination}>
+        <div ref={usenetRef}>
           <Section title={t("accounts.title")} icon={<Server size={16} />}>
             <p className="text-xs text-muted">{t("accounts.text")}</p>
             <UsenetAccounts value={accounts} onChange={setAccounts} onTest={(a) => test(a)} busy={busy} headless={headless} onRecheck={onRecheck} />
+          </Section>
+        </div>
+
+        <div ref={refs.alldebrid}>
+          <Section title="AllDebrid" icon={<CloudDownload size={16} />} aside={<TestButton onClick={() => test("alldebrid")} disabled={busy} />}>
+            {headless ? <EnvSecretHelp name="REBORN_ALLDEBRID_API_KEY_FILE" onRecheck={onRecheck} /> :
+              <Field label={t("settings.apikey")}><PasswordInput value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={ov.alldebrid_configured ? t("settings.apikeyKept") : ""} /></Field>}
           </Section>
         </div>
 

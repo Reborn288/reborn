@@ -43,15 +43,17 @@ function freeName(list: AccountDraft[]): string {
 }
 
 /** Profiles plus the preferred upload/download account for the config. */
-export function profilesFrom(list: AccountDraft[], previous: UsenetProfile[]) {
+export function profilesFrom(list: AccountDraft[], previous: WorkerConfig) {
   const profiles = list.map((a) => {
-    const profile = profileFrom(a.name, a.draft, previous.find((p) => p.name === a.name));
+    const profile = profileFrom(a.name, a.draft, previous.usenet_profiles.find((p) => p.name === a.name));
     return { ...profile, role: a.role, newsgroups: a.role === "checker" ? [] : profile.newsgroups };
   });
+  const uploaders = list.filter((a) => roleUploads(a.role));
+  const readers = list.filter((a) => roleDownloads(a.role));
   return {
     profiles,
-    active: list.find((a) => roleUploads(a.role))?.name ?? null,
-    source: list.find((a) => roleDownloads(a.role))?.name ?? null,
+    active: (uploaders.find((a) => a.name === previous.active_usenet_profile) ?? uploaders[0])?.name ?? null,
+    source: (readers.find((a) => a.name === previous.source_usenet_profile) ?? readers[0])?.name ?? null,
   };
 }
 
