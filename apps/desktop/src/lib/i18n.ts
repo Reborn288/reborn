@@ -21,7 +21,7 @@ const es = {
     },
     token: {
       title: "Tu token de uploader", text: "Te lo da quien coordina la red. Con él empiezas a recibir trabajo.",
-      token: "Token de uploader", nick: "Tu apodo (opcional)", nickHint: "Así te verán los demás en el ranking. Vacío = anónimo.",
+      token: "Token de uploader", nick: "Tu apodo", nickHint: "Obligatorio: así te verán los demás en el ranking y el coordinador sabrá quién sube cada contenido.",
       consent: "Acepto colaborar: el coordinador me asignará contenido para descargar y publicar con mis cuentas.",
       coordinator: "Coordinador", advanced: "Avanzado",
     },
@@ -132,6 +132,7 @@ const es = {
   err: {
     noKeyring: "Tu sistema no tiene llavero seguro: la clave sólo se recordará mientras la app esté abierta.",
     alldebridKey: "La clave de AllDebrid no es válida. Cópiala de nuevo desde alldebrid.com.",
+    nickRequired: "Para colaborar necesitas un apodo. Ponlo en Ajustes.",
     alldebridPremium: "Tu cuenta de AllDebrid no es premium o ha caducado.",
     tooManyConnections: "Tu proveedor dice que hay demasiadas conexiones abiertas. Baja el porcentaje o espera unos minutos.",
     cannotPost: "Esta cuenta de Usenet no tiene permiso para publicar.",
@@ -147,6 +148,7 @@ const es = {
     generic: "Algo ha fallado. Si se repite, mira los detalles técnicos.",
     required: "Completa este campo.",
     nick: "Sólo letras, números, «_», «.» y «-» (máx. 32).",
+    nickMissing: "El apodo es obligatorio para colaborar.",
   },
   coordJoin: {
     text: "No estás unido a ningún coordinador. Únete con tu token de uploader; sirve para Colaborar y para Subir.",
@@ -209,6 +211,7 @@ const es = {
       no_tv_root: "Elige la carpeta de destino de las series en Ajustes.",
       unidentified: "Sin identificar: elige la película o serie.", not_ready: "Todavía no está listo.", not_in_list: "Ya no está en la lista.",
       already_uploading: "Esos archivos ya se están subiendo.",
+      nick_required: "Para compartir con el coordinador necesitas un apodo. Ponlo en Ajustes.",
       no_results: "No hay resultados. Prueba otra búsqueda.",
       not_found: "No encontrado en el proveedor.",
       missing_key: "Falta la clave de {{p}}. Añádela en Ajustes.",
@@ -276,7 +279,7 @@ const en: typeof es = {
     },
     token: {
       title: "Your uploader token", text: "Whoever runs the network gives it to you. With it you start getting work.",
-      token: "Uploader token", nick: "Your nickname (optional)", nickHint: "How others see you in the ranking. Empty = anonymous.",
+      token: "Uploader token", nick: "Your nickname", nickHint: "Required: how others see you in the ranking, and how the coordinator knows who uploaded each item.",
       consent: "I agree to collaborate: the coordinator will assign me content to download and post with my accounts.",
       coordinator: "Coordinator", advanced: "Advanced",
     },
@@ -387,6 +390,7 @@ const en: typeof es = {
   err: {
     noKeyring: "Your system has no secure keyring: the key is only kept while the app is open.",
     alldebridKey: "The AllDebrid key is not valid. Copy it again from alldebrid.com.",
+    nickRequired: "You need a nickname to collaborate. Set it in Settings.",
     alldebridPremium: "Your AllDebrid account is not premium or has expired.",
     tooManyConnections: "Your provider says too many connections are open. Lower the percentage or wait a few minutes.",
     cannotPost: "This Usenet account is not allowed to post.",
@@ -402,6 +406,7 @@ const en: typeof es = {
     generic: "Something went wrong. If it happens again, see the technical details.",
     required: "Fill in this field.",
     nick: "Only letters, digits, “_”, “.” and “-” (max. 32).",
+    nickMissing: "A nickname is required to collaborate.",
   },
   coordJoin: {
     text: "You are not joined to any coordinator. Join with your uploader token; it is used by Collaborate and Upload.",
@@ -464,6 +469,7 @@ const en: typeof es = {
       no_tv_root: "Choose the destination folder for TV shows in Settings.",
       unidentified: "Not identified: choose the movie or show.", not_ready: "Not ready yet.", not_in_list: "No longer in the list.",
       already_uploading: "Those files are already being uploaded.",
+      nick_required: "You need a nickname to share with the coordinator. Set it in Settings.",
       no_results: "No results. Try another search.",
       not_found: "Not found at the provider.",
       missing_key: "The {{p}} key is missing. Add it in Settings.",

@@ -63,6 +63,11 @@ async fn cli_joins_with_existing_environment_worker_token_and_runs_without_worke
                 }
             }),
         )
+        // The worker shares its (now required) nick before claiming work.
+        .route(
+            "/api/v1/worker/profile",
+            post(|| async { StatusCode::NO_CONTENT }),
+        )
         .route(
             "/api/v1/worker/register",
             post({
@@ -117,6 +122,29 @@ async fn cli_joins_with_existing_environment_worker_token_and_runs_without_worke
         assert_eq!(config.coordinator.url.as_deref(), Some(url.as_str()));
         assert!(config.coordinator.consent_at.is_some());
         assert_eq!(config.coordinator.worker_id, None);
+
+        // No anonymous collaborators: without a nick the worker does not start.
+        // Checked on the first pass only: the worker run below may self-update
+        // and replace the binary under test with a published release.
+        if !use_file {
+            let mut anonymous = cli(home.path());
+            anonymous.arg("worker");
+            let result = run(anonymous).await;
+            assert!(!result.status.success());
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(stderr.contains("a nick is required"), "{stderr}");
+        }
+        let mut nick = cli(home.path());
+        nick.args(["coordinator", "nick", "tester"]);
+        assert!(run(nick).await.status.success());
+        if !use_file {
+            let mut clear = cli(home.path());
+            clear.args(["coordinator", "nick", "--clear"]);
+            assert!(
+                !run(clear).await.status.success(),
+                "cannot clear while joined"
+            );
+        }
 
         let mut worker = cli(home.path());
         worker.arg("worker");

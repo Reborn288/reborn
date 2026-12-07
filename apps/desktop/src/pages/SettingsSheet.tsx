@@ -198,6 +198,11 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
       setConfirmClose(false);
       return setMsg({ tone: "bad", text: t("err.nick") });
     }
+    // No anonymous collaborators: a joined worker cannot drop its nick.
+    if (normalizeNick(nick) === null && ov.coordinator_joined) {
+      setConfirmClose(false);
+      return setMsg({ tone: "bad", text: t("err.nickMissing") });
+    }
     if (!validateAccounts()) {
       setConfirmClose(false);
       return;

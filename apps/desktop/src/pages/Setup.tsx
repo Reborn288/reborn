@@ -138,11 +138,12 @@ export default function Setup({ ov, onDone, onRecheck }: { ov: Overview; onDone:
     setError(null);
     const n = normalizeNick(nick);
     if (n === undefined) return setError({ key: "nick", raw: "" });
+    if (n === null) return setError({ key: "nickMissing", raw: "" });
     setBusy(true);
     try {
       const next = { ...cfg!, nick: n };
       await ipc.saveConfig(next);
-      await ipc.join(url.trim(), headless ? "" : token.trim(), n ?? "reborn", consent);
+      await ipc.join(url.trim(), headless ? "" : token.trim(), n, consent);
       onDone();
     } catch (e) {
       fail(e, "coordinator");

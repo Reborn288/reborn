@@ -175,6 +175,11 @@ impl LocalService {
             return Err("worker service is shutting down".into());
         }
         let ctx = self.ctx.read().await.clone();
+        // Joined uploads are shared with the coordinator: never anonymously.
+        let settings = &ctx.config.coordinator;
+        if settings.enabled && settings.url.is_some() && ctx.config.nick.is_none() {
+            return Err("nick_required".into());
+        }
         self.local_uploads.start(ctx, job).map_err(err)
     }
 
@@ -219,6 +224,14 @@ impl LocalService {
             return Err("worker service is shutting down".into());
         }
         if lifecycle.running() {
+            return Ok(());
+        }
+        // No anonymous collaborators: the coordinator must know who uploads.
+        // Not an error for the caller (start-up, saving settings): the loop
+        // just stays stopped and «Colaborar» shows why, with a way to fix it.
+        if ctx.config.nick.is_none() {
+            lifecycle.stop().await;
+            *self.worker_error.lock().await = Some(NICK_REQUIRED.to_string());
             return Ok(());
         }
         lifecycle.stop().await;
@@ -630,6 +643,9 @@ impl LocalService {
         Ok(())
     }
 }
+
+/// Error text when collaborating without a nick (the app maps it to Settings).
+pub const NICK_REQUIRED: &str = "nick required: set a nickname to collaborate";
 
 fn coordinator_url(raw: &str) -> Res<()> {
     let url = url::Url::parse(raw.trim()).map_err(|_| "invalid coordinator URL")?;

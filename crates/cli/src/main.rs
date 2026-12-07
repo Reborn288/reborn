@@ -267,7 +267,7 @@ enum CoordCmd {
     /// like, e.g. your Telegram handle without @). Without a value: show it.
     Nick {
         nick: Option<String>,
-        /// Remove the nick (appear as anonymous).
+        /// Remove the nick (only when not collaborating: a nick is required).
         #[arg(long, conflicts_with = "nick")]
         clear: bool,
     },
@@ -683,9 +683,15 @@ async fn run(cli: Cli) -> Result<(), String> {
             if nick.is_none() && !clear {
                 match &config.nick {
                     Some(n) => println!("{n}"),
-                    None => println!("(no nick: you appear as anonymous)"),
+                    None => println!("(no nick: set one to collaborate)"),
                 }
                 return Ok(());
+            }
+            if clear && config.coordinator.enabled && config.coordinator.url.is_some() {
+                return Err(
+                    "a nick is required while collaborating; change it instead of clearing it"
+                        .into(),
+                );
             }
             let mut config = config;
             config.nick = if clear {
@@ -702,6 +708,13 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
         Cmd::Worker => {
             use std::sync::atomic::{AtomicBool, Ordering};
+            // No anonymous collaborators: the coordinator must know who uploads.
+            if config.nick.is_none() {
+                return Err(
+                    "a nick is required to collaborate: set it with `reborn coordinator nick <nick>`"
+                        .into(),
+                );
+            }
             let auto_update = config.auto_update;
             let ctx = Arc::new(WorkerContext::open(paths, config, secrets).map_err(e2s)?);
             let client = Arc::new(reborn_worker::coordinated::client_for(&ctx).map_err(e2s)?);

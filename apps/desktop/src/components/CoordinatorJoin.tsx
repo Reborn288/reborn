@@ -19,13 +19,14 @@ export function CoordinatorJoin({ ov, nick, headless = false, onJoined }: { ov: 
   async function join() {
     const n = normalizeNick(nick);
     if (n === undefined) return setMsg({ tone: "bad", text: t("err.nick") });
+    if (n === null) return setMsg({ tone: "bad", text: t("err.nickMissing") });
     setBusy(true);
     setMsg(null);
     try {
       // the nick goes with the enrollment, like in the setup
       const cfg = await ipc.getConfig();
       await ipc.saveConfig({ ...cfg, nick: n });
-      await ipc.join(url.trim(), headless ? "" : token.trim(), n ?? "reborn", consent);
+      await ipc.join(url.trim(), headless ? "" : token.trim(), n, consent);
       setToken("");
       setMsg({ tone: "good", text: t("coordJoin.joined") });
       await onJoined();
