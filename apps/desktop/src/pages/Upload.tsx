@@ -16,7 +16,7 @@ const ACCOUNT_KEY = "reborn.upload.account";
 
 /** Accounts that post (same inference as the backend for old configs). */
 function uploadAccounts(c: { usenet_profiles: UsenetProfile[]; active_usenet_profile: string | null }): UsenetProfile[] {
-  return c.usenet_profiles.filter((p) => (p.role ? roleUploads(p.role) : p.name === c.active_usenet_profile));
+  return c.usenet_profiles.filter((p) => p.enabled !== false && (p.role ? roleUploads(p.role) : p.name === c.active_usenet_profile));
 }
 
 const uploadTone: Record<LocalUploadState, string> = {

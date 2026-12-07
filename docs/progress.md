@@ -44,9 +44,12 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > - Hasta cinco cuentas por equipo con rol de subida, descarga o ambos. Las
 >   cuentas de subida publican a la vez. Un trabajo NZB usa la primera cuenta
 >   de descarga o la principal de subida. Los trabajos terminan al confirmar
->   la publicación de sus segmentos. La comprobación de Omicron se ejecuta en
->   segundo plano con una cuenta de lectura dedicada, opcional, en
->   **Ajustes → Comprobador** (escritorio y web) o `setup usenet --role checker`.
+>   la publicación de sus segmentos. En **Ajustes**, cada cuenta se puede
+>   desactivar y reactivar conservando su configuración y sus credenciales.
+>   Al final de Ajustes, el selector **Comprobador** permite elegir una cuenta
+>   activa de descarga o de ambos roles para comprobar Omicron en segundo plano.
+>   Sigue admitiéndose una cuenta de lectura dedicada ya configurada o creada
+>   con `setup usenet --role checker` en la CLI.
 > - El worker toma la huella de esa cuenta al guardarla y al iniciar si falta
 >   una medida fresca. Actualiza la medida a diario. El coordinador recibe los
 >   números de artículo, la fecha, un indicador Highwinds y un identificador

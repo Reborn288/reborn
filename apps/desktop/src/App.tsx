@@ -108,7 +108,13 @@ export default function App() {
   useEffect(() => {
     if (auth !== "authenticated") return;
     let active = true;
-    refresh().then((o) => { if (active) setSetup(!o.setup_complete); }).catch(() => {});
+    refresh().then((o) => {
+      if (!active) return;
+      const hasDisabledTransferAccount = o.coordinator_joined && o.usenet_accounts?.some(
+        (a) => a.enabled === false && a.role !== null && a.role !== "checker",
+      );
+      setSetup(!o.setup_complete && !hasDisabledTransferAccount);
+    }).catch(() => {});
     const i = setInterval(() => { if (active) refresh().catch(() => {}); }, 2000);
     return () => { active = false; clearInterval(i); };
   }, [auth, refresh]);

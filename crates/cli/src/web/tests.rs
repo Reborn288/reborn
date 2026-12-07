@@ -261,6 +261,7 @@ async fn service(
             segment_size: ByteSize(16_384),
             ca_pem: None,
             role: None,
+            enabled: true,
         },
         UsenetProfile {
             name: "destination".into(),
@@ -274,6 +275,7 @@ async fn service(
             segment_size: ByteSize(16_384),
             ca_pem: None,
             role: None,
+            enabled: true,
         },
     ];
     config.active_usenet_profile = Some("destination".into());

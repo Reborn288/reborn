@@ -283,7 +283,9 @@ const roleIcon = { download: ArrowDown, upload: ArrowUp, both: ArrowDownUp };
  *  green when it is set up, red when it is missing or has no password. */
 function CheckerStatus({ ov, onSettings }: { ov: Overview; onSettings: () => void }) {
   const { t } = useTranslation();
-  const account = (ov.usenet_accounts ?? []).find((a) => a.role === "checker");
+  const account = (ov.usenet_accounts ?? []).find((a) => a.enabled !== false && (
+    ov.checker_profile === undefined ? a.role === "checker" : a.name === ov.checker_profile
+  ));
   const on = !!account?.ready;
   const hint = on ? t("checker.onHint", { host: account.host || account.name }) : account ? t("checker.notReady") : t("checker.offHint");
   return (
@@ -315,10 +317,10 @@ function Accounts({ ov, onSettings, onChanged }: { ov: Overview; onSettings: () 
   const [error, setError] = useState(false);
   const [cfg, setCfg] = useState<WorkerConfig | null>(null);
   const all = ov.usenet_accounts ?? [];
-  const list = all.filter((a): a is typeof a & { role: keyof typeof roleIcon } => a.role != null && a.role !== "checker");
+  const list = all.filter((a): a is typeof a & { role: keyof typeof roleIcon } => a.enabled !== false && a.role != null && a.role !== "checker");
   const uploaders = list.filter((a) => roleUploads(a.role));
   const readers = list.filter((a) => a.role === "download" || a.role === "both");
-  const signature = all.map((a) => `${a.name}:${a.role}`).join("|") + `|${ov.source}`;
+  const signature = all.map((a) => `${a.name}:${a.role}:${a.enabled !== false}`).join("|") + `|${ov.source}`;
   useEffect(() => {
     ipc.getConfig().then(setCfg).catch(() => {});
   }, [signature]);

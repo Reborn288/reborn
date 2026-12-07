@@ -491,6 +491,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 segment_size,
                 ca_pem: None,
                 role: Some(role),
+                enabled: true,
             };
             // Older entries without a role keep the one they had.
             let inferred: Vec<_> = config
@@ -507,6 +508,9 @@ async fn run(cli: Cli) -> Result<(), String> {
                 config.active_usenet_profile = Some(name.clone());
             }
             if checker {
+                config.checker = Some(reborn_worker::config::CheckerSettings {
+                    profile: Some(name.clone()),
+                });
                 if config.active_usenet_profile.as_ref() == Some(&name) {
                     config.active_usenet_profile = None;
                 }

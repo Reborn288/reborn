@@ -361,6 +361,10 @@ impl LocalService {
         Ok(Overview {
             alldebrid_configured: ready.alldebrid,
             source: ctx.config.source,
+            checker_profile: ctx
+                .config
+                .selected_checker_profile()
+                .map(|p| p.name.clone()),
             source_configured: ready.source,
             destination_configured: ready.destination,
             coordinator_joined: ready.joined,
@@ -392,6 +396,7 @@ impl LocalService {
                     name: p.name.clone(),
                     host: p.host.clone(),
                     role: ctx.config.role_of(p),
+                    enabled: p.enabled,
                     connections: p.connections(),
                     ready: p.username.is_none()
                         || matches!(
@@ -651,6 +656,7 @@ impl Readiness {
 pub struct Overview {
     alldebrid_configured: bool,
     source: Option<SourceKind>,
+    checker_profile: Option<String>,
     source_configured: bool,
     destination_configured: bool,
     coordinator_joined: bool,
@@ -685,6 +691,7 @@ struct AccountView {
     name: String,
     host: String,
     role: Option<crate::config::UsenetRole>,
+    enabled: bool,
     /// Connections the app opens on it.
     connections: usize,
     /// Password stored (or not needed).

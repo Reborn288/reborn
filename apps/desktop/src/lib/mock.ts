@@ -6,6 +6,7 @@
 // makes the destination check fail with a login error; `?rank=low` puts you
 // below the top 50 of the ranking.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { roleDownloads, roleUploads, type WorkerConfig } from "./ipc";
 
 export function installMocks() {
   mockWindows("main");
@@ -32,11 +33,11 @@ export function installMocks() {
       : forced === "quota" ? { state: "quota_reached", resets_at: inHours(7) }
       : forced === "cap" && sinceReset > 0 ? { state: "upload_cap_reached", limit: 500e9 }
       : { state: "available" };
-  const cfg: Record<string, unknown> = {
+  const cfg: WorkerConfig = {
     version: 1, language: "es",
     usenet_profiles: joined
       ? [{ name: "destino", host: "news.vipernews.com", port: 563, tls: true, username: "demo", max_connections: 40, usage_percent: 75, newsgroups: ["alt.binaries.flowed"], segment_size: 716800, ca_pem: null, role: "upload" },
-         { name: "subida2", host: "news.newshosting.com", port: 563, tls: true, username: "demo3", max_connections: 30, usage_percent: 50, newsgroups: ["alt.binaries.flowed"], segment_size: 716800, ca_pem: null, role: "upload" },
+         { name: "subida2", host: "news.newshosting.com", port: 563, tls: true, username: "demo3", max_connections: 30, usage_percent: 50, newsgroups: ["alt.binaries.flowed"], segment_size: 716800, ca_pem: null, role: "both" },
          { name: "origen", host: "news.usenetexpress.com", port: 563, tls: true, username: "demo4", max_connections: 20, usage_percent: 50, newsgroups: [], segment_size: 716800, ca_pem: null, role: "download" },
          { name: "comprobador", host: "news.eweka.nl", port: 563, tls: true, username: "demo2", max_connections: 20, usage_percent: 50, newsgroups: [], segment_size: 716800, ca_pem: null, role: "checker" }]
       : [],
@@ -61,26 +62,33 @@ export function installMocks() {
     const now = Math.floor(Date.now() / 1000);
     switch (cmd) {
       case "overview": {
-        const active = running && !paused && (!forced || (forced === "cap" && sinceReset === 0));
+        const { usenet_profiles: profiles, checker } = cfg;
+        const enabled = profiles.filter((p) => p.enabled !== false);
+        const destination = destOk && enabled.some((p) => roleUploads(p.role) || (!p.role && p.name === cfg.active_usenet_profile));
+        const checkerProfile = enabled.find((p) => checker
+          ? p.name === checker.profile && (roleDownloads(p.role) || p.role === "checker")
+          : p.role === "checker");
+        const active = running && destination && !paused && (!forced || (forced === "cap" && sinceReset === 0));
         if (active) {
           up += 38e6 * 2 + Math.sin(el) * 3e6;
           down += 40e6 * 2;
         }
         const total = 4.7e9;
         return {
-          alldebrid_configured: sourceOk, source: cfg.source, source_configured: sourceOk, destination_configured: destOk, coordinator_joined: joined,
+          alldebrid_configured: sourceOk, source: cfg.source, source_configured: sourceOk, destination_configured: destination, coordinator_joined: joined,
           keyring_available: true, coordinator_url: joined ? "https://coord.example" : null, default_coordinator_url: "https://coord.example",
-          worker_running: running, worker_error: forced === "problem" ? "worker: usenet: authentication failed (481): Authentication failed" : null,
+          worker_running: running && destination, worker_error: forced === "problem" ? "worker: usenet: authentication failed (481): Authentication failed" : null,
           worker_job: active ? { total_bytes: total, total_segments: 6556, bytes_downloaded: 0, bytes_uploaded: 0, bytes_confirmed: Math.min(total, 1.9e9 + el * 76e6), segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: 30 } : null,
           current_file: active ? "Sintel.2010.2160p.mkv" : null,
           availability: availability(),
           usage: { downloaded_today: 31.2e9, uploaded_today: 32.9e9 + up, active_secs_today: 3600, break_until: null, manual_pause: paused, uploaded_since_reset: sinceReset + up },
-          language: cfg.language, setup_complete: joined && sourceOk && destOk,
+          language: cfg.language, setup_complete: joined && sourceOk && destination,
           bytes_down_total: down, bytes_up_total: up,
           connections_open: active ? 30 : 0, connections_max: 30,
           app_version: "0.1.21", update_available: null, update_required_version: null,
-          usenet_accounts: (cfg.usenet_profiles as { name: string; host: string; role?: string; max_connections: number; usage_percent: number }[]).map((p) => ({
-            name: p.name, host: p.host, role: p.role ?? null, connections: Math.max(1, Math.floor((p.max_connections * p.usage_percent) / 100)), ready: true,
+          checker_profile: checkerProfile?.name ?? null,
+          usenet_accounts: profiles.map((p) => ({
+            name: p.name, host: p.host, role: p.role ?? null, enabled: p.enabled !== false, connections: Math.max(1, Math.floor((p.max_connections * p.usage_percent) / 100)), ready: true,
           })),
           status: {
             last_error: null, coordinator_last_contact: now - 20, coordinator_unreachable_since: null, lease_expires_at: now + 240,

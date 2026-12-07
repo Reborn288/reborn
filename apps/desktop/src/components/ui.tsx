@@ -104,6 +104,7 @@ export function Switch({ checked, onChange, label, hint }: { checked: boolean; o
       <button
         type="button"
         role="switch"
+        aria-label={label}
         aria-checked={checked}
         onClick={() => onChange(!checked)}
         className={cx("relative h-6 w-11 shrink-0 rounded-full transition-colors", checked ? "bg-violet-600" : "bg-line")}

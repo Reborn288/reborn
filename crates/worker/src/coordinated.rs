@@ -820,6 +820,7 @@ async fn run_inner(
     prefetched: &mut Option<Prefetched>,
 ) -> Result<LoopExit, WorkerError> {
     let to_err = |e: CoordError| WorkerError::Other(e.to_string());
+    let can_upload = ctx.config.active_profile().is_some();
     loop {
         if stop.is_cancelled() {
             release_prefetched(&client, prefetched).await;
@@ -843,6 +844,18 @@ async fn run_inner(
             ctx.nntp_pool.close_all().await;
             let _parked = ParkGuard::enter(&updates.parked);
             sleep_or_stop(Duration::from_secs(1), &stop).await;
+            continue;
+        }
+        if !can_upload {
+            // Keep the replica loop available without leasing any upload jobs.
+            let _ = client
+                .status(
+                    proto::WorkerStatus::Paused,
+                    Some("no enabled Usenet upload account".into()),
+                )
+                .await;
+            let _parked = ParkGuard::enter(&updates.parked);
+            sleep_or_stop(timing.idle_poll, &stop).await;
             continue;
         }
         let avail = ctx.availability().await;

@@ -32,9 +32,20 @@ pub struct UsenetProfile {
     /// [`WorkerConfig::role_of`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<UsenetRole>,
+    /// Whether this account participates in transfers and checker probes.
+    /// Old configs did not have this switch, so they remain enabled.
+    #[serde(default = "default_enabled", skip_serializing_if = "is_enabled")]
+    pub enabled: bool,
     // No `poster` / `message_id_domain` here any more: every job posts under
     // a random identity (D32). Older config files that still contain those
     // keys load fine (unknown keys are ignored) and lose them on next save.
+}
+
+fn default_enabled() -> bool {
+    true
+}
+fn is_enabled(enabled: &bool) -> bool {
+    *enabled
 }
 
 fn full_usage() -> u8 {
@@ -123,6 +134,13 @@ pub struct CoordinatorSettings {
     pub consent_at: Option<i64>,
 }
 
+/// Checker profile selection. `None` uses the legacy role=checker profile;
+/// `Some(CheckerSettings { profile: None })` explicitly disables checking.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct CheckerSettings {
+    pub profile: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkerConfig {
     pub version: u32,
@@ -167,6 +185,9 @@ pub struct WorkerConfig {
     /// Automatically download and apply signed updates when idle (default: true).
     #[serde(default = "default_auto_update")]
     pub auto_update: bool,
+    /// `None` preserves the old role=checker selection behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checker: Option<CheckerSettings>,
 }
 
 fn default_auto_update() -> bool {
@@ -191,6 +212,7 @@ impl Default for WorkerConfig {
             obfuscation: ObfuscationConfig::default(),
             par2: Par2Config::default(),
             auto_update: true,
+            checker: None,
         }
     }
 }
@@ -300,7 +322,13 @@ impl WorkerConfig {
         if self.limits.max_concurrent_jobs == 0 || self.limits.max_concurrent_jobs > 8 {
             return inv("simultaneous transfers must be between 1 and 8".into());
         }
-        let checker_count = self.checker_profiles().count();
+        // Capacity validation counts configured legacy checker-role profiles,
+        // independently of the currently selected checker account.
+        let checker_count = self
+            .usenet_profiles
+            .iter()
+            .filter(|p| p.role == Some(UsenetRole::Checker))
+            .count();
         if checker_count > 1 {
             return inv("at most one Usenet checker account can be configured".into());
         }
@@ -403,16 +431,35 @@ impl WorkerConfig {
     }
 
     pub(crate) fn checker_profiles(&self) -> impl Iterator<Item = &UsenetProfile> {
-        self.usenet_profiles
-            .iter()
-            .filter(|p| p.role == Some(UsenetRole::Checker))
+        self.selected_checker_profile().into_iter()
+    }
+
+    /// Active checker choice, filtering stale names and profiles that no
+    /// longer have a readable role. This deliberately does not mutate config.
+    pub fn selected_checker_profile(&self) -> Option<&UsenetProfile> {
+        let candidate = match &self.checker {
+            None => self
+                .usenet_profiles
+                .iter()
+                .find(|p| p.role == Some(UsenetRole::Checker)),
+            Some(settings) => self
+                .usenet_profiles
+                .iter()
+                .find(|p| settings.profile.as_deref() == Some(p.name.as_str())),
+        }?;
+        if !candidate.enabled {
+            return None;
+        }
+        let role = self.role_of(candidate);
+        (role == Some(UsenetRole::Checker) || role.is_some_and(UsenetRole::downloads))
+            .then_some(candidate)
     }
 
     fn with_role(&self, f: fn(UsenetRole) -> bool, first: Option<&str>) -> Vec<&UsenetProfile> {
         let mut v: Vec<&UsenetProfile> = self
             .usenet_profiles
             .iter()
-            .filter(|p| self.role_of(p).is_some_and(f))
+            .filter(|p| p.enabled && self.role_of(p).is_some_and(f))
             .collect();
         v.sort_by_key(|p| Some(p.name.as_str()) != first);
         v
@@ -461,6 +508,7 @@ mod tests {
             segment_size: ByteSize(716_800),
             ca_pem: None,
             role: None,
+            enabled: true,
         }
     }
 
@@ -496,6 +544,60 @@ mod tests {
         assert_eq!(old.usenet_profiles[0].connections(), 8);
         assert!(old.accepts_hoster_links() && old.accepts_nzb_links());
         assert_eq!(old.source_profile().unwrap().name, "main");
+        assert!(old.usenet_profiles[0].enabled);
+        assert!(old.checker.is_none());
+    }
+
+    #[test]
+    fn checker_selection_distinguishes_legacy_disabled_and_stale_names() {
+        let mut c = WorkerConfig::default();
+        let mut legacy = profile();
+        legacy.name = "legacy".into();
+        legacy.role = Some(UsenetRole::Checker);
+        c.usenet_profiles.push(legacy);
+        let mut download = profile();
+        download.name = "download".into();
+        download.role = Some(UsenetRole::Download);
+        c.usenet_profiles.push(download);
+        assert_eq!(c.selected_checker_profile().unwrap().name, "legacy");
+
+        c.checker = Some(CheckerSettings {
+            profile: Some("download".into()),
+        });
+        assert_eq!(c.selected_checker_profile().unwrap().name, "download");
+        c.usenet_profiles[1].enabled = false;
+        assert!(c.selected_checker_profile().is_none());
+        assert!(c.download_profiles().is_empty());
+        c.usenet_profiles[1].enabled = true;
+        c.checker = Some(CheckerSettings {
+            profile: Some("removed-profile".into()),
+        });
+        assert!(c.selected_checker_profile().is_none());
+        assert_eq!(
+            c.checker.as_ref().unwrap().profile.as_deref(),
+            Some("removed-profile")
+        );
+        c.checker = Some(CheckerSettings { profile: None });
+        assert!(c.selected_checker_profile().is_none());
+
+        let json = serde_json::to_value(&c).unwrap();
+        assert_eq!(json["checker"], serde_json::json!({"profile": null}));
+        let round_trip: WorkerConfig = serde_json::from_value(json).unwrap();
+        assert!(round_trip.checker.is_some());
+        assert!(round_trip.selected_checker_profile().is_none());
+    }
+
+    #[test]
+    fn disabled_uploads_are_retained_but_not_active_or_capacity_qualified() {
+        let mut c = WorkerConfig::default();
+        let mut p = profile();
+        p.role = Some(UsenetRole::Upload);
+        p.enabled = false;
+        c.usenet_profiles.push(p);
+        assert!(c.upload_profiles().is_empty());
+        assert!(c.active_profile().is_none());
+        assert_eq!(c.usenet_profiles.len(), 1);
+        assert!(c.validate().is_ok());
     }
 
     #[test]

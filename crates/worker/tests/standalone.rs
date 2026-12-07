@@ -39,6 +39,7 @@ async fn env(schedule: schedule::SchedulePolicy) -> Env {
         segment_size: ByteSize(100_000),
         ca_pem: None,
         role: None,
+        enabled: true,
     });
     cfg.active_usenet_profile = Some("main".into());
     cfg.schedule = schedule;
@@ -531,6 +532,49 @@ async fn local_upload_needs_an_upload_account() {
         .start(Arc::new(ctx), job)
         .unwrap_err();
     assert!(matches!(err, WorkerError::NotConfigured(_)));
+}
+
+#[tokio::test]
+async fn coordinated_worker_leaves_jobs_queued_when_upload_accounts_are_disabled() {
+    use reborn_testkit::coordinator_mock::CoordinatorMock;
+    use reborn_worker::coordinated::{
+        CoordinatorClient, LoopTiming, UpdateHooks, run_loop_with_updates,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio_util::sync::CancellationToken;
+
+    let coordinator = CoordinatorMock::start().await;
+    coordinator.enqueue("https://hoster.example/queued");
+    let (_, token) = coordinator.register_worker("desktop");
+    let client = Arc::new(CoordinatorClient::new(&coordinator.url, Secret::new(token)).unwrap());
+    let mut e = env(Default::default()).await;
+    e.ctx.config.usenet_profiles[0].enabled = false;
+    let parked = Arc::new(AtomicBool::new(false));
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(run_loop_with_updates(
+        Arc::new(e.ctx),
+        client.clone(),
+        stop.clone(),
+        LoopTiming::default(),
+        None,
+        UpdateHooks {
+            parked: Some(parked.clone()),
+            ..Default::default()
+        },
+    ));
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !parked.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let overview = client.overview().await.unwrap();
+    assert_eq!(overview.jobs_pending, 1);
+    assert_eq!(overview.jobs_active, 0);
+    stop.cancel();
+    task.await.unwrap().unwrap();
 }
 
 #[tokio::test]

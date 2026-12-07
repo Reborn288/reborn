@@ -186,6 +186,8 @@ export interface Overview {
   update_status?: UpdateStatus;
   /** Usenet accounts and what each is used for. */
   usenet_accounts?: AccountView[];
+  /** Effective checker account, including legacy configurations. */
+  checker_profile?: string | null;
 }
 export type UsenetRole = "download" | "upload" | "both" | "checker";
 export type UpdateState =
@@ -219,6 +221,7 @@ export interface AccountView {
   role: UsenetRole | null;
   connections: number;
   ready: boolean;
+  enabled?: boolean;
 }
 export const MAX_USENET_ACCOUNTS = 5;
 export const roleUploads = (r: UsenetRole | null | undefined) => r === "upload" || r === "both";
@@ -238,6 +241,7 @@ export interface UsenetProfile {
   ca_pem?: string | null;
   /** What the account is for (absent in configs from before roles). */
   role?: UsenetRole | null;
+  enabled?: boolean;
 }
 export interface WorkerConfig {
   version: number;
@@ -253,6 +257,8 @@ export interface WorkerConfig {
   source_usenet_profile?: string | null;
   /** Upload account coordinator jobs post with; null: all of them. */
   collaborate_upload_profile?: string | null;
+  /** When absent, a legacy dedicated checker can still be used. */
+  checker?: { profile: string | null } | null;
 }
 export interface UsenetCheck {
   connected: boolean;
