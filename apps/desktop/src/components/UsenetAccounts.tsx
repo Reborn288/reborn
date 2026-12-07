@@ -100,18 +100,23 @@ export function UsenetAccounts({
         const missing = draftMissing(a.draft, a.kept || headless);
         const dedicated = a.role === "checker";
         const connectionLimit = dedicated ? 4 : undefined;
+        const accountName = a.draft.host.trim() || t("accounts.unnamed", { n: i + 1 });
+        const accountLabel = [accountName, a.draft.user.trim()].filter(Boolean).join(" · ");
         return (
           <div key={a.name} className="rounded-xl border border-line bg-field/40">
             <div className="flex flex-wrap items-center gap-2 p-3">
-              <button type="button" aria-expanded={a.open} onClick={() => set(a.name, { open: !a.open })} className="flex min-w-0 flex-1 items-center gap-2 text-left">
-                <ChevronDown size={15} className={`shrink-0 text-muted transition-transform ${a.open ? "rotate-180" : ""}`} />
-                <span className="min-w-0">
-                  <span className="block truncate text-sm font-medium">{a.draft.host.trim() || t("accounts.unnamed", { n: i + 1 })}</span>
-                  <span className={`block text-xs ${missing ? "text-amber-600 dark:text-amber-400" : "text-muted"}`}>
-                    {!a.enabled ? t("accounts.disabled") : missing ? t("accounts.missing") : t("accounts.summary", { user: a.draft.user, n: Math.min(connectionLimit ?? Infinity, effectiveConnections(a.draft.conns, a.draft.percent)) })}
+              <div className="flex min-w-0 flex-1 basis-48 items-center gap-2">
+                <button type="button" aria-expanded={a.open} onClick={() => set(a.name, { open: !a.open })} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                  <ChevronDown size={15} className={`shrink-0 text-muted transition-transform ${a.open ? "rotate-180" : ""}`} />
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium">{accountName}</span>
+                    <span className={`block text-xs ${missing ? "text-amber-600 dark:text-amber-400" : "text-muted"}`}>
+                      {!a.enabled ? t("accounts.disabled") : missing ? t("accounts.missing") : t("accounts.summary", { user: a.draft.user, n: Math.min(connectionLimit ?? Infinity, effectiveConnections(a.draft.conns, a.draft.percent)) })}
+                    </span>
                   </span>
-                </span>
-              </button>
+                </button>
+                <Switch checked={a.enabled} onChange={(enabled) => set(a.name, { enabled })} label={t("accounts.enabled", { account: accountLabel })} hideLabel />
+              </div>
               {dedicated ? <span className="text-xs text-muted">{t("checker.tab")}</span> : <div role="radiogroup" aria-label={t("accounts.role")} className="flex shrink-0 rounded-lg border border-line bg-card p-0.5">
                 {roles.map(({ role, icon: Icon }) => (
                   <button
@@ -131,7 +136,6 @@ export function UsenetAccounts({
             </div>
             {a.open && (
               <div className="fade-in space-y-3 border-t border-line p-3">
-                <Switch checked={a.enabled} onChange={(enabled) => set(a.name, { enabled })} label={t("accounts.enabled")} />
                 <UsenetForm value={a.draft} onChange={(draft) => set(a.name, { draft })} passKept={a.kept} showGroup={roleUploads(a.role)} hidePassword={headless} connectionLimit={connectionLimit} />
                 {headless && onRecheck && <EnvSecretHelp name={`REBORN_USENET_${a.name.replaceAll("-", "_").toUpperCase()}_PASSWORD_FILE`} onRecheck={onRecheck} />}
                 <div className="flex justify-end gap-2">

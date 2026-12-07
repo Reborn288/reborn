@@ -95,7 +95,7 @@ const es = {
     sourceHint: "Se descarga con tus cuentas Usenet de descarga (abajo) o, si no tienes, con la de subida.",
     unnamed: "Cuenta {{n}}", missing: "Faltan datos", summary: "{{user}} · {{n}} conexiones",
     role: "Uso de la cuenta",
-    enabled: "Cuenta activa", disabled: "Desactivada",
+    enabled: "Cuenta activa {{account}}", disabled: "Desactivada",
     roles: { download: "Descarga", upload: "Subida", both: "Ambas" },
     roleHint: {
       download: "Para descargar desde Usenet",
@@ -339,7 +339,7 @@ const en: typeof es = {
     sourceHint: "Downloads use your download accounts (below) or, without one, the upload account.",
     unnamed: "Account {{n}}", missing: "Details missing", summary: "{{user}} · {{n}} connections",
     role: "Account use",
-    enabled: "Account enabled", disabled: "Disabled",
+    enabled: "Account enabled {{account}}", disabled: "Disabled",
     roles: { download: "Download", upload: "Upload", both: "Both" },
     roleHint: {
       download: "To download from Usenet",

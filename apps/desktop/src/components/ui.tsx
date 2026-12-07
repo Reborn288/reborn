@@ -94,10 +94,10 @@ export function PasswordInput(props: InputHTMLAttributes<HTMLInputElement>) {
   );
 }
 
-export function Switch({ checked, onChange, label, hint }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
+export function Switch({ checked, onChange, label, hint, hideLabel = false }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string; hideLabel?: boolean }) {
   return (
     <label className="flex cursor-pointer items-center justify-between gap-4">
-      <span>
+      <span className={hideLabel ? "sr-only" : undefined}>
         <span className="block text-sm font-medium">{label}</span>
         {hint && <span className="block text-xs text-muted">{hint}</span>}
       </span>
