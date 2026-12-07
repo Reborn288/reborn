@@ -58,6 +58,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   if (!cfg) return null;
   const checkerAccounts = accounts.filter((a) => a.enabled && (roleDownloads(a.role) || a.role === "checker"));
   const checkerProfile = checkerAccounts.find((a) => a.name === checker)?.name ?? null;
+  const savedAccountNames = new Set(cfg.usenet_profiles.map((p) => p.name));
 
   function build(): WorkerConfig {
     const { profiles, active, source: src } = profilesFrom(accounts, cfg!);
@@ -97,6 +98,41 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     usenetRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     setMsg({ tone: "bad", text: t(problem) });
     return false;
+  }
+
+  async function setAccountEnabled(name: string, enabled: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setMsg(null);
+    function syncAccount(current: WorkerConfig) {
+      const saved = current.usenet_profiles.find((p) => p.name === name);
+      setCfg(current);
+      if (saved) {
+        setAccounts((drafts) => drafts.map((a) => a.name === name ? { ...a, enabled: saved.enabled !== false } : a));
+      }
+    }
+    try {
+      const current = await ipc.getConfig();
+      if (!current.usenet_profiles.some((p) => p.name === name)) {
+        syncAccount(current);
+        setMsg({ tone: "bad", text: t("accounts.toggleMissing") });
+        return;
+      }
+      const next = {
+        ...current,
+        usenet_profiles: current.usenet_profiles.map((p) => p.name === name ? { ...p, enabled } : p),
+      };
+      await ipc.saveConfig(next, true);
+      syncAccount(next);
+      setMsg({ tone: "good", text: t(enabled ? "accounts.enabledSaved" : "accounts.disabledSaved") });
+    } catch (e) {
+      // Reload the persisted flag if saving succeeded but restarting the worker failed.
+      await ipc.getConfig().then(syncAccount).catch(() => {});
+      setMsg({ tone: "bad", text: t(`err.${explain(e).key}`) });
+    } finally {
+      setBusy(false);
+    }
+    void onRecheck().catch(() => {});
   }
 
   async function save() {
@@ -194,7 +230,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
         <div ref={usenetRef}>
           <Section title={t("accounts.title")} icon={<Server size={16} />}>
             <p className="text-xs text-muted">{t("accounts.text")}</p>
-            <UsenetAccounts value={accounts} onChange={setAccounts} onTest={(a) => test(a)} busy={busy} headless={headless} onRecheck={onRecheck} />
+            <UsenetAccounts value={accounts} onChange={setAccounts} onTest={(a) => test(a)} onToggle={setAccountEnabled} savedNames={savedAccountNames} busy={busy} headless={headless} onRecheck={onRecheck} />
           </Section>
         </div>
 

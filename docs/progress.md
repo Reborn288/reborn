@@ -46,6 +46,7 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 >   de descarga o la principal de subida. Los trabajos terminan al confirmar
 >   la publicación de sus segmentos. En **Ajustes**, cada cuenta se puede
 >   desactivar y reactivar conservando su configuración y sus credenciales.
+>   El interruptor de la fila guarda ese cambio al instante.
 >   Al final de Ajustes, el selector **Comprobador** permite elegir una cuenta
 >   activa de descarga o de ambos roles para comprobar Omicron en segundo plano.
 >   Sigue admitiéndose una cuenta de lectura dedicada ya configurada o creada

@@ -76,6 +76,8 @@ export function UsenetAccounts({
   value,
   onChange,
   onTest,
+  onToggle,
+  savedNames,
   busy,
   headless = false,
   onRecheck,
@@ -83,6 +85,8 @@ export function UsenetAccounts({
   value: AccountDraft[];
   onChange: (v: AccountDraft[]) => void;
   onTest: (a: AccountDraft) => void;
+  onToggle: (name: string, enabled: boolean) => void;
+  savedNames: ReadonlySet<string>;
   busy?: boolean;
   /** Web without keyring: each password is read from a file instead. */
   headless?: boolean;
@@ -115,7 +119,7 @@ export function UsenetAccounts({
                     </span>
                   </span>
                 </button>
-                <Switch checked={a.enabled} onChange={(enabled) => set(a.name, { enabled })} label={t("accounts.enabled", { account: accountLabel })} hideLabel />
+                <Switch checked={a.enabled} onChange={(enabled) => onToggle(a.name, enabled)} label={t("accounts.enabled", { account: accountLabel })} hint={savedNames.has(a.name) ? undefined : t("accounts.saveBeforeToggle")} disabled={busy || !savedNames.has(a.name)} hideLabel />
               </div>
               {dedicated ? <span className="text-xs text-muted">{t("checker.tab")}</span> : <div role="radiogroup" aria-label={t("accounts.role")} className="flex shrink-0 rounded-lg border border-line bg-card p-0.5">
                 {roles.map(({ role, icon: Icon }) => (

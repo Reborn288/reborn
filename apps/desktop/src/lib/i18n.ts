@@ -96,6 +96,9 @@ const es = {
     unnamed: "Cuenta {{n}}", missing: "Faltan datos", summary: "{{user}} · {{n}} conexiones",
     role: "Uso de la cuenta",
     enabled: "Cuenta activa {{account}}", disabled: "Desactivada",
+    enabledSaved: "Cuenta activada", disabledSaved: "Cuenta desactivada",
+    toggleMissing: "La cuenta ya no está en la configuración.",
+    saveBeforeToggle: "Guarda la cuenta para poder cambiar su estado.",
     roles: { download: "Descarga", upload: "Subida", both: "Ambas" },
     roleHint: {
       download: "Para descargar desde Usenet",
@@ -340,6 +343,9 @@ const en: typeof es = {
     unnamed: "Account {{n}}", missing: "Details missing", summary: "{{user}} · {{n}} connections",
     role: "Account use",
     enabled: "Account enabled {{account}}", disabled: "Disabled",
+    enabledSaved: "Account enabled", disabledSaved: "Account disabled",
+    toggleMissing: "This account is no longer in the configuration.",
+    saveBeforeToggle: "Save the account before changing its status.",
     roles: { download: "Download", upload: "Upload", both: "Both" },
     roleHint: {
       download: "To download from Usenet",
