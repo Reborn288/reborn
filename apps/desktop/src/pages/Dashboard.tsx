@@ -26,6 +26,31 @@ function useSpeeds(ov: Overview) {
   return speed;
 }
 
+/** Upload speed of each account that posts, when there is more than one. */
+function useAccountSpeeds(ov: Overview) {
+  const last = useRef<{ t: number; by: Record<string, number> } | null>(null);
+  const [speeds, setSpeeds] = useState<Record<string, number>>({});
+  const accounts = (ov.usenet_accounts ?? []).filter((a) => a.enabled !== false && roleUploads(a.role) && a.bytes_up_total !== undefined);
+  const key = accounts.map((a) => `${a.name}:${a.bytes_up_total}`).join("|");
+  useEffect(() => {
+    const now = performance.now();
+    const by = Object.fromEntries(accounts.map((a) => [a.name, a.bytes_up_total ?? 0]));
+    const prev = last.current;
+    last.current = { t: now, by };
+    if (!prev) return;
+    const dt = (now - prev.t) / 1000;
+    if (dt <= 0.2) return;
+    setSpeeds((s) => Object.fromEntries(Object.entries(by).map(([name, total]) => {
+      const v = Math.max(0, (total - (prev.by[name] ?? total)) / dt);
+      return [name, (s[name] ?? v) * 0.4 + v * 0.6];
+    })));
+  }, [key]);
+  // labelled by provider (`news.vipernews.com` → vipernews) to fit the tile;
+  // by profile name when two share a server
+  const label = (a: (typeof accounts)[number]) => (accounts.filter((b) => b.host === a.host).length > 1 ? a.name : a.host.replace(/^(news|reader|nntp)\d*\./i, "").replace(/\.[a-z]+$/i, ""));
+  return accounts.length > 1 ? accounts.map((a) => ({ name: a.name, label: label(a), speed: speeds[a.name] ?? 0 })) : [];
+}
+
 function stateOf(ov: Overview, up: number): State {
   if (ov.worker_error && !ov.worker_running) return "problem";
   if (ov.usage.manual_pause) return "paused";
@@ -75,6 +100,7 @@ function useWhy(ov: Overview) {
 export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview; onSettings: (focus?: FixTarget) => void; onChanged: () => Promise<unknown> }) {
   const { t } = useTranslation();
   const speed = useSpeeds(ov);
+  const perAccount = useAccountSpeeds(ov);
   const state = stateOf(ov, speed.up);
   const [busy, setBusy] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -290,7 +316,22 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
       )}
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat icon={<ArrowUp size={15} />} label={t("dash.up")} value={formatSpeed(speed.up)} accent />
+        <Stat
+          icon={<ArrowUp size={15} />}
+          label={t("dash.up")}
+          value={formatSpeed(speed.up)}
+          accent
+          detail={perAccount.length > 0 && (
+            <ul className="mt-1 space-y-0.5 text-[11px] leading-tight text-muted" aria-label={t("dash.upByAccount")}>
+              {perAccount.map((a) => (
+                <li key={a.name} className="flex justify-between gap-2">
+                  <span className="truncate" title={a.name}>{a.label}</span>
+                  <span className="shrink-0 tabular-nums">{formatSpeed(a.speed)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        />
         <Stat icon={<ArrowDown size={15} />} label={t("dash.down")} value={formatSpeed(speed.down)} />
         <Stat icon={<Radio size={15} />} label={t("dash.today")} value={formatBytes(ov.usage.uploaded_today)} />
         <Stat icon={<Plug size={15} />} label={t("dash.conns")} value={`${ov.connections_open}`} sub={t("dash.connsOf", { max: ov.connections_max })} />
@@ -303,7 +344,7 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
   );
 }
 
-function Stat({ icon, label, value, sub, accent }: { icon: React.ReactNode; label: string; value: string; sub?: string; accent?: boolean }) {
+function Stat({ icon, label, value, sub, accent, detail }: { icon: React.ReactNode; label: string; value: string; sub?: string; accent?: boolean; detail?: React.ReactNode }) {
   return (
     <div className="rounded-2xl border border-line bg-card px-4 py-3.5 shadow-card">
       <div className={`flex items-center gap-1.5 text-xs font-medium ${accent ? "text-violet-600 dark:text-violet-400" : "text-muted"}`}>
@@ -314,6 +355,7 @@ function Stat({ icon, label, value, sub, accent }: { icon: React.ReactNode; labe
         {value}
         {sub && <span className="ml-1 text-xs font-normal text-muted">{sub}</span>}
       </div>
+      {detail}
     </div>
   );
 }

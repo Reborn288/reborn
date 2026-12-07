@@ -720,6 +720,11 @@ async fn local_uploads_have_their_own_pause() {
     assert!(uploads.wait_idle(Duration::from_secs(30)).await);
     let view = uploads.list().into_iter().find(|u| u.id == first).unwrap();
     assert_eq!(view.state, LocalUploadState::Done, "{:?}", view.error);
+    // what was posted is counted for its account (per-account speed)
+    let account = ctx.config.upload_profiles()[0].clone();
+    let key = reborn_transfer::account_key(&account.host, account.username.as_deref());
+    assert!(ctx.limits.uploaded_by(&key) >= 1_000_000);
+    assert_eq!(ctx.limits.uploaded_by(&key), ctx.limits.upload.total());
     ctx.scheduler.lock().await.set_manual_pause(false);
 
     // Its own pause holds it (set while queued, before any article), and

@@ -18,6 +18,7 @@ export function installMocks() {
   let paused = forced === "paused";
   let running = forced !== "stopped" && forced !== "problem";
   let up = 0;
+  const upBy: Record<string, number> = {};
   let down = 0;
   let sinceReset = forced === "cap" ? 500e9 : 120e9;
   const nicks = ["marta_ul", "kiko88", null, "n0va", "lince", "pixel", "otto", null, "rayo", "bea_up"];
@@ -69,8 +70,15 @@ export function installMocks() {
           ? p.name === checker.profile && (roleDownloads(p.role) || p.role === "checker")
           : p.role === "checker");
         const active = running && destination && !paused && (!forced || (forced === "cap" && sinceReset === 0));
+        // per-account split of what is posted (by connections, with drift)
+        const posters = enabled.filter((p) => roleUploads(p.role));
+        const conns = (p: (typeof profiles)[number]) => Math.max(1, Math.floor((p.max_connections * p.usage_percent) / 100));
         if (active) {
-          up += 38e6 * 2 + Math.sin(el) * 3e6;
+          const step = 38e6 * 2 + Math.sin(el) * 3e6;
+          const weights = posters.map((p, i) => conns(p) * (1 + 0.25 * Math.sin(el / 3 + i * 2)));
+          const sum = weights.reduce((a, b) => a + b, 0) || 1;
+          posters.forEach((p, i) => { upBy[p.name] = (upBy[p.name] ?? 0) + (step * weights[i]) / sum; });
+          up += step;
           down += 40e6 * 2;
         }
         const total = 4.7e9;
@@ -88,7 +96,8 @@ export function installMocks() {
           app_version: "0.1.21", update_available: null, update_required_version: null,
           checker_profile: checkerProfile?.name ?? null,
           usenet_accounts: profiles.map((p) => ({
-            name: p.name, host: p.host, role: p.role ?? null, enabled: p.enabled !== false, connections: Math.max(1, Math.floor((p.max_connections * p.usage_percent) / 100)), ready: true,
+            name: p.name, host: p.host, role: p.role ?? null, enabled: p.enabled !== false, connections: conns(p), ready: true,
+            bytes_up_total: Math.round(upBy[p.name] ?? 0),
           })),
           status: {
             last_error: null, coordinator_last_contact: now - 20, coordinator_unreachable_since: null, lease_expires_at: now + 240,

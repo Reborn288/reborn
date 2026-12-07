@@ -415,6 +415,10 @@ impl LocalService {
                     role: ctx.config.role_of(p),
                     enabled: p.enabled,
                     connections: p.connections(),
+                    bytes_up_total: ctx.limits.uploaded_by(&reborn_transfer::account_key(
+                        &p.host,
+                        p.username.as_deref(),
+                    )),
                     ready: p.username.is_none()
                         || matches!(
                             ctx.secrets.get(&names::usenet_password(&p.name)),
@@ -714,6 +718,8 @@ struct AccountView {
     enabled: bool,
     /// Connections the app opens on it.
     connections: usize,
+    /// Bytes posted through it since the worker started (per-account speed).
+    bytes_up_total: u64,
     /// Password stored (or not needed).
     ready: bool,
 }

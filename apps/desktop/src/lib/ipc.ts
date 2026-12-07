@@ -222,6 +222,8 @@ export interface AccountView {
   connections: number;
   ready: boolean;
   enabled?: boolean;
+  /** Bytes posted through this account since the worker started. */
+  bytes_up_total?: number;
 }
 export const MAX_USENET_ACCOUNTS = 5;
 export const roleUploads = (r: UsenetRole | null | undefined) => r === "upload" || r === "both";
