@@ -255,13 +255,18 @@ impl WorkerContext {
         supervisor.abort();
         self.settle_accounting(&progress, &accounted, started, result.is_ok())
             .await;
-        let outcome = result?;
+        let mut outcome = result?;
         let dir = self.output_dir();
+        let manifest_path = export_manifest(&dir, &job.title, &mut outcome.manifest)?;
+        // A resumed job rebuilds the NZB from the same confirmed articles.
+        // Keep its timestamp stable so the coordinator accepts a replay.
+        for file in &mut outcome.nzb.files {
+            file.date = outcome.manifest.created_at;
+        }
         let xml = outcome
             .nzb
             .to_xml()
             .map_err(|e| WorkerError::Other(e.to_string()))?;
-        let manifest_path = export_manifest(&dir, &job.title, &job_id, &outcome.manifest)?;
         Ok(LocalJobResult {
             job_id,
             manifest_path,
@@ -282,27 +287,33 @@ fn manifest_paths(dir: &Path, title: &str, job_id: &str) -> [PathBuf; 2] {
     ]
 }
 
-fn owns_manifest(path: &Path, job_id: &str) -> bool {
+fn owned_manifest(path: &Path, job_id: &str) -> Option<Manifest> {
     std::fs::read(path)
         .ok()
         .and_then(|data| serde_json::from_slice::<Manifest>(&data).ok())
-        .is_some_and(|manifest| manifest.job_id == job_id)
+        .filter(|manifest| manifest.job_id == job_id)
 }
 
 fn export_manifest(
     dir: &Path,
     title: &str,
-    job_id: &str,
-    manifest: &Manifest,
+    manifest: &mut Manifest,
 ) -> Result<PathBuf, WorkerError> {
     static EXPORT: Mutex<()> = Mutex::new(());
     let _guard = EXPORT.lock().unwrap();
-    let paths = manifest_paths(dir, title, job_id);
-    let path = paths
+    let paths = manifest_paths(dir, title, &manifest.job_id);
+    let previous = paths
         .iter()
-        .find(|path| owns_manifest(path, job_id))
-        .or_else(|| paths.iter().find(|path| !path.exists()))
-        .ok_or_else(|| invalid("local upload manifest name already in use"))?;
+        .find_map(|path| owned_manifest(path, &manifest.job_id).map(|previous| (path, previous)));
+    let path = if let Some((path, previous)) = previous {
+        manifest.created_at = previous.created_at;
+        path
+    } else {
+        paths
+            .iter()
+            .find(|path| !path.exists())
+            .ok_or_else(|| invalid("local upload manifest name already in use"))?
+    };
     write_private(path, &serde_json::to_vec_pretty(manifest).unwrap())?;
     Ok(path.clone())
 }
@@ -504,7 +515,7 @@ async fn run_queued(
     if let Ok(Some(client)) = &client {
         let already_posted = manifest_paths(&ctx.output_dir(), &job.title, expected_id)
             .iter()
-            .any(|path| owns_manifest(path, expected_id));
+            .any(|path| owned_manifest(path, expected_id).is_some());
         if !already_posted {
             let check = tokio::select! {
                 biased;
@@ -1077,37 +1088,21 @@ mod tests {
     #[test]
     fn export_keeps_other_jobs_files() {
         let dir = tempfile::tempdir().unwrap();
-        let m = |job: &str| Manifest {
+        let m = |job: &str, created_at| Manifest {
             format: reborn_transfer::naming::MANIFEST_FORMAT.into(),
             job_id: job.into(),
-            created_at: 0,
+            created_at,
             files: vec![],
         };
-        let m1 = export_manifest(
-            dir.path(),
-            "Film: (2020)",
-            "aaaaaaaaaaaa",
-            &m("aaaaaaaaaaaa"),
-        )
-        .unwrap();
+        let m1 = export_manifest(dir.path(), "Film: (2020)", &mut m("aaaaaaaaaaaa", 100)).unwrap();
         assert_eq!(m1.file_name().unwrap(), "Film_ (2020).manifest.json");
-        // the same job overwrites its own files
-        let again = export_manifest(
-            dir.path(),
-            "Film: (2020)",
-            "aaaaaaaaaaaa",
-            &m("aaaaaaaaaaaa"),
-        )
-        .unwrap();
+        // The same job keeps both the manifest path and the publication timestamp.
+        let mut replay = m("aaaaaaaaaaaa", 200);
+        let again = export_manifest(dir.path(), "Film: (2020)", &mut replay).unwrap();
         assert_eq!(again, m1);
+        assert_eq!(replay.created_at, 100);
         // another job with the same title gets its own name
-        let m2 = export_manifest(
-            dir.path(),
-            "Film: (2020)",
-            "bbbbbbbbbbbb",
-            &m("bbbbbbbbbbbb"),
-        )
-        .unwrap();
+        let m2 = export_manifest(dir.path(), "Film: (2020)", &mut m("bbbbbbbbbbbb", 200)).unwrap();
         assert_eq!(
             m2.file_name().unwrap(),
             "Film_ (2020) [bbbbbbbb].manifest.json"
