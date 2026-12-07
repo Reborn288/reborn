@@ -5,11 +5,11 @@
 // output folder. The NZB stays in memory and can be copied if not delivered.
 // When joined, supported metadata is shared after duplicate checking.
 import { AlertTriangle, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, KeyRound, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Notice, Section } from "../components/ui";
 import type { FixTarget } from "../lib/errors";
-import { formatBytes, ipc, pickPaths, roleUploads, uploadRenamer as api, uploads, type LocalUpload, type LocalUploadState, type Overview, type RenamerState, type ScanMode, type UsenetProfile } from "../lib/ipc";
+import { formatBytes, ipc, onFileDrop, pickPaths, roleUploads, uploadRenamer as api, uploads, type LocalUpload, type LocalUploadState, type Overview, type RenamerState, type ScanMode, type UsenetProfile } from "../lib/ipc";
 import { cx, errorText, ItemSheet, matchLine, StatusBadge, techLine, useProblem } from "./MediaRenamer";
 
 const ACCOUNT_KEY = "reborn.upload.account";
@@ -95,7 +95,10 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
 
   async function add(directory: boolean) {
     const paths = await pickPaths(directory).catch(() => null);
-    if (!paths?.length) return;
+    if (paths?.length) await addPaths(paths);
+  }
+
+  async function addPaths(paths: string[]) {
     await run("scan", async () => {
       const s = await api.scan(paths, mode);
       const ids = s.items.filter((i) => !i.chosen).map((i) => i.id);
@@ -123,6 +126,15 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
       return r.state;
     });
   }
+
+  // Files or folders dragged from Finder/Explorer onto the window. Ignored
+  // while another action runs, like the buttons, which are disabled then.
+  const [dragging, setDragging] = useState(false);
+  const dropRef = useRef<(paths: string[]) => void>(() => {});
+  dropRef.current = (paths) => {
+    if (!busy) void addPaths(paths);
+  };
+  useEffect(() => onFileDrop({ hover: setDragging, drop: (p) => dropRef.current(p) }), []);
 
   if (!st) return null;
   const noKeys = !st.keys.tmdb && !st.keys.tvdb;
@@ -225,13 +237,18 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
       )}
 
       {items.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 rounded-2xl border border-dashed border-line px-6 py-12 text-center">
+        <div
+          className={cx(
+            "flex flex-col items-center gap-2 rounded-2xl border border-dashed px-6 py-12 text-center transition-colors",
+            dragging ? "border-violet-500 bg-violet-50 dark:bg-violet-950/30" : "border-line",
+          )}
+        >
           <UploadCloud size={28} className="text-violet-500" />
           <p className="text-sm font-medium">{t("upload.empty")}</p>
           <p className="max-w-md text-xs text-muted">{t("upload.emptyHint")}</p>
         </div>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-line bg-card shadow-card">
+        <div className={cx("overflow-hidden rounded-2xl border bg-card shadow-card transition-colors", dragging ? "border-violet-500 ring-2 ring-violet-500/30" : "border-line")}>
           <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2.5 text-xs">
             <button type="button" className="font-medium text-violet-600 hover:underline dark:text-violet-400" onClick={() => setSelected(new Set(readyIds))}>
               {t("renamer.selectReady")}

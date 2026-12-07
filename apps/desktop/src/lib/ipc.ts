@@ -464,6 +464,35 @@ export const uploads = {
   nzb: (id: string) => call<string | null>("up_nzb", { id }),
 };
 
+/**
+ * Files or folders dragged from the OS onto the window (Tauri's native
+ * drag-drop: the webview gets real paths, which HTML5 `drop` never exposes).
+ * `hover` reports whether something is being dragged over the window.
+ * Returns the unsubscribe function; a no-op in the browser build.
+ */
+export function onFileDrop(handlers: { hover: (over: boolean) => void; drop: (paths: string[]) => void }): () => void {
+  if (isWeb()) return () => {};
+  let unlisten: (() => void) | null = null;
+  let cancelled = false;
+  void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
+    getCurrentWebview()
+      .onDragDropEvent((e) => {
+        const p = e.payload;
+        if (p.type === "enter" || p.type === "over") handlers.hover(true);
+        else if (p.type === "leave") handlers.hover(false);
+        else if (p.type === "drop") {
+          handlers.hover(false);
+          if (p.paths.length) handlers.drop(p.paths);
+        }
+      })
+      .then((u) => (cancelled ? u() : (unlisten = u))),
+  );
+  return () => {
+    cancelled = true;
+    unlisten?.();
+  };
+}
+
 /** Native file/folder picker (tauri-plugin-dialog). `null` = cancelled. */
 export async function pickPaths(directory: boolean, multiple = true): Promise<string[] | null> {
   if (isWeb()) return null;
