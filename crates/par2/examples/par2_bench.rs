@@ -2,7 +2,9 @@
 //!
 //! `par2_bench <file_bytes> <segment_bytes> <chunk_bytes> <redundancy%> [max_ram_bytes]`
 //!
-//! Feeds a deterministic pseudo-random stream and prints MiB/s plus an
+//! Feeds a deterministic pseudo-random stream (pre-generated, so only the
+//! encoder is timed: wall clock from the first push to `finish`) and prints
+//! MiB/s plus an
 //! FNV-1a fingerprint of every generated volume, so two builds can be
 //! compared for bit-identical output.
 
@@ -20,6 +22,9 @@ fn fill(state: &mut u64, buf: &mut [u8]) {
     }
 }
 
+/// Distinct pre-generated chunks, fed cyclically.
+const POOL_CHUNKS: usize = 61;
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let num = |i: usize| a.get(i).and_then(|s| s.parse::<u64>().ok());
@@ -36,21 +41,28 @@ fn main() {
         return;
     };
     let plan = enc.plan();
+    // Pre-generate the input outside the timed region: the encoder works in
+    // the background while the caller keeps feeding, so generation time
+    // cannot simply be subtracted from the wall clock.
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let pool: Vec<Bytes> = (0..POOL_CHUNKS)
+        .map(|_| {
+            let mut buf = vec![0u8; chunk.min(size) as usize];
+            fill(&mut state, &mut buf);
+            Bytes::from(buf)
+        })
+        .collect();
     let mut left = size;
-    let mut gen_secs = 0f64;
+    let mut i = 0usize;
     let t0 = Instant::now();
     while left > 0 {
         let n = left.min(chunk) as usize;
-        let g = Instant::now();
-        let mut buf = vec![0u8; n];
-        fill(&mut state, &mut buf);
-        gen_secs += g.elapsed().as_secs_f64();
-        enc.push_bytes(Bytes::from(buf));
+        enc.push_bytes(pool[i % POOL_CHUNKS].slice(..n));
         left -= n as u64;
+        i += 1;
     }
     let vols = enc.finish().expect("finish");
-    let secs = t0.elapsed().as_secs_f64() - gen_secs;
+    let secs = t0.elapsed().as_secs_f64();
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let mut total = 0u64;
     for v in &vols {

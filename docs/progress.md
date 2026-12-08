@@ -12,10 +12,11 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > AES-GCM por software. El codificador PAR2 aplica ahora las entradas por lotes
 > y el cliente TLS deja de ofrecer AES-GCM en TLS 1.3 cuando no hay AES por
 > hardware. `cargo run --release -p reborn-par2 --example par2_bench` (1,5 GiB,
-> 57 slices de recuperación): 11,2 → 29 MiB/s en la Pi con el worker en marcha
-> y 131 → 153 MiB/s en un Neoverse-N1 de 2 núcleos, con huella de salida
-> idéntica en diez geometrías. La subida real de la Pi pasó de ~100-145 Mbps a
-> ~230-255 Mbps sostenidos. **Pendiente**: medir en x86_64 (AVX2) y validar las
+> 57 slices de recuperación, reloj real del codificador): ~14 → 28-49 MiB/s en
+> la Pi (con el worker en marcha, medida ruidosa), 131 → 149 MiB/s en un
+> Neoverse-N1 de 2 núcleos y 199 → 550 MiB/s en un i7-9750H (AVX2, 8 hilos),
+> con huella de salida idéntica en aarch64 y x86_64. La subida real de la Pi
+> pasó de ~100-145 Mbps a ~230-255 Mbps sostenidos. **Pendiente**: validar las
 > `.par2` generadas con `par2cmdline` (el test de interoperabilidad se salta si
 > `par2` no está instalado).
 
