@@ -276,7 +276,8 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
                     })
                   }
                 />
-                <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setOpenId(it.id)}>
+                <div className="min-w-0 flex-1">
+                <button type="button" className="w-full text-left" onClick={() => setOpenId(it.id)}>
                   <div className="flex items-center gap-2">
                     {it.kind === "tv" ? <Tv size={14} className="shrink-0 text-muted" /> : <Clapperboard size={14} className="shrink-0 text-muted" />}
                     <span className="truncate text-[13px] text-muted" title={it.original}>
@@ -302,6 +303,10 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
                     </div>
                   )}
                 </button>
+                {it.problem === "no_language" && (
+                  <LanguageInput disabled={!!busy} onSave={(langs) => run("languages", () => api.setLanguages(it.id, langs))} />
+                )}
+                </div>
               </li>
             ))}
           </ul>
@@ -323,6 +328,33 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         }}
       />
     </div>
+  );
+}
+
+/** Audio languages typed by hand when they could not be detected. */
+function LanguageInput({ disabled, onSave }: { disabled: boolean; onSave: (languages: string[]) => void }) {
+  const { t } = useTranslation();
+  const [value, setValue] = useState("");
+  const langs = value.split(/[,;\s]+/).filter(Boolean);
+  return (
+    <form
+      className="mt-2 flex items-center gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (langs.length) onSave(langs);
+      }}
+    >
+      <input
+        className="h-8 w-48 rounded-md border border-line bg-field px-2 text-[13px]"
+        placeholder={t("upload.languagesPlaceholder")}
+        aria-label={t("upload.languages")}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+      />
+      <Button type="submit" variant="secondary" className="h-8 px-3 text-xs" disabled={disabled || !langs.length}>
+        {t("upload.setLanguages")}
+      </Button>
+    </form>
   );
 }
 

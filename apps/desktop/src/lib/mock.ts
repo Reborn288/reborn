@@ -50,7 +50,7 @@ export function installMocks() {
   // «Renombrador multimedia»: a small in-memory session with sample items;
   // the «Subir» tab has its own list (`scope: "upload"`).
   const mr = renamerMock();
-  const mrUpload = renamerMock();
+  const mrUpload = renamerMock(true);
   const uploadsMock = uploadMock(mrUpload, () => joined, q.get("upload"));
   const t0 = Date.now();
   mockIPC((cmd, args) => {
@@ -136,7 +136,7 @@ export function installMocks() {
   });
 }
 
-function renamerMock() {
+function renamerMock(upload = false) {
   type Item = Record<string, unknown> & { id: number; status: string; proposed: string | null; original: string };
   const det = (v: string, a: string) => ({ source: "native", video_format: v, resolution: v === "2160p" ? "3840x2160" : "1920x1080", video_codec: "h265", hdr: v === "2160p" ? "HDR10" : "", audio: [{ codec: a, channels: "6ch", language: "spa" }], size: 4.2e9 });
   const cand = (id: string, title: string, year: number, score: number, kind = "movie") => ({ provider: kind === "tv" ? "tvdb" : "tmdb", kind, id, title, original_title: title, year, overview: "", has_poster: true, score, tmdb_id: kind === "tv" ? "" : id, tvdb_id: kind === "tv" ? id : "", release_date: `${year}-01-01` });
@@ -167,12 +167,25 @@ function renamerMock() {
   return (cmd: string, a: Record<string, unknown>) => {
     switch (cmd) {
       case "plugin:dialog|open": return ["/Users/demo/Descargas"];
-      case "mr_scan": if (!items.length) items = sample(); return state();
+      case "mr_scan":
+        if (!items.length) {
+          items = sample();
+          // «Subir»: a file whose audio language is unknown must be typed in
+          if (upload)
+            items.push({ id: 5, kind: "movie", folder: "/Users/demo/Descargas", original: "Colision.2026.2160p.mkv", proposed: "Colisión (2026) [tmdbid=1571955] 4k HDR10 [Atmos] [6ch] (h265).mkv", moves: [], title: "Colisión", year: 2026, season: -1, episodes: [], details: { ...det("2160p", "EAC3"), audio: [{ codec: "EAC3", channels: "6ch", language: "" }] }, candidates: [], chosen: cand("1571955", "Colisión", 2026, 1), auto_chosen: true, status: "error", problem: "no_language" });
+        }
+        return state();
       case "mr_clear": items = []; undo = []; return state();
       case "mr_remove": items = items.filter((i) => !(a.ids as number[]).includes(i.id)); return state();
       case "mr_choose": {
         const c = a.candidate as Record<string, unknown>;
         for (const i of items) if ((a.ids as number[]).includes(i.id)) Object.assign(i, { chosen: c, auto_chosen: false, status: "ready", proposed: `${c.title} (${c.year})/${c.title} (${c.year}) 1080p DTS.mkv` });
+        return state();
+      }
+      case "mr_set_languages": {
+        const langs = a.languages as string[];
+        const i = items.find((x) => x.id === a.id);
+        if (i && langs.length) Object.assign(i, { status: "ready", problem: null, details: { ...(i.details as object), audio: langs.map((l) => ({ codec: "", channels: "", language: l })) } });
         return state();
       }
       case "mr_set_kind": { const i = items.find((x) => x.id === a.id); if (i) Object.assign(i, { kind: a.kind, chosen: null, status: "unidentified", proposed: null }); return state(); }

@@ -582,6 +582,7 @@ async fn collaborating_requires_a_nick() {
             path: file,
             name: "Movie.mkv".into(),
             folder: vec![],
+            media_info: None,
         }],
         account: None,
         metadata: None,

@@ -36,6 +36,11 @@ pub struct LocalFile {
     /// Logical folders, e.g. `["Dark (2017)", "Temporada 2"]`.
     #[serde(default)]
     pub folder: Vec<String>,
+    /// MediaInfo analysis made before the upload («Subir»). Sent completed
+    /// with what the transfer reads from the container headers: each has
+    /// details the other misses (HDR10+ lives in the video stream).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_info: Option<proto::FileMediaInfo>,
 }
 
 /// What to upload: the files of one movie or episode.
@@ -472,6 +477,15 @@ async fn submit_local(
                     size: file.size,
                     sha256: file.sha256.clone(),
                     sample_hash: outcome.record.sample_hash.clone(),
+                    // MediaInfo's analysis, completed with what the
+                    // transfer read from the headers
+                    media_info: crate::coordinated::merge_media_info(
+                        job.files
+                            .iter()
+                            .find(|f| f.name == file.original_name)
+                            .and_then(|f| f.media_info.clone()),
+                        crate::coordinated::proto_media_info(outcome),
+                    ),
                 })
                 .collect(),
         },
@@ -1101,6 +1115,7 @@ mod tests {
                 path: a.clone(),
                 name: "Dark (2017) S02E08.mkv".into(),
                 folder: vec!["Dark (2017)".into(), "Temporada 2".into()],
+                media_info: None,
             }],
             account: None,
             metadata: None,
@@ -1167,6 +1182,7 @@ mod persistence_tests {
                 path: path.into(),
                 name: "sample.mkv".into(),
                 folder: vec![],
+                media_info: None,
             }],
             account: None,
             metadata: None,
