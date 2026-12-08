@@ -608,6 +608,8 @@ async fn local_upload_checks_duplicates_and_delivers_from_memory() {
         tvdb_id: Some(334824),
         season: Some(2),
         episodes: vec![8],
+        audio_languages: vec!["spa".into(), "eng".into()],
+        quality: Some("1080p".into()),
     };
     let job = LocalJob {
         title: "Dark (2017) - S02E08".into(),

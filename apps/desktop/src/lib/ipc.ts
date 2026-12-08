@@ -424,6 +424,7 @@ function renamerApi(scope?: "upload") {
     choose: (ids: number[], candidate: Candidate) => call<RenamerState>("mr_choose", { ids, candidate, ...s }),
     setEpisode: (id: number, season: number, episodes: number[]) => call<RenamerState>("mr_set_episode", { id, season, episodes, ...s }),
     setKind: (id: number, kind: MediaKind) => call<RenamerState>("mr_set_kind", { id, kind, ...s }),
+    setLanguages: (id: number, languages: string[]) => call<RenamerState>("mr_set_languages", { id, languages, ...s }),
     setOptions: (options: RenamerOptions) => call<RenamerState>("mr_set_options", { options }),
     rename: (ids: number[]) => call<{ report: RenameReport; state: RenamerState }>("mr_rename", { ids }),
     undo: () => call<{ report: RenameReport; state: RenamerState }>("mr_undo"),

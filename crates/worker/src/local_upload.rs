@@ -472,6 +472,7 @@ async fn submit_local(
                     size: file.size,
                     sha256: file.sha256.clone(),
                     sample_hash: outcome.record.sample_hash.clone(),
+                    media_info: crate::coordinated::proto_media_info(outcome),
                 })
                 .collect(),
         },

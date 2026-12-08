@@ -1343,32 +1343,7 @@ async fn finish_assignment(
                         sha256: f.record.sha256.clone().unwrap_or_default(),
                         sample_hash: f.record.sample_hash.clone(),
                         original_path: f.record.original_path.clone(),
-                        media_info: f.media_info.as_ref().map(|m| proto::FileMediaInfo {
-                            width: m.width,
-                            height: m.height,
-                            video_codec: m.video_codec.clone(),
-                            hdr_format: m.hdr_format.clone(),
-                            audio: m
-                                .audio
-                                .iter()
-                                .map(|a| proto::AudioStreamInfo {
-                                    codec: a.codec.clone(),
-                                    channels: a.channels,
-                                    language: a.language.clone(),
-                                })
-                                .collect(),
-                            subtitles: m
-                                .subtitles
-                                .iter()
-                                .map(|s| proto::SubtitleStreamInfo {
-                                    language: s.language.clone(),
-                                    forced: s.forced,
-                                })
-                                .collect(),
-                            duration_secs: m.duration_secs,
-                            container_title: m.container_title.clone(),
-                            container_ext: m.container_ext.clone(),
-                        }),
+                        media_info: proto_media_info(f),
                     })
                     .collect(),
                 source_id: observer.source_id.lock().unwrap().clone(),
@@ -1950,6 +1925,37 @@ fn spawn_heartbeats(
                 }
             }
         }
+    })
+}
+
+/// The protocol form of what the transfer read from a file's headers.
+pub(crate) fn proto_media_info(f: &reborn_transfer::FileOutcome) -> Option<proto::FileMediaInfo> {
+    let m = f.media_info.as_ref()?;
+    Some(proto::FileMediaInfo {
+        width: m.width,
+        height: m.height,
+        video_codec: m.video_codec.clone(),
+        hdr_format: m.hdr_format.clone(),
+        audio: m
+            .audio
+            .iter()
+            .map(|a| proto::AudioStreamInfo {
+                codec: a.codec.clone(),
+                channels: a.channels,
+                language: a.language.clone(),
+            })
+            .collect(),
+        subtitles: m
+            .subtitles
+            .iter()
+            .map(|s| proto::SubtitleStreamInfo {
+                language: s.language.clone(),
+                forced: s.forced,
+            })
+            .collect(),
+        duration_secs: m.duration_secs,
+        container_title: m.container_title.clone(),
+        container_ext: m.container_ext.clone(),
     })
 }
 

@@ -94,9 +94,37 @@ pub struct Item {
     pub episode_dates: HashMap<(i32, i32), String>,
     pub error: Option<String>,
     pub renamed: bool,
+    /// Audio languages set by hand («Subir»), used instead of the detected
+    /// ones.
+    pub manual_languages: Vec<String>,
 }
 
 impl Item {
+    /// Audio languages for the name: the hand-set ones, else the detected
+    /// ones.
+    fn audio_languages(&self) -> Vec<String> {
+        if self.manual_languages.is_empty() {
+            self.details.audio_language_list()
+        } else {
+            self.manual_languages.clone()
+        }
+    }
+
+    /// Known audio languages for an upload, normalized to ISO 639-2 and
+    /// without `und` or repeats. Empty when the language is not known.
+    pub fn upload_languages(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for l in self.audio_languages() {
+            let Some(code) = language_code(&l) else {
+                continue;
+            };
+            if !out.contains(&code) {
+                out.push(code);
+            }
+        }
+        out
+    }
+
     fn group_key(&self) -> (MediaKind, String, i32) {
         if !self.tmdb_id.is_empty() {
             return (self.kind, format!("tmdb:{}", self.tmdb_id), self.year);
@@ -184,6 +212,13 @@ pub struct RenameReport {
     pub renamed: usize,
     pub skipped: usize,
     pub failed: Vec<(u32, String)>,
+}
+
+/// ISO 639-2 code of a language tag or name (`es`, `spa`, `Español`), or
+/// `None` for `und` and what is not a language.
+fn language_code(value: &str) -> Option<String> {
+    let code = lang::parse_language_from_string(value.trim());
+    (!code.is_empty() && !matches!(code.as_str(), "und" | "zxx" | "mis")).then_some(code)
 }
 
 #[derive(Default)]
@@ -630,6 +665,7 @@ impl Session {
                     episode_dates: HashMap::new(),
                     error: None,
                     renamed: false,
+                    manual_languages: Vec::new(),
                 };
                 match kind {
                     MediaKind::Movie => {
@@ -805,7 +841,7 @@ impl Session {
             )
             .set(
                 "movie.mediaInfoAudioLanguageList",
-                Value::List(d.audio_language_list()),
+                Value::List(it.audio_languages()),
             )
             .set(
                 "movie.videoFilesize",
@@ -848,7 +884,7 @@ impl Session {
             )
             .set(
                 "episode.mediaInfoAudioLanguageList",
-                Value::List(d.audio_language_list()),
+                Value::List(it.audio_languages()),
             )
             .set(
                 "episode.videoFilesize",
@@ -891,6 +927,10 @@ impl Session {
             .chosen
             .as_ref()
             .ok_or_else(|| "unidentified".to_string())?;
+        let audio_languages = it.upload_languages();
+        if audio_languages.is_empty() {
+            return Err("no_language".into());
+        }
         // names in place: the folders are given separately
         let in_place = Session {
             options: Options::default(),
@@ -964,6 +1004,8 @@ impl Session {
                 } else {
                     Vec::new()
                 },
+                audio_languages,
+                quality: Some(it.details.video_format()).filter(|q| !q.is_empty()),
             },
         })
     }
@@ -1216,6 +1258,12 @@ impl Session {
         }
         if it.renamed && status == Status::Unchanged {
             status = Status::Renamed;
+        }
+        // «Subir» does not upload what has no known audio language: it is
+        // set by hand.
+        if self.upload && status == Status::Ready && it.upload_languages().is_empty() {
+            status = Status::Error;
+            problem = Some("no_language".into());
         }
         ItemView {
             id: it.id,
@@ -1822,6 +1870,27 @@ impl Session {
         }
     }
 
+    /// Hand-set audio languages (`spa, eng`; names like `español` work too).
+    /// An empty list goes back to the detected ones. Fails with
+    /// `bad_language` on a value that is not a language.
+    pub fn set_languages(&mut self, id: u32, languages: Vec<String>) -> Result<(), String> {
+        let mut codes: Vec<String> = Vec::new();
+        for l in languages
+            .iter()
+            .flat_map(|l| l.split([',', ' ', ';']))
+            .filter(|l| !l.trim().is_empty())
+        {
+            let code = language_code(l).ok_or_else(|| "bad_language".to_string())?;
+            if !codes.contains(&code) {
+                codes.push(code);
+            }
+        }
+        if let Some(item) = self.item_mut(id) {
+            item.manual_languages = codes;
+        }
+        Ok(())
+    }
+
     /// Manual movie/TV switch; clears the identification.
     pub fn set_kind(&mut self, id: u32, kind: MediaKind) {
         let Some(item) = self.item_mut(id) else {
@@ -1909,7 +1978,7 @@ mod tests {
         write(&root.join("Alien.1979.mkv"), b"movie");
         write(&root.join("The.Office.S02E03.720p.mkv"), b"episode");
 
-        let mut movies = Session::default();
+        let mut movies = Session::for_upload();
         movies.scan(&[root.to_path_buf()], ScanMode::Movies);
         let alien = movies
             .items
@@ -1918,7 +1987,28 @@ mod tests {
             .expect("alien");
         let alien_id = alien.id;
         alien.chosen = Some(movie("Alien", 1979, "348"));
+        // no audio language known: not uploadable until it is typed in
+        assert_eq!(movies.upload_plan(alien_id), Err("no_language".into()));
+        let view = movies.views();
+        let v = view.iter().find(|v| v.id == alien_id).unwrap();
+        assert_eq!(
+            (v.status, v.problem.as_deref()),
+            (Status::Error, Some("no_language"))
+        );
+        assert_eq!(
+            movies.set_languages(alien_id, vec!["xx-nope".into()]),
+            Err("bad_language".into())
+        );
+        movies
+            .set_languages(alien_id, vec!["Español, eng".into(), "spa".into()])
+            .unwrap();
         let movie_plan = movies.upload_plan(alien_id).expect("movie plan");
+        assert_eq!(movie_plan.metadata.audio_languages, ["spa", "eng"]);
+        assert!(
+            movie_plan.files[0].1.contains("spa"),
+            "{:?}",
+            movie_plan.files
+        );
         assert_eq!(
             movie_plan.metadata.kind,
             reborn_worker::local_upload::LocalMediaKind::Movie
@@ -1954,6 +2044,7 @@ mod tests {
             runtime_mins: None,
             seasons_count: 9,
         });
+        tv.set_languages(id, vec!["eng".into()]).unwrap();
         let tv_plan = tv.upload_plan(id).expect("TV plan");
         assert_eq!(
             tv_plan.metadata.kind,
