@@ -1,9 +1,23 @@
 # Estado del proyecto
 
-Última actualización: 2026-12-07.
+Última actualización: 2026-12-08.
 
 Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real**
 (probado con servicios reales) · **Pendiente** · **Bloqueado**.
+
+> **Rendimiento en ARM sin AES: PAR2 por lotes y ChaCha20 (D42, D43,
+> 2026-12-08)** — **Validado real** en una Raspberry Pi 4B (4× Cortex-A72 sin
+> extensiones criptográficas): un perfil con `perf` mostró el 42-56 % de la CPU
+> del sistema en el bucle GF(2^16) de PAR2, limitado por memoria, y ~12 % en
+> AES-GCM por software. El codificador PAR2 aplica ahora las entradas por lotes
+> y el cliente TLS deja de ofrecer AES-GCM en TLS 1.3 cuando no hay AES por
+> hardware. `cargo run --release -p reborn-par2 --example par2_bench` (1,5 GiB,
+> 57 slices de recuperación): 11,2 → 29 MiB/s en la Pi con el worker en marcha
+> y 131 → 153 MiB/s en un Neoverse-N1 de 2 núcleos, con huella de salida
+> idéntica en diez geometrías. La subida real de la Pi pasó de ~100-145 Mbps a
+> ~230-255 Mbps sostenidos. **Pendiente**: medir en x86_64 (AVX2) y validar las
+> `.par2` generadas con `par2cmdline` (el test de interoperabilidad se salta si
+> `par2` no está instalado).
 
 > **Coordinador en su propio repositorio (2026-12-06)** — **Validado real**:
 > `crates/coordinator` y `apps/admin` viven en `Reborn288/reborn-coordinator`
