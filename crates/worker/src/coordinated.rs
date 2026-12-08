@@ -1959,8 +1959,138 @@ pub(crate) fn proto_media_info(f: &reborn_transfer::FileOutcome) -> Option<proto
     })
 }
 
+/// Two readings of one file combined field by field: `primary` (MediaInfo,
+/// made before the upload) wins where it has a value and `secondary` (the
+/// transfer's header probe) fills what it lacks. Tracks are matched by
+/// position; the longer track list is kept.
+pub(crate) fn merge_media_info(
+    primary: Option<proto::FileMediaInfo>,
+    secondary: Option<proto::FileMediaInfo>,
+) -> Option<proto::FileMediaInfo> {
+    let (mut a, b) = match (primary, secondary) {
+        (Some(a), Some(b)) => (a, b),
+        (a, b) => return a.or(b),
+    };
+    fn text(a: &mut String, b: String) {
+        if a.trim().is_empty() {
+            *a = b;
+        }
+    }
+    if a.width <= 0 || a.height <= 0 {
+        a.width = b.width;
+        a.height = b.height;
+    }
+    text(&mut a.video_codec, b.video_codec);
+    let (ha, hb) = (
+        a.hdr_format.to_ascii_lowercase(),
+        b.hdr_format.to_ascii_lowercase(),
+    );
+    if ha.trim().is_empty() {
+        a.hdr_format = b.hdr_format;
+    } else if !hb.trim().is_empty() && !ha.contains(hb.trim()) && !hb.contains(ha.trim()) {
+        a.hdr_format = format!("{} / {}", a.hdr_format, b.hdr_format);
+    } else if hb.contains(ha.trim()) {
+        a.hdr_format = b.hdr_format;
+    }
+    a.duration_secs = a.duration_secs.or(b.duration_secs);
+    text(&mut a.container_title, b.container_title);
+    text(&mut a.container_ext, b.container_ext);
+
+    let (mut audio, other) = if b.audio.len() > a.audio.len() {
+        (b.audio, std::mem::take(&mut a.audio))
+    } else {
+        (std::mem::take(&mut a.audio), b.audio)
+    };
+    let unknown = |l: &str| l.trim().is_empty() || l.eq_ignore_ascii_case("und");
+    for (t, o) in audio.iter_mut().zip(other) {
+        text(&mut t.codec, o.codec);
+        if t.channels <= 0 {
+            t.channels = o.channels;
+        }
+        if unknown(&t.language) && !unknown(&o.language) {
+            t.language = o.language;
+        }
+    }
+    a.audio = audio;
+
+    let (mut subs, other) = if b.subtitles.len() > a.subtitles.len() {
+        (b.subtitles, std::mem::take(&mut a.subtitles))
+    } else {
+        (std::mem::take(&mut a.subtitles), b.subtitles)
+    };
+    for (t, o) in subs.iter_mut().zip(other) {
+        if unknown(&t.language) && !unknown(&o.language) {
+            t.language = o.language;
+        }
+        t.forced |= o.forced;
+    }
+    a.subtitles = subs;
+    Some(a)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn media_info_readings_complete_each_other() {
+        let track = |codec: &str, channels: i64, language: &str| proto::AudioStreamInfo {
+            codec: codec.into(),
+            channels,
+            language: language.into(),
+        };
+        let mediainfo = proto::FileMediaInfo {
+            width: 3840,
+            height: 2160,
+            video_codec: "h265".into(),
+            hdr_format: "HDR10+".into(),
+            audio: vec![track("TrueHD", 8, ""), track("AC3", 6, "eng")],
+            subtitles: vec![],
+            duration_secs: None,
+            container_title: String::new(),
+            container_ext: String::new(),
+        };
+        let headers = proto::FileMediaInfo {
+            width: 3840,
+            height: 2160,
+            video_codec: String::new(),
+            hdr_format: "Dolby Vision".into(),
+            audio: vec![
+                track("", 0, "spa"),
+                track("AC3", 6, "eng"),
+                track("AAC", 2, "spa"),
+            ],
+            subtitles: vec![proto::SubtitleStreamInfo {
+                language: "spa".into(),
+                forced: true,
+            }],
+            duration_secs: Some(6960),
+            container_title: "Back to the Future".into(),
+            container_ext: "mkv".into(),
+        };
+        let m = merge_media_info(Some(mediainfo.clone()), Some(headers)).unwrap();
+        assert_eq!(m.video_codec, "h265");
+        assert_eq!(m.hdr_format, "HDR10+ / Dolby Vision");
+        assert_eq!(m.duration_secs, Some(6960));
+        assert_eq!(m.container_ext, "mkv");
+        assert_eq!(
+            m.audio,
+            [
+                track("TrueHD", 8, "spa"),
+                track("AC3", 6, "eng"),
+                track("AAC", 2, "spa")
+            ]
+        );
+        assert_eq!(m.subtitles.len(), 1);
+        assert_eq!(
+            merge_media_info(Some(mediainfo.clone()), None),
+            Some(mediainfo.clone())
+        );
+        assert_eq!(
+            merge_media_info(None, Some(mediainfo.clone())),
+            Some(mediainfo)
+        );
+        assert_eq!(merge_media_info(None, None), None);
+    }
     use super::*;
     use crate::config::{Paths, UsenetProfile, WorkerConfig};
     use crate::runner::Overrides;

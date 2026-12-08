@@ -214,6 +214,46 @@ pub struct RenameReport {
     pub failed: Vec<(u32, String)>,
 }
 
+/// The protocol form of an item's MediaInfo analysis, when there is one.
+/// Hand-set audio languages fill tracks whose language is unknown.
+fn media_info_of(it: &Item) -> Option<reborn_protocol::FileMediaInfo> {
+    let d = &it.details;
+    if d.source == MiSource::None || !d.has_any_data() {
+        return None;
+    }
+    let mut manual = it.manual_languages.iter();
+    Some(reborn_protocol::FileMediaInfo {
+        width: d.width,
+        height: d.height,
+        video_codec: d.video_codec.clone(),
+        hdr_format: d.hdr_format.clone(),
+        audio: d
+            .audio
+            .iter()
+            .map(|a| reborn_protocol::AudioStreamInfo {
+                codec: a.codec.clone(),
+                channels: a.channels,
+                language: if language_code(&a.language).is_some() {
+                    a.language.clone()
+                } else {
+                    manual.next().cloned().unwrap_or_else(|| a.language.clone())
+                },
+            })
+            .collect(),
+        subtitles: d
+            .subtitles
+            .iter()
+            .map(|s| reborn_protocol::SubtitleStreamInfo {
+                language: s.language.clone(),
+                forced: s.forced,
+            })
+            .collect(),
+        duration_secs: d.duration_secs,
+        container_title: d.container_title.clone(),
+        container_ext: d.container_ext.clone(),
+    })
+}
+
 /// ISO 639-2 code of a language tag or name (`es`, `spa`, `Español`), or
 /// `None` for `und` and what is not a language.
 fn language_code(value: &str) -> Option<String> {
@@ -248,6 +288,8 @@ pub struct UploadPlan {
     pub files: Vec<(PathBuf, String)>,
     /// Provider identity and episode selection used when publishing this upload.
     pub metadata: reborn_worker::local_upload::LocalMediaMetadata,
+    /// MediaInfo analysis of the main video file (the first of `files`).
+    pub media_info: Option<reborn_protocol::FileMediaInfo>,
 }
 
 /// Non-video extensions skipped immediately without opening the file to sniff
@@ -1007,6 +1049,7 @@ impl Session {
                 audio_languages,
                 quality: Some(it.details.video_format()).filter(|q| !q.is_empty()),
             },
+            media_info: media_info_of(it),
         })
     }
 
@@ -2004,6 +2047,40 @@ mod tests {
             .unwrap();
         let movie_plan = movies.upload_plan(alien_id).expect("movie plan");
         assert_eq!(movie_plan.metadata.audio_languages, ["spa", "eng"]);
+        // a fake file: no MediaInfo analysis to send
+        assert_eq!(movie_plan.media_info, None);
+        // with one, its HDR and tracks go along; hand-set languages fill the
+        // unknown ones
+        let alien = movies.items.iter_mut().find(|i| i.id == alien_id).unwrap();
+        alien.details = MediaDetails {
+            source: MiSource::Library,
+            width: 3840,
+            height: 2160,
+            video_codec: "h265".into(),
+            hdr_format: "HDR10+".into(),
+            audio: vec![
+                reborn_media::AudioTrack {
+                    codec: "Atmos".into(),
+                    channels: 8,
+                    language: String::new(),
+                },
+                reborn_media::AudioTrack {
+                    codec: "AC3".into(),
+                    channels: 6,
+                    language: "eng".into(),
+                },
+            ],
+            ..MediaDetails::default()
+        };
+        let mi = movies.upload_plan(alien_id).unwrap().media_info.unwrap();
+        assert_eq!(mi.hdr_format, "HDR10+");
+        assert_eq!(
+            mi.audio
+                .iter()
+                .map(|a| a.language.as_str())
+                .collect::<Vec<_>>(),
+            ["spa", "eng"]
+        );
         assert!(
             movie_plan.files[0].1.contains("spa"),
             "{:?}",

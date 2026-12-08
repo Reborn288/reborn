@@ -28,6 +28,7 @@ pub struct StartReport {
 /// The job for one item: every file with its normalized name, in the
 /// item's folders, posted with `account` (`None` = every upload account).
 pub fn job_of(plan: UploadPlan, account: Option<String>) -> LocalJob {
+    let mut media_info = plan.media_info;
     LocalJob {
         title: plan.title,
         account,
@@ -38,6 +39,8 @@ pub fn job_of(plan: UploadPlan, account: Option<String>) -> LocalJob {
                 path,
                 name,
                 folder: plan.folder.clone(),
+                // the analysis is of the first (main) file
+                media_info: media_info.take(),
             })
             .collect(),
         metadata: Some(plan.metadata),

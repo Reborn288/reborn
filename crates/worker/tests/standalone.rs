@@ -390,11 +390,13 @@ async fn local_files_to_nzb_in_memory_and_named_manifest() {
                 path: video.clone(),
                 name: "Dark (2017) - S02E08 - Fin y principio.mkv".into(),
                 folder: folder.clone(),
+                media_info: None,
             },
             LocalFile {
                 path: subs.clone(),
                 name: "Dark (2017) - S02E08 - Fin y principio.spa.srt".into(),
                 folder: folder.clone(),
+                media_info: None,
             },
         ],
         account: None,
@@ -524,6 +526,7 @@ async fn local_upload_needs_an_upload_account() {
             path: f,
             name: "A.mkv".into(),
             folder: vec![],
+            media_info: None,
         }],
         account: None,
         metadata: None,
@@ -617,6 +620,17 @@ async fn local_upload_checks_duplicates_and_delivers_from_memory() {
             path,
             name: "Dark - S02E08.mkv".into(),
             folder: vec!["Dark (2017)".into(), "Temporada 2".into()],
+            media_info: Some(reborn_protocol::FileMediaInfo {
+                width: 3840,
+                height: 2160,
+                video_codec: "h265".into(),
+                hdr_format: "HDR10+".into(),
+                audio: vec![],
+                subtitles: vec![],
+                duration_secs: Some(60),
+                container_title: String::new(),
+                container_ext: "mkv".into(),
+            }),
         }],
         account: None,
         metadata: Some(metadata.clone()),
@@ -654,6 +668,14 @@ async fn local_upload_checks_duplicates_and_delivers_from_memory() {
     assert_eq!(publications.len(), 1);
     let publication = &publications[0];
     assert_eq!(publication.metadata, Some(metadata));
+    // the MediaInfo analysis made before the upload is what is reported
+    assert_eq!(
+        publication.manifest.files[0]
+            .media_info
+            .as_ref()
+            .map(|m| m.hdr_format.as_str()),
+        Some("HDR10+")
+    );
     assert_eq!(
         publication.confidence,
         LocalPublicationConfidence::Unverified
@@ -707,6 +729,7 @@ async fn local_uploads_have_their_own_pause() {
                 path,
                 name: format!("{name}.mkv"),
                 folder: vec![],
+                media_info: None,
             }],
             account: None,
             metadata: None,
