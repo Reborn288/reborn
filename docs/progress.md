@@ -578,6 +578,12 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
   progreso, el total subido y el cierre de sesión.
 - **Pendiente**. Validación con cuentas y coordinador reales, detrás de un
   proxy TLS y en la imagen Docker del worker.
+- **Implementado / simulado**. Cambiar la dirección del coordinador sin perder
+  el token (Ajustes → «Cambiar dirección», `coordinator_set_url`,
+  `reborn coordinator url`). Se comprueba el token contra la dirección nueva
+  antes de guardarla y el bucle en marcha cambia de dirección sin reiniciarse.
+  Probado contra el coordinador simulado y en la UI con `VITE_MOCK=1`;
+  pendiente de validar con el coordinador real.
 
 ## Bloqueos (requieren al usuario)
 

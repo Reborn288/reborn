@@ -102,6 +102,11 @@ async fn coordinator_join(
 }
 
 #[tauri::command]
+async fn coordinator_set_url(app: State<'_, Arc<LocalService>>, url: String) -> Res<()> {
+    app.coordinator_set_url(url).await
+}
+
+#[tauri::command]
 async fn coordinator_leave(app: State<'_, Arc<LocalService>>) -> Res<()> {
     app.coordinator_leave().await
 }
@@ -236,6 +241,7 @@ pub fn run() {
             set_manual_pause,
             reset_upload_cap,
             coordinator_join,
+            coordinator_set_url,
             coordinator_leave,
             worker_start,
             worker_stop,

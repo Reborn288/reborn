@@ -63,13 +63,27 @@ fn validate_url(raw: &str) -> Result<url::Url, CoordError> {
 
 pub struct CoordinatorClient {
     http: reqwest::Client,
-    base: String,
+    /// Swappable so a running loop can follow a change of address.
+    base: std::sync::RwLock<String>,
     token: Secret,
     #[cfg(test)]
     complete_gate: Option<Arc<tests::CompleteGate>>,
 }
 
 impl CoordinatorClient {
+    fn base(&self) -> String {
+        self.base.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Switches to another address of the same coordinator; requests already
+    /// sent finish against the old one.
+    pub fn set_base(&self, raw: &str) -> Result<(), CoordError> {
+        let u = validate_url(raw)?;
+        *self.base.write().unwrap_or_else(|e| e.into_inner()) =
+            u.as_str().trim_end_matches('/').to_string();
+        Ok(())
+    }
+
     pub fn new(base: &str, token: Secret) -> Result<Self, CoordError> {
         let u = validate_url(base)?;
         reborn_core::tls::install_default_provider();
@@ -88,7 +102,7 @@ impl CoordinatorClient {
             .map_err(|e| CoordError::Http(e.to_string()))?;
         Ok(Self {
             http,
-            base: u.as_str().trim_end_matches('/').to_string(),
+            base: std::sync::RwLock::new(u.as_str().trim_end_matches('/').to_string()),
             token,
             #[cfg(test)]
             complete_gate: None,
@@ -103,7 +117,7 @@ impl CoordinatorClient {
     ) -> Result<Option<R>, CoordError> {
         let mut req = self
             .http
-            .post(format!("{}/api/v1/worker/{path}", self.base))
+            .post(format!("{}/api/v1/worker/{path}", self.base()))
             .json(body);
         if auth {
             req = req.bearer_auth(self.token.expose());
@@ -156,7 +170,7 @@ impl CoordinatorClient {
     pub async fn overview(&self) -> Result<proto::NetworkOverview, CoordError> {
         let r = self
             .http
-            .get(format!("{}/api/v1/worker/overview", self.base))
+            .get(format!("{}/api/v1/worker/overview", self.base()))
             .bearer_auth(self.token.expose())
             .timeout(Duration::from_secs(30))
             .send()
@@ -191,7 +205,7 @@ impl CoordinatorClient {
     pub async fn community(&self) -> Result<Option<proto::CommunityOverview>, CoordError> {
         let r = self
             .http
-            .get(format!("{}/api/v1/worker/community", self.base))
+            .get(format!("{}/api/v1/worker/community", self.base()))
             .bearer_auth(self.token.expose())
             .timeout(Duration::from_secs(30))
             .send()
@@ -269,7 +283,7 @@ impl CoordinatorClient {
     ) -> Result<Option<proto::DuplicateCheckResponse>, CoordError> {
         let r = self
             .http
-            .post(format!("{}/api/v1/worker/check-duplicate", self.base))
+            .post(format!("{}/api/v1/worker/check-duplicate", self.base()))
             .bearer_auth(self.token.expose())
             .timeout(Duration::from_secs(15))
             .json(req)
@@ -297,7 +311,7 @@ impl CoordinatorClient {
     ) -> Result<bool, CoordError> {
         let response = self
             .http
-            .post(format!("{}/api/v1/worker/local-publication", self.base))
+            .post(format!("{}/api/v1/worker/local-publication", self.base()))
             .bearer_auth(self.token.expose())
             .json(req)
             .send()
@@ -430,6 +444,32 @@ pub async fn join_with_worker_token(
         .await
         .map_err(|e| WorkerError::Other(e.to_string()))?;
     set_joined_config(ctx, url, None);
+    Ok(())
+}
+
+/// Points an already joined worker at another address of the same
+/// coordinator (e.g. after a domain change), keeping its worker token.
+///
+/// The token is verified against the new address first: only the coordinator
+/// that issued it accepts it, so a typo or another coordinator is rejected and
+/// the current configuration is left untouched.
+pub async fn change_url(ctx: &mut WorkerContext, url: &str) -> Result<(), WorkerError> {
+    let c = &ctx.config.coordinator;
+    if !c.enabled || c.url.is_none() {
+        return Err(WorkerError::Other(CoordError::NotJoined.to_string()));
+    }
+    let token = ctx.secrets.get(names::COORDINATOR_TOKEN)?.ok_or_else(|| {
+        WorkerError::Other(
+            "coordinator worker token missing; set REBORN_COORDINATOR_TOKEN_FILE to a file containing your worker token".into(),
+        )
+    })?;
+    let client =
+        CoordinatorClient::new(url, token).map_err(|e| WorkerError::Other(e.to_string()))?;
+    client
+        .overview()
+        .await
+        .map_err(|e| WorkerError::Other(e.to_string()))?;
+    ctx.config.coordinator.url = Some(url.trim().to_string());
     Ok(())
 }
 
