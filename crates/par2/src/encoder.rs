@@ -5,8 +5,9 @@
 //!   not configured). The finished volumes reuse the very same buffers
 //!   ([`Par2Volume::chunks`]), so serialization adds no second copy.
 //! * **Input batching**: incoming segments are queued (zero-copy `Bytes`, at
-//!   most [`BATCH_SLICES`] input slices / [`BATCH_MAX_BYTES`] per batch, with
-//!   one batch in flight and one filling) and multiplied together into their
+//!   most [`BATCH_SLICES`] input slices, [`BATCH_MAX_BYTES`] and an eighth of
+//!   the RAM ceiling per batch, with one batch in flight and one filling) and
+//!   multiplied together into their
 //!   sub-offset of every recovery slice. Recovery data is far larger than any
 //!   CPU cache, so applying one segment at a time streams the whole recovery
 //!   set through RAM once per segment; applying a batch keeps each 16 KiB
@@ -67,6 +68,10 @@ const GROUP: usize = 8;
 const BATCH_SLICES: usize = 8;
 /// Upper bound on queued input bytes per batch (two batches can be alive).
 const BATCH_MAX_BYTES: usize = 32 * 1024 * 1024;
+/// A batch never holds more than this fraction of the PAR2 RAM ceiling, so
+/// the input kept alive by the encoder (two batches) stays within a quarter
+/// of [`Par2Config::max_ram_bytes`] on small machines.
+const BATCH_RAM_DIVISOR: u64 = 8;
 /// Upper bound on queued pieces per batch (pathological tiny chunks).
 const BATCH_MAX_PIECES: usize = 4096;
 /// Upper bound on worker threads per encoder.
@@ -723,7 +728,12 @@ impl StreamingPar2 {
             batch_bytes: plan
                 .slice_size
                 .saturating_mul(BATCH_SLICES)
-                .min(BATCH_MAX_BYTES),
+                .min(BATCH_MAX_BYTES)
+                .min(
+                    usize::try_from(cfg.effective_max_ram_bytes() / BATCH_RAM_DIVISOR)
+                        .unwrap_or(usize::MAX),
+                )
+                .max(1),
             inflight: None,
         })
     }
