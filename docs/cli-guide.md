@@ -55,6 +55,7 @@ Si no hay llavero, da las claves por variables de entorno. Mejor la variante
 | `REBORN_COORDINATOR_TOKEN[_FILE]` | Token de worker del coordinador |
 | `REBORN_HOME` | Carpeta para `worker.json` y los datos (por defecto, la del sistema) |
 | `REBORN_LOG` | Nivel de log, p. ej. `info` o `reborn=debug` |
+| `REBORN_TLS_KEEP_AES` | `1` para seguir ofreciendo AES-GCM en TLS 1.3 en CPU sin AES por hardware (p. ej. Raspberry Pi 4), si un servidor de descarga no admite ChaCha20-Poly1305 |
 
 `reborn status` muestra dónde está la configuración, qué almacén de secretos
 se usa (sin mostrarlos) y si ahora mismo se puede trabajar.
