@@ -58,6 +58,8 @@ static FORCE_BULK: AtomicU8 = AtomicU8::new(0);
 
 /// Overrides [`bulk_profile_active`] (`None` restores the automatic choice).
 /// For tests: hosts with hardware AES never restrict the suites otherwise.
+/// The override is process-wide, so a test that uses it belongs in a test
+/// binary of its own (one file under `tests/`).
 #[doc(hidden)]
 pub fn force_bulk_profile(force: Option<bool>) {
     let v = match force {

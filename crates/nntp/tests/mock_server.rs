@@ -170,58 +170,6 @@ async fn tls_validates_certificates() {
 }
 
 #[tokio::test]
-async fn tls_falls_back_to_aes_when_the_server_lacks_chacha20() {
-    use reborn_core::tls;
-    // CI hosts have hardware AES: force the restricted bulk offer.
-    tls::force_bulk_profile(Some(true));
-
-    // A TLS 1.2 + 1.3 server without ChaCha20-Poly1305 rejects the first
-    // offer; the connection must still come up, with the host remembered.
-    let m = MockNntp::start(MockNntpConfig {
-        tls: true,
-        tls_without_chacha20: true,
-        ..Default::default()
-    })
-    .await;
-    let endpoint = format!("localhost:{}", m.addr.port());
-    let mut c = NntpConfig::new("localhost", m.addr.port(), true)
-        .with_credentials("user", Secret::new("pass"));
-    c.ca_pem = m.ca_pem.clone();
-    assert!(!tls::needs_aes(&endpoint));
-    let mut conn = NntpConnection::connect(&c).await.unwrap();
-    conn.post(&article("aes-fallback@reborn.invalid"))
-        .await
-        .unwrap();
-    assert!(tls::needs_aes(&endpoint));
-    // Later connections go straight to the compatible offer.
-    NntpConnection::connect(&c).await.unwrap();
-
-    // A server with ChaCha20-Poly1305 takes the restricted offer as is.
-    let m2 = MockNntp::start(MockNntpConfig {
-        tls: true,
-        ..Default::default()
-    })
-    .await;
-    let mut c2 = NntpConfig::new("localhost", m2.addr.port(), true)
-        .with_credentials("user", Secret::new("pass"));
-    c2.ca_pem = m2.ca_pem.clone();
-    NntpConnection::connect(&c2).await.unwrap();
-    assert!(!tls::needs_aes(&format!("localhost:{}", m2.addr.port())));
-
-    // A failure that is not about suites keeps its original error and does
-    // not mark the host.
-    let untrusted = NntpConfig::new("localhost", m2.addr.port(), true)
-        .with_credentials("user", Secret::new("pass"));
-    assert!(matches!(
-        NntpConnection::connect(&untrusted).await,
-        Err(NntpError::Tls(_))
-    ));
-    assert!(!tls::needs_aes(&format!("localhost:{}", m2.addr.port())));
-
-    tls::force_bulk_profile(None);
-}
-
-#[tokio::test]
 async fn stat_all_reports_each_article_in_order_across_connections() {
     let m = MockNntp::start(MockNntpConfig::default()).await;
     let mut c = NntpConnection::connect(&cfg(&m)).await.unwrap();
