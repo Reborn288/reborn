@@ -13,6 +13,7 @@ export function installMocks() {
   const q = new URLSearchParams(location.search);
   const forced = q.get("state");
   let joined = !q.has("setup");
+  let coordUrl = "https://coord.example";
   let sourceOk = joined;
   let destOk = joined;
   let paused = forced === "paused";
@@ -84,7 +85,7 @@ export function installMocks() {
         const total = 4.7e9;
         return {
           alldebrid_configured: sourceOk, source: cfg.source, source_configured: sourceOk, destination_configured: destination, coordinator_joined: joined,
-          keyring_available: true, coordinator_url: joined ? "https://coord.example" : null, default_coordinator_url: "https://coord.example",
+          keyring_available: true, coordinator_url: joined ? coordUrl : null, default_coordinator_url: "https://coord.example",
           worker_running: running && destination, worker_error: forced === "problem" ? "worker: usenet: authentication failed (481): Authentication failed" : null,
           worker_job: active ? { total_bytes: total, total_segments: 6556, bytes_downloaded: 0, bytes_uploaded: 0, bytes_confirmed: Math.min(total, 1.9e9 + el * 76e6), segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: 30 } : null,
           current_file: active ? "Sintel.2010.2160p.mkv" : null,
@@ -128,6 +129,12 @@ export function installMocks() {
       case "set_manual_pause": paused = (args as { paused: boolean }).paused; return null;
       case "reset_upload_cap": sinceReset = 0; up = 0; return null;
       case "coordinator_join": joined = true; running = true; return "w1";
+      case "coordinator_set_url": {
+        const url = (args as { url: string }).url;
+        if (url.includes("otro")) throw "coordinator: unauthorized (401)";
+        coordUrl = url;
+        return null;
+      }
       case "coordinator_leave": joined = false; running = false; return null;
       case "worker_start": running = true; return null;
       case "worker_stop": running = false; return null;

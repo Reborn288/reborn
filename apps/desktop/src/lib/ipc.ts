@@ -279,6 +279,7 @@ export const ipc = {
   setManualPause: (paused: boolean) => call<void>("set_manual_pause", { paused }),
   resetUploadCap: () => call<void>("reset_upload_cap"),
   join: (url: string, token: string, name: string, consent: boolean) => call<string>("coordinator_join", { url, token, name, consent }),
+  setCoordinatorUrl: (url: string) => call<void>("coordinator_set_url", { url }),
   leave: () => call<void>("coordinator_leave"),
   workerStart: () => call<void>("worker_start"),
   workerStop: () => call<void>("worker_stop"),

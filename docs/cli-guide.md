@@ -121,6 +121,12 @@ pregunta de consentimiento; el token de alta se sigue solicitando. El
 coordinador nunca recibe tus claves y sus límites sólo pueden reducir los
 tuyos. Para dejarlo: `reborn coordinator leave`.
 
+Si el coordinador cambia de dirección (otro dominio), no hace falta darse de
+alta otra vez: `reborn coordinator url https://nueva-direccion.example`
+comprueba que la dirección nueva acepta tu token y la guarda, sin tocar el
+token. Con Docker: `docker compose run --rm worker coordinator url https://…`
+y reinicia el contenedor.
+
 ### Alta sin llavero del sistema
 
 Si la CLI no tiene un llavero seguro disponible, al completar el alta guarda
