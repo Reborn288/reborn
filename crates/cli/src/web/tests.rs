@@ -662,3 +662,124 @@ async fn web_api_supports_proxy_config_and_check_network_proxy() {
     assert_eq!(ov["proxy_passwords_configured"]["alldebrid"], false);
     assert_eq!(ov["proxy_passwords_configured"]["direct"], false);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn upload_routes_keep_paths_inside_the_upload_folders() {
+    use super::upload::WebState;
+    use reborn_renamer::roots::UploadRoots;
+
+    let temp = tempfile::tempdir().unwrap();
+    let ad = AllDebridMock::start().await;
+    let nntp = mock_nntp().await;
+    let (service, _secrets) = service(&temp, &ad, &nntp).await;
+    let root = temp.path().join("subir");
+    std::fs::create_dir_all(root.join("Pelis")).unwrap();
+    std::fs::write(
+        root.join("Pelis/La.Pelicula.2024.1080p.mkv"),
+        vec![0u8; 4096],
+    )
+    .unwrap();
+    let outside = temp.path().join("fuera");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("Otra.2023.mkv"), vec![0u8; 4096]).unwrap();
+    let roots = UploadRoots::new([root.clone()]);
+    let real_root = roots.roots()[0].clone();
+    let auth = AuthState::new(None, false, false, [HOST.to_owned()]).unwrap();
+    let state = Arc::new(WebState::new(Arc::clone(&service), roots));
+    let mut client = Client::new(super::app_with(state, auth));
+    client.bootstrap().await;
+
+    // the roots, then a folder inside one
+    let (status, top) = client.command("fs_browse", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{top}");
+    assert_eq!(
+        top["entries"][0]["path"],
+        json!(real_root.to_string_lossy())
+    );
+    let (status, pelis) = client
+        .command("fs_browse", json!({"path": real_root.join("Pelis")}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{pelis}");
+    assert_eq!(pelis["entries"][0]["name"], "La.Pelicula.2024.1080p.mkv");
+    assert_eq!(pelis["parent"], json!(real_root.to_string_lossy()));
+
+    // nothing outside the upload folders, not even through `..`
+    for path in [
+        outside.to_string_lossy().into_owned(),
+        format!("{}/../fuera", root.display()),
+        "/".into(),
+    ] {
+        let (status, body) = client.command("fs_browse", json!({"path": path})).await;
+        assert_ne!(status, StatusCode::OK, "{path}: {body}");
+    }
+    let (status, body) = client
+        .command(
+            "mr_scan",
+            json!({"paths": [outside.join("Otra.2023.mkv")], "mode": "auto", "scope": "upload"}),
+        )
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    assert_eq!(body["error"], "path_outside_upload_folders");
+    let (status, body) = client
+        .command(
+            "up_add_archives",
+            json!({"paths": [outside], "mode": "auto"}),
+        )
+        .await;
+    assert_eq!(body["error"], "path_outside_upload_folders", "{status}");
+
+    // the renamer's own tab (which renames files) is not in the web
+    let inside = real_root.join("Pelis");
+    let (_, body) = client
+        .command(
+            "mr_scan",
+            json!({"paths": [inside], "mode": "auto", "scope": "renamer"}),
+        )
+        .await;
+    assert_eq!(body["error"], "invalid_scope");
+    let (status, _) = client.command("mr_rename", json!({"ids": [1]})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // inside a root: added to the «Subir» list
+    let (status, state) = client
+        .command(
+            "mr_scan",
+            json!({"paths": [inside], "mode": "auto", "scope": "upload"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["items"].as_array().unwrap().len(), 1);
+    assert_eq!(state["items"][0]["original"], "La.Pelicula.2024.1080p.mkv");
+
+    // an NZB sent from the browser is kept under the data folder with a safe name
+    let mut request = client.request(
+        Method::POST,
+        "/api/up_add_nzb_upload?name=..%2F..%2Fmal.nzb&mode=auto",
+        None,
+        true,
+    );
+    *request.body_mut() = Body::from("<nzb>no es un nzb</nzb>");
+    let response = client.app.clone().oneshot(request).await.unwrap();
+    assert_ne!(response.status(), StatusCode::OK);
+    let saved: Vec<_> = walk(&service.data_dir().join("web-nzb"));
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].ends_with("mal.nzb"));
+    assert!(saved[0].starts_with(service.data_dir().join("web-nzb")));
+
+    // Telegram answers in the web too
+    let (status, tg) = client.command("tg_status", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{tg}");
+    assert_eq!(tg["linked"], false);
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.path().is_dir() {
+            out.extend(walk(&e.path()));
+        } else {
+            out.push(e.path());
+        }
+    }
+    out
+}

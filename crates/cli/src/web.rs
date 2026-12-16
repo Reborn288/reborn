@@ -3,11 +3,13 @@
 mod auth;
 #[cfg(test)]
 mod tests;
+pub mod upload;
 
 use self::auth::AuthState;
+use self::upload::WebState;
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -59,7 +61,22 @@ pub async fn serve(
     if let Err(error) = service.auto_start().await {
         eprintln!("worker could not start: {}", reborn_core::redact(&error));
     }
-    let app = app(Arc::clone(&service), auth);
+    let configured = service
+        .get_config()
+        .await
+        .map(|c| c.upload_dirs)
+        .unwrap_or_default();
+    let roots = reborn_renamer::roots::UploadRoots::from_env_or(&configured);
+    if roots.is_empty() {
+        println!(
+            "«Subir»: no upload folders (upload_dirs / REBORN_UPLOAD_DIRS); local files are off"
+        );
+    } else {
+        for root in roots.roots() {
+            println!("«Subir»: upload folder {}", root.display());
+        }
+    }
+    let app = app_with(Arc::new(WebState::new(Arc::clone(&service), roots)), auth);
     println!("reborn web listening at http://{actual}/");
     let shutdown = tokio_util::sync::CancellationToken::new();
     let service_shutdown = Arc::clone(&service);
@@ -111,7 +128,18 @@ fn validate_authority(value: &str) -> Result<String, String> {
     Ok(authority.as_str().to_ascii_lowercase())
 }
 
+#[cfg(test)]
 fn app(service: Arc<LocalService>, auth: AuthState) -> Router {
+    app_with(
+        Arc::new(WebState::new(
+            service,
+            reborn_renamer::roots::UploadRoots::default(),
+        )),
+        auth,
+    )
+}
+
+fn app_with(state: Arc<WebState>, auth: AuthState) -> Router {
     let auth_routes = Router::new()
         .route("/api/session", get(auth::session))
         .route(
@@ -123,7 +151,11 @@ fn app(service: Arc<LocalService>, auth: AuthState) -> Router {
 
     Router::new()
         .route("/api/{command}", post(command))
-        .with_state(service)
+        .route(
+            "/api/up_add_nzb_upload",
+            post(nzb_upload).layer(DefaultBodyLimit::max(upload::MAX_NZB_UPLOAD)),
+        )
+        .with_state(state)
         .merge(auth_routes)
         .fallback(static_asset)
         .layer(middleware::from_fn_with_state(
@@ -163,12 +195,37 @@ async fn security_headers(request: Request<Body>, next: Next) -> Response {
     response
 }
 
+#[derive(serde::Deserialize)]
+struct NzbUpload {
+    name: String,
+    mode: reborn_renamer::session::ScanMode,
+}
+
+/// An NZB chosen in the browser: the body is the file, `name` and `mode` go
+/// in the query string.
+async fn nzb_upload(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<NzbUpload>,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let report = upload::add_uploaded_nzb(&state, &q.name, q.mode, body.to_vec())
+        .await
+        .map_err(ApiError::internal)?;
+    serde_json::to_value(report)
+        .map(Json)
+        .map_err(|e| ApiError::internal(format!("could not serialize response: {e}")))
+}
+
 async fn command(
-    State(service): State<Arc<LocalService>>,
+    State(state): State<Arc<WebState>>,
     Path(command): Path<String>,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let Json(args) = body.map_err(|_| ApiError::bad_request("request body must be valid JSON"))?;
+    if let Some(result) = upload::command(&state, &command, args.clone()).await {
+        return result.map(Json);
+    }
+    let service = &state.service;
     let result = match command.as_str() {
         "overview" => call::<Empty, _, _, _>(args, |_| service.overview()).await,
         "network_community" => call::<Empty, _, _, _>(args, |_| service.network_community()).await,
@@ -253,7 +310,10 @@ struct SetUrl {
     url: String,
 }
 
-async fn call<A: DeserializeOwned, F, Fut, T>(args: Value, invoke: F) -> Result<Value, ApiError>
+pub(crate) async fn call<A: DeserializeOwned, F, Fut, T>(
+    args: Value,
+    invoke: F,
+) -> Result<Value, ApiError>
 where
     F: FnOnce(A) -> Fut,
     Fut: std::future::Future<Output = Result<T, String>>,
@@ -267,7 +327,7 @@ where
 }
 
 #[derive(Debug)]
-struct ApiError {
+pub(crate) struct ApiError {
     status: StatusCode,
     message: String,
 }

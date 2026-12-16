@@ -285,6 +285,11 @@ pub struct WorkerConfig {
     /// coordinator traffic never use these proxies.
     #[serde(default, skip_serializing_if = "NetworkSettings::is_default")]
     pub network: NetworkSettings,
+    /// Upload folders («carpetas de subida»): on a server (web interface or
+    /// CLI), «Subir» only reads local files inside these folders.
+    /// `REBORN_UPLOAD_DIRS` replaces them. Not used by the desktop app.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upload_dirs: Vec<PathBuf>,
 }
 
 fn default_auto_update() -> bool {
@@ -312,6 +317,7 @@ impl Default for WorkerConfig {
             checker: None,
             requests_url: None,
             network: NetworkSettings::default(),
+            upload_dirs: Vec::new(),
         }
     }
 }

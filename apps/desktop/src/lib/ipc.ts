@@ -278,6 +278,8 @@ export interface WorkerConfig {
   schedule: SchedulePolicy;
   coordinator: { enabled: boolean; url: string | null; worker_id: string | null; consent_at: number | null };
   output_dir: string | null;
+  /** Upload folders on a server (web/CLI «Subir»). */
+  upload_dirs?: string[];
   nick?: string | null;
   source?: SourceKind | null;
   source_usenet_profile?: string | null;

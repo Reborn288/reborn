@@ -23,6 +23,8 @@ reborn-protocol = { workspace = true }
 reborn-transfer = { workspace = true }
 reborn-updater = { workspace = true }
 reborn-worker = { workspace = true }
+reborn-renamer = { workspace = true }
+reborn-provider-telegram = { workspace = true }
 tokio = { workspace = true }
 clap = { workspace = true }
 serde_json = { workspace = true }

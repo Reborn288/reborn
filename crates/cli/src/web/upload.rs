@@ -1,0 +1,397 @@
+//! «Subir» in the web interface: the same renamer and upload operations the
+//! desktop app uses (`reborn_renamer`), plus Telegram. Local paths come from
+//! the browser, so every one is resolved inside the upload folders
+//! ([`UploadRoots`]); without upload folders no local path is accepted, while
+//! links, NZBs sent from the browser and Telegram still work.
+
+use super::{ApiError, call};
+use reborn_renamer::RenamerState;
+use reborn_renamer::providers::{Candidate, MediaKind};
+use reborn_renamer::roots::UploadRoots;
+use reborn_renamer::session::ScanMode;
+use reborn_renamer::upload::{self, DirectDownload, LinkRequest};
+use reborn_worker::service::LocalService;
+use serde::Deserialize;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Largest NZB the browser may send (`up_add_nzb_upload`).
+pub const MAX_NZB_UPLOAD: usize = 64 * 1024 * 1024;
+
+pub struct WebState {
+    pub service: Arc<LocalService>,
+    pub renamer: RenamerState,
+    pub roots: UploadRoots,
+    pub download: DirectDownload,
+    /// Where NZBs sent from the browser are kept (inside the data folder).
+    pub nzb_dir: PathBuf,
+}
+
+impl WebState {
+    pub fn new(service: Arc<LocalService>, roots: UploadRoots) -> Self {
+        let data = service.data_dir().to_path_buf();
+        Self {
+            renamer: RenamerState::new(service.secrets(), data.join("renamer-history-web.jsonl")),
+            nzb_dir: data.join("web-nzb"),
+            service,
+            roots,
+            download: DirectDownload::default(),
+        }
+    }
+}
+
+/// The web only identifies files for «Subir»: the renamer's own tab (which
+/// renames files on disk) stays in the desktop app.
+fn upload_scope(scope: Option<String>) -> Result<Option<String>, String> {
+    match scope.as_deref() {
+        Some("upload") => Ok(scope),
+        _ => Err("invalid_scope".into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct Empty {}
+#[derive(Deserialize)]
+struct Scope {
+    scope: Option<String>,
+}
+#[derive(Deserialize)]
+struct Scan {
+    paths: Vec<String>,
+    mode: ScanMode,
+    scope: Option<String>,
+}
+#[derive(Deserialize)]
+struct Ids {
+    ids: Vec<u32>,
+    scope: Option<String>,
+}
+#[derive(Deserialize)]
+struct Search {
+    id: u32,
+    kind: MediaKind,
+    query: String,
+    year: Option<i32>,
+    scope: Option<String>,
+}
+#[derive(Deserialize)]
+struct Choose {
+    ids: Vec<u32>,
+    candidate: Candidate,
+    scope: Option<String>,
+}
+#[derive(Deserialize)]
+struct Episode {
+    id: u32,
+    season: i32,
+    episodes: Vec<i32>,
+    scope: Option<String>,
+}
+#[derive(Deserialize)]
+struct Languages {
+    id: u32,
+    languages: Vec<String>,
+    scope: Option<String>,
+}
+#[derive(Deserialize)]
+struct Kind {
+    id: u32,
+    kind: MediaKind,
+    scope: Option<String>,
+}
+#[derive(Deserialize)]
+struct Key {
+    kind: String,
+    value: String,
+}
+#[derive(Deserialize)]
+struct Paths {
+    paths: Vec<String>,
+    mode: ScanMode,
+    #[serde(default)]
+    password: Option<String>,
+}
+#[derive(Deserialize)]
+struct Telegram {
+    files: Vec<reborn_provider_telegram::TgFileRef>,
+    mode: ScanMode,
+    #[serde(default)]
+    password: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Start {
+    ids: Vec<u32>,
+    account: Option<String>,
+}
+#[derive(Deserialize)]
+struct Id {
+    id: String,
+}
+#[derive(Deserialize)]
+struct Paused {
+    id: String,
+    paused: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadId {
+    download_id: String,
+}
+#[derive(Deserialize)]
+struct Browse {
+    path: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TgApi {
+    api_id: i32,
+    api_hash: String,
+}
+#[derive(Deserialize)]
+struct Phone {
+    phone: String,
+}
+#[derive(Deserialize)]
+struct Code {
+    code: String,
+}
+#[derive(Deserialize)]
+struct Password {
+    password: String,
+}
+#[derive(Deserialize)]
+struct TgSearch {
+    query: String,
+    cursor: Option<String>,
+}
+
+/// Handles a «Subir», renamer (upload scope), Telegram or upload-folder
+/// command; `None` if `command` is none of them.
+pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result<Value, ApiError>> {
+    let r = &st.renamer;
+    let app = &*st.service;
+    let roots = &st.roots;
+    Some(match command {
+        // renamer, «Subir» list only
+        "mr_state" => {
+            call::<Scope, _, _, _>(
+                args,
+                |a| async move { r.state(upload_scope(a.scope)?).await },
+            )
+            .await
+        }
+        "mr_scan" => {
+            call::<Scan, _, _, _>(args, |a| async move {
+                let scope = upload_scope(a.scope)?;
+                r.scan(roots.resolve_all(&a.paths)?, a.mode, scope).await
+            })
+            .await
+        }
+        "mr_clear" => {
+            call::<Scope, _, _, _>(
+                args,
+                |a| async move { r.clear(upload_scope(a.scope)?).await },
+            )
+            .await
+        }
+        "mr_remove" => {
+            call::<Ids, _, _, _>(args, |a| async move {
+                r.remove(a.ids, upload_scope(a.scope)?).await
+            })
+            .await
+        }
+        "mr_identify" => {
+            call::<Ids, _, _, _>(args, |a| async move {
+                r.identify(a.ids, upload_scope(a.scope)?).await
+            })
+            .await
+        }
+        "mr_search" => {
+            call::<Search, _, _, _>(args, |a| async move {
+                let scope = upload_scope(a.scope)?;
+                r.search(a.id, a.kind, a.query, a.year, scope).await
+            })
+            .await
+        }
+        "mr_choose" => {
+            call::<Choose, _, _, _>(args, |a| async move {
+                r.choose(a.ids, a.candidate, upload_scope(a.scope)?).await
+            })
+            .await
+        }
+        "mr_set_episode" => {
+            call::<Episode, _, _, _>(args, |a| async move {
+                let scope = upload_scope(a.scope)?;
+                r.set_episode(a.id, a.season, a.episodes, scope).await
+            })
+            .await
+        }
+        "mr_set_languages" => {
+            call::<Languages, _, _, _>(args, |a| async move {
+                r.set_languages(a.id, a.languages, upload_scope(a.scope)?)
+                    .await
+            })
+            .await
+        }
+        "mr_set_kind" => {
+            call::<Kind, _, _, _>(args, |a| async move {
+                r.set_kind(a.id, a.kind, upload_scope(a.scope)?).await
+            })
+            .await
+        }
+        "mr_set_key" => call::<Key, _, _, _>(args, |a| r.set_key(a.kind, a.value)).await,
+
+        // «Subir»
+        "up_add_link" => {
+            call::<LinkRequest, _, _, _>(args, |a| upload::add_link(app, r, &st.download, a, None))
+                .await
+        }
+        "up_cancel_direct_download" => {
+            call::<DownloadId, _, _, _>(args, |a| async move {
+                Ok::<_, String>(st.download.cancel(&a.download_id))
+            })
+            .await
+        }
+        "up_add_nzb" => {
+            call::<Paths, _, _, _>(args, |a| async move {
+                upload::add_nzb(app, r, roots.resolve_all(&a.paths)?, a.mode).await
+            })
+            .await
+        }
+        "up_add_archives" => {
+            call::<Paths, _, _, _>(args, |a| async move {
+                let paths = roots.resolve_all(&a.paths)?;
+                upload::add_archives(app, r, paths, a.mode, a.password).await
+            })
+            .await
+        }
+        "up_add_telegram" => {
+            call::<Telegram, _, _, _>(args, |a| {
+                upload::add_telegram(app, r, a.files, a.mode, a.password)
+            })
+            .await
+        }
+        "up_start" => {
+            call::<Start, _, _, _>(args, |a| upload::start(app, r, a.ids, a.account)).await
+        }
+        "up_list" => call::<Empty, _, _, _>(args, |_| upload::list(app)).await,
+        "up_pause" => call::<Paused, _, _, _>(args, |a| upload::pause(app, a.id, a.paused)).await,
+        "up_cancel" => call::<Id, _, _, _>(args, |a| upload::cancel(app, a.id)).await,
+        "up_dismiss" => call::<Id, _, _, _>(args, |a| upload::dismiss(app, a.id)).await,
+        "up_fresh" => call::<Id, _, _, _>(args, |a| upload::fresh(app, a.id)).await,
+        "up_nzb" => call::<Id, _, _, _>(args, |a| upload::nzb(app, a.id)).await,
+
+        // upload folders on this server
+        "fs_browse" => {
+            call::<Browse, _, _, _>(args, |a| async move { roots.browse(a.path.as_deref()) }).await
+        }
+
+        // Telegram
+        "tg_status" => call::<Empty, _, _, _>(args, |_| app.telegram_status()).await,
+        "tg_set_api" => {
+            call::<TgApi, _, _, _>(args, |a| app.telegram_set_api(a.api_id, a.api_hash)).await
+        }
+        "tg_forget" => call::<Empty, _, _, _>(args, |_| app.telegram_forget()).await,
+        "tg_login_qr" => call::<Empty, _, _, _>(args, |_| app.telegram_login_qr()).await,
+        "tg_login_phone" => {
+            call::<Phone, _, _, _>(args, |a| app.telegram_login_phone(a.phone)).await
+        }
+        "tg_login_code" => call::<Code, _, _, _>(args, |a| app.telegram_login_code(a.code)).await,
+        "tg_login_password" => {
+            call::<Password, _, _, _>(args, |a| app.telegram_login_password(a.password)).await
+        }
+        "tg_login_cancel" => call::<Empty, _, _, _>(args, |_| app.telegram_login_cancel()).await,
+        "tg_logout" => call::<Empty, _, _, _>(args, |_| app.telegram_logout()).await,
+        "tg_search" => {
+            call::<TgSearch, _, _, _>(args, |a| app.telegram_search(a.query, a.cursor)).await
+        }
+        _ => return None,
+    })
+}
+
+/// Name of an NZB sent from the browser: the base name, made safe, ending in `.nzb`.
+pub fn nzb_file_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut clean: String = base
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ' | '(' | ')' | '[' | ']') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(150)
+        .collect();
+    clean = clean.trim_matches(['.', ' ']).to_string();
+    if clean.is_empty() {
+        clean = "subida".into();
+    }
+    if !clean.to_ascii_lowercase().ends_with(".nzb") {
+        clean.push_str(".nzb");
+    }
+    clean
+}
+
+/// Saves an NZB sent from the browser in its own folder under the data
+/// folder and adds its videos to the «Subir» list.
+pub async fn add_uploaded_nzb(
+    st: &WebState,
+    name: &str,
+    mode: ScanMode,
+    content: Vec<u8>,
+) -> Result<upload::AddReport, String> {
+    if content.is_empty() || content.len() > MAX_NZB_UPLOAD {
+        return Err("nzb_too_large".into());
+    }
+    let dir = st.nzb_dir.join(format!("{:016x}", rand_id()));
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    let path = dir.join(nzb_file_name(name));
+    tokio::fs::write(&path, &content)
+        .await
+        .map_err(|e| e.to_string())?;
+    upload::add_nzb(
+        &st.service,
+        &st.renamer,
+        vec![path.to_string_lossy().into_owned()],
+        mode,
+    )
+    .await
+}
+
+fn rand_id() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default(),
+    );
+    h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nzb_names_are_made_safe() {
+        assert_eq!(nzb_file_name("Peli (2024).nzb"), "Peli (2024).nzb");
+        assert_eq!(nzb_file_name("../../etc/passwd"), "passwd.nzb");
+        assert_eq!(nzb_file_name("C:\\x\\a.NZB"), "a.NZB");
+        assert_eq!(nzb_file_name("..."), "subida.nzb");
+        assert_eq!(nzb_file_name("a$b;c.nzb"), "a_b_c.nzb");
+    }
+
+    #[test]
+    fn only_the_upload_scope_is_reachable() {
+        assert!(upload_scope(Some("upload".into())).is_ok());
+        assert!(upload_scope(None).is_err());
+        assert!(upload_scope(Some("renamer".into())).is_err());
+    }
+}

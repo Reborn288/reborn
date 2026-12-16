@@ -106,11 +106,14 @@ impl LocalService {
             ))
             .map_err(err)?,
         );
-        let local_uploads = if web {
-            LocalUploads::default()
+        // The web interface keeps its own queue file: the desktop app may
+        // share the data folder on the same computer.
+        let queue = if web {
+            "local_uploads-web.json"
         } else {
-            LocalUploads::open(ctx.paths.data_dir.join("local_uploads.json")).map_err(err)?
+            "local_uploads.json"
         };
+        let local_uploads = LocalUploads::open(ctx.paths.data_dir.join(queue)).map_err(err)?;
         Ok(Self {
             paths: ctx.paths.clone(),
             secrets,
