@@ -457,6 +457,7 @@ mod tests {
                 },
                 sniffed_ext: None,
                 media: None,
+                hint: None,
             }],
             archives: 0,
             locked: 0,

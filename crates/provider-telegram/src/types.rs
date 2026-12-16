@@ -51,7 +51,15 @@ pub struct TgFileRef {
     pub size: u64,
     /// File name (untrusted text; see [`guess_name`]).
     pub name: String,
+    /// Text of the message (untrusted, up to [`MAX_TEXT`] characters):
+    /// channels often put the title, `[tmdbid=…]`, episode, languages and
+    /// codecs there, which complete what the name and headers say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
+
+/// Longest message text kept with a file.
+pub const MAX_TEXT: usize = 1000;
 
 impl TgFileRef {
     /// Stable identity: chat + message (file references change).
@@ -336,6 +344,7 @@ mod tests {
             dc_id: 2,
             size: 10,
             name: "x.mkv".into(),
+            text: None,
         };
         let json = serde_json::to_string(&f).unwrap();
         assert!(json.contains("\"ab01\""));

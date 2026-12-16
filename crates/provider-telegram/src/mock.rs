@@ -25,6 +25,18 @@ pub struct MockTelegram {
 impl MockTelegram {
     /// Adds a file sent in `chat` (`peer`) and returns its reference.
     pub fn add(&self, peer: TgPeer, chat: &str, name: &str, data: Vec<u8>) -> TgFileRef {
+        self.add_with_text(peer, chat, name, None, data)
+    }
+
+    /// As [`Self::add`], with the text of the message.
+    pub fn add_with_text(
+        &self,
+        peer: TgPeer,
+        chat: &str,
+        name: &str,
+        text: Option<&str>,
+        data: Vec<u8>,
+    ) -> TgFileRef {
         let mut files = self.files.lock().unwrap();
         let msg_id = files.len() as i32 + 1;
         let file = TgFileRef {
@@ -36,6 +48,7 @@ impl MockTelegram {
             dc_id: 2,
             size: data.len() as u64,
             name: name.into(),
+            text: text.map(str::to_string),
         };
         files.push(MockFile {
             found: TgFound {
@@ -43,7 +56,7 @@ impl MockTelegram {
                 chat: chat.into(),
                 date: 1_700_000_000 + i64::from(msg_id),
                 mime: "application/octet-stream".into(),
-                caption: None,
+                caption: text.and_then(|t| t.lines().next()).map(str::to_string),
             },
             data,
         });

@@ -208,6 +208,10 @@ pub struct RemoteListedFile {
     /// Container headers (resolution, codecs, tracks…), if readable.
     #[serde(default)]
     pub media: Option<MediaProbeInfo>,
+    /// Text that came with the file (the Telegram message): title, ids,
+    /// episode, languages or codecs that complete the name and headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 /// What a link or NZB holds that «Subir» can use.
@@ -969,6 +973,7 @@ impl WorkerContext {
                 },
                 sniffed_ext,
                 media,
+                hint: None,
             });
         }
         let sets = reborn_rar::group_volumes(&candidates);
@@ -1238,6 +1243,7 @@ impl WorkerContext {
                     },
                     sniffed_ext,
                     media,
+                    hint: None,
                 });
             }
             if unreadable {
@@ -1400,6 +1406,7 @@ impl WorkerContext {
                 file,
                 sniffed_ext,
                 media,
+                hint: None,
             });
         }
         let mut volumes = Vec::new();
@@ -1542,6 +1549,7 @@ impl WorkerContext {
                 },
                 sniffed_ext,
                 media,
+                hint: None,
             });
         }
         if !candidates.is_empty() {
@@ -1657,6 +1665,7 @@ impl WorkerContext {
                 file: telegram_ref(i, f),
                 sniffed_ext,
                 media,
+                hint: f.text.clone(),
             });
         }
         for candidates in by_chat.values() {
@@ -1672,6 +1681,12 @@ impl WorkerContext {
             });
             self.list_sets(&mut listing, candidates, open, password, true, VOLUME_OPENS)
                 .await;
+        }
+        // videos inside archives: the text of the first volume's message
+        for listed in listing.files.iter_mut().filter(|l| l.hint.is_none()) {
+            if let Some(first) = listed.file.archive.as_ref().and_then(|a| a.volumes.first()) {
+                listed.hint = files.get(first.index).and_then(|f| f.text.clone());
+            }
         }
         Ok(listing)
     }
@@ -1744,6 +1759,7 @@ impl WorkerContext {
                 file: browser_ref(i, f),
                 sniffed_ext,
                 media,
+                hint: None,
             });
         }
         if !archives.is_empty() {
@@ -1976,6 +1992,7 @@ impl WorkerContext {
                 },
                 sniffed_ext,
                 media,
+                hint: None,
             });
         }
         Ok(Ok(RemoteListing {

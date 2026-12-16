@@ -161,6 +161,7 @@ mod tests {
             dc_id: 2,
             size: len as u64,
             name: "x.mkv".into(),
+            text: None,
         };
         let api = Arc::new(Mem {
             data: data.clone(),

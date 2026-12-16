@@ -592,6 +592,12 @@ fn parse_messages(res: tl::enums::messages::Messages) -> (Vec<TgFound>, Option<O
             tl::enums::DocumentAttribute::Filename(f) => Some(f.file_name.as_str()),
             _ => None,
         });
+        let text = msg.message.trim();
+        let text = (!text.is_empty()).then(|| {
+            text.chars()
+                .take(crate::types::MAX_TEXT)
+                .collect::<String>()
+        });
         let caption = msg
             .message
             .lines()
@@ -609,6 +615,7 @@ fn parse_messages(res: tl::enums::messages::Messages) -> (Vec<TgFound>, Option<O
                 dc_id: doc.dc_id,
                 size: doc.size.max(0) as u64,
                 name,
+                text,
             },
             chat,
             date: i64::from(msg.date),

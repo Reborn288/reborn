@@ -564,7 +564,7 @@ export const uploads = {
 /** 64-bit ids are strings (JavaScript numbers would round them). */
 export type TgPeer = { kind: "user"; id: string; access_hash: string } | { kind: "chat"; id: string } | { kind: "channel"; id: string; access_hash: string };
 /** A file of a Telegram message (opaque to the UI except name and size). */
-export interface TgFileRef { peer: TgPeer; msg_id: number; doc_id: string; access_hash: string; file_reference: string; dc_id: number; size: number; name: string }
+export interface TgFileRef { peer: TgPeer; msg_id: number; doc_id: string; access_hash: string; file_reference: string; dc_id: number; size: number; name: string; text?: string | null }
 export interface TgFound { file: TgFileRef; chat: string; date: number; mime: string; caption: string | null }
 export interface TgUser { id: string; name: string; username: string | null }
 export interface TelegramStatus { api_configured: boolean; api_id: number | null; linked: boolean; account: TgUser | null }

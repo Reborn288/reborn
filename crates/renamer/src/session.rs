@@ -327,6 +327,8 @@ struct RemotePart {
     media: Option<MediaDetails>,
     /// Stand-in folder of the origin (parent of every listed folder).
     root: PathBuf,
+    /// Text that came with the file (a Telegram message), see [`apply_hint`].
+    hint: Option<String>,
 }
 
 /// What an item is uploaded as («Subir» tab): normalized names and folders,
@@ -669,6 +671,7 @@ impl Session {
                     file: listed.file.clone(),
                     media: listed.media.clone(),
                     root: root.clone(),
+                    hint: listed.hint.clone(),
                 },
             );
             let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -905,6 +908,9 @@ impl Session {
                         }
                     }
                 }
+                if let Some(hint) = self.remote.get(&group[0]).and_then(|r| r.hint.as_deref()) {
+                    apply_hint(&mut item, hint);
+                }
                 new_items.push(item);
             }
         }
@@ -937,7 +943,29 @@ impl Session {
                         } else {
                             vec![it.title.as_str()]
                         };
-                        let fname_langs = lang::detect_filename_languages(&fname, &known_titles);
+                        let hint = remote
+                            .get(&it.parts[0].path)
+                            .and_then(|r| r.hint.as_deref());
+                        let mut fname_langs =
+                            lang::detect_filename_languages(&fname, &known_titles);
+                        if let Some(hint) = hint {
+                            for l in lang::detect_filename_languages(hint, &known_titles) {
+                                if !fname_langs.contains(&l) {
+                                    fname_langs.push(l);
+                                }
+                            }
+                            fill_details_from_hint(&mut it.details, hint);
+                            // headers not read: the languages of the name and the message
+                            if it.details.audio.is_empty() {
+                                it.details.audio = fname_langs
+                                    .iter()
+                                    .map(|l| reborn_media::AudioTrack {
+                                        language: l.clone(),
+                                        ..Default::default()
+                                    })
+                                    .collect();
+                            }
+                        }
                         let check = lang::cross_check_languages(&header_langs, &fname_langs);
                         // Fill any unlabelled (`und`/empty) audio tracks from merged languages.
                         let mut extra_iter = check
@@ -2221,6 +2249,86 @@ fn problem_code(p: NameProblem) -> &'static str {
     }
 }
 
+/// Completes an item with the text that came with its file (a Telegram
+/// message such as `3x11 · Millennium (1996) · Daño Colateral [tmdbid=4330]`):
+/// ids the name lacks, a title and year when the name gives none, and the
+/// season and episode. The name and the folders keep precedence otherwise.
+fn apply_hint(item: &mut Item, hint: &str) {
+    if item.tmdb_id.is_empty() {
+        item.tmdb_id = parse::detect_tmdb_id(hint);
+    }
+    if item.tvdb_id.is_empty() {
+        item.tvdb_id = parse::detect_tvdb_id(hint);
+    }
+    if item.imdb.is_empty() {
+        item.imdb = parse::detect_imdb_id(hint);
+    }
+    let lines: Vec<String> = hint
+        .lines()
+        .map(|l| l.replace(['·', '|', '•', '—', '–'], " - "))
+        .filter(|l| l.chars().any(char::is_alphanumeric))
+        .collect();
+    // the first segment of a line that reads as «Title (Year)»
+    let titled = lines.iter().find_map(|line| {
+        line.split(" - ").find_map(|seg| {
+            let seg = seg.trim_start_matches(|c: char| !c.is_alphanumeric());
+            let (t, y) = parse::detect_clean_title_and_year(seg);
+            let year: i32 = y.parse().ok()?;
+            (!t.trim().is_empty() && !parse::looks_like_random_name(&t)).then_some((t, year))
+        })
+    });
+    if let Some((title, year)) = titled
+        && (item.title.trim().is_empty()
+            || parse::looks_like_random_name(&item.title)
+            || item.year <= 0)
+    {
+        item.title = title;
+        item.year = year;
+        item.match_source = "message".into();
+    }
+    if item.kind == MediaKind::Tv && item.episodes.is_empty() {
+        for line in &lines {
+            let ep = parse::detect_episode(line.trim(), &item.title);
+            if !ep.episodes.is_empty() {
+                if item.season < 0 {
+                    item.season = ep.season;
+                }
+                item.episodes = ep.episodes;
+                break;
+            }
+        }
+    }
+}
+
+/// Resolution and video codec from the text that came with a file, when
+/// its headers could not be read.
+fn fill_details_from_hint(details: &mut MediaDetails, hint: &str) {
+    let lower = hint.to_lowercase();
+    if details.height <= 0 {
+        let res = [
+            ("2160p", 3840, 2160),
+            ("1080p", 1920, 1080),
+            ("720p", 1280, 720),
+            ("576p", 720, 576),
+            ("480p", 720, 480),
+        ];
+        if let Some((_, w, h)) = res.iter().find(|(tag, _, _)| lower.contains(tag)) {
+            details.width = *w;
+            details.height = *h;
+        }
+    }
+    if details.video_codec.trim().is_empty() {
+        let compact: String = lower.chars().filter(|c| c.is_alphanumeric()).collect();
+        if ["h265", "x265", "hevc"].iter().any(|t| compact.contains(t)) {
+            details.video_codec = "h265".into();
+        } else if ["h264", "x264", "avc"].iter().any(|t| compact.contains(t)) {
+            details.video_codec = "h264".into();
+        } else if compact.contains("av1") {
+            details.video_codec = "AV1".into();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2420,11 +2528,13 @@ mod tests {
                         }],
                         ..Default::default()
                     }),
+                    hint: None,
                 },
                 RemoteListedFile {
                     file: file(1, "Heat.1995.1080p.spa.srt", &["Heat.1995.1080p"], 40_000),
                     sniffed_ext: None,
                     media: None,
+                    hint: None,
                 },
                 // an obfuscated name: a video only because of its first bytes
                 RemoteListedFile {
@@ -2434,6 +2544,7 @@ mod tests {
                         container_title: "Inception (2010)".into(),
                         ..Default::default()
                     }),
+                    hint: None,
                 },
             ],
             locked: 0,
@@ -2493,6 +2604,73 @@ mod tests {
         );
         assert!(job.files[1].name.ends_with(".srt"));
         assert!(job.job_id().is_ok());
+    }
+
+    /// A Telegram file: the message says what the name does not.
+    #[test]
+    fn the_message_of_a_telegram_file_completes_its_name() {
+        use reborn_worker::local_remote::{RemoteFileRef, RemoteListedFile, RemoteListing};
+        let text = "📺 3x11 · Millennium (1996) · Daño Colateral [tmdbid=4330]\n\
+                    🖥 [1080p] · 🌐 [spa] [eng] · 🔊 [AAC] [Dolby Digital Plus] · 🔊 [2.0]\n\
+                    🧬 [H.265] · 📦 [1.7GB]";
+        let listed = |media: Option<MediaDetails>| RemoteListedFile {
+            file: RemoteFileRef {
+                index: 0,
+                name: "1080p - [spa, eng] - Millennium - 3x11 - Daño Colateral.mkv".into(),
+                path: Vec::new(),
+                size: 1_700_000_000,
+                source_file_id: Some("c1:5".into()),
+                archive: None,
+            },
+            sniffed_ext: None,
+            media,
+            hint: Some(text.into()),
+        };
+        let listing = |media| RemoteListing {
+            origin: RemoteOrigin::Telegram { files: Vec::new() },
+            files: vec![listed(media)],
+            locked: 0,
+            skipped: Vec::new(),
+            incomplete: Vec::new(),
+            archives: 0,
+        };
+
+        // headers not read: everything comes from the name and the message
+        let mut s = Session::for_upload();
+        let id = s.add_remote(&listing(None), ScanMode::Auto)[0];
+        let it = s.items.iter().find(|i| i.id == id).unwrap();
+        assert_eq!(it.kind, MediaKind::Tv);
+        assert_eq!(it.tmdb_id, "4330");
+        assert_eq!((it.title.as_str(), it.year), ("Millennium", 1996));
+        assert_eq!((it.season, it.episodes.clone()), (3, vec![11]));
+        assert_eq!(
+            (it.details.height, it.details.video_codec.as_str()),
+            (1080, "h265")
+        );
+        assert_eq!(it.upload_languages(), ["spa", "eng"]);
+
+        // headers read: they win; the message only adds what they lack
+        let mut s = Session::for_upload();
+        let media = MediaDetails {
+            width: 1920,
+            height: 800,
+            video_codec: "h264".into(),
+            audio: vec![
+                reborn_media::AudioTrack {
+                    language: "spa".into(),
+                    ..Default::default()
+                },
+                reborn_media::AudioTrack::default(),
+            ],
+            ..Default::default()
+        };
+        let id = s.add_remote(&listing(Some(media)), ScanMode::Auto)[0];
+        let it = s.items.iter().find(|i| i.id == id).unwrap();
+        assert_eq!(
+            (it.details.height, it.details.video_codec.as_str()),
+            (800, "h264")
+        );
+        assert_eq!(it.upload_languages(), ["spa", "eng"]);
     }
 
     #[test]
