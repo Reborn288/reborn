@@ -79,6 +79,9 @@ async fn env_with_secrets(
     secrets
         .set(&names::usenet_password("main"), &Secret::new("pass"))
         .unwrap();
+    secrets
+        .set(&names::usenet_password("reader"), &Secret::new("pass"))
+        .unwrap();
     let mut ctx = WorkerContext::open(Paths::under(dir.path()), cfg, secrets).unwrap();
     ctx.overrides = Overrides {
         alldebrid_base_url: Some(ad.base_url()),
@@ -95,6 +98,46 @@ async fn env_with_secrets(
         nntp,
         ctx,
     }
+}
+
+/// Adds a download-only account on the same mock server (under another host
+/// name): NZB articles are never read with an upload account.
+fn add_download_account(e: &mut Env) {
+    let mut reader = e.ctx.config.usenet_profiles[0].clone();
+    reader.name = "reader".into();
+    // Another server name: the same account as the upload one never downloads.
+    reader.host = "localhost".into();
+    reader.role = Some(reborn_worker::config::UsenetRole::Download);
+    reader.newsgroups.clear();
+    e.ctx.config.usenet_profiles.push(reader);
+}
+
+#[tokio::test]
+async fn nzbs_are_never_read_with_an_upload_account() {
+    let e = env(Default::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("release.nzb");
+    let nzb = Nzb {
+        files: vec![reborn_nzb::NzbFile {
+            poster: "poster@mock.example".into(),
+            date: 1,
+            subject: "\"Some.Movie.2021.mkv\" yEnc (1/1)".into(),
+            groups: vec!["alt.binaries.test".into()],
+            segments: vec![reborn_nzb::Segment {
+                number: 1,
+                bytes: 1000,
+                message_id: "missing@mock.example".into(),
+            }],
+        }],
+        ..Default::default()
+    };
+    std::fs::write(&path, nzb.to_xml().unwrap()).unwrap();
+    assert!(e.ctx.config.download_profiles().is_empty());
+    let Err(error) = e.ctx.list_remote_nzb(&path).await else {
+        panic!("an NZB was read without a download account");
+    };
+    assert!(matches!(error, WorkerError::NotConfigured(_)), "{error:?}");
+    assert!(!e.ctx.source_capabilities().0);
 }
 
 #[tokio::test]
@@ -1692,7 +1735,7 @@ async fn remote_direct_full_download_cleans_up_an_interrupted_archive() {
 async fn nzb_contents_are_uploaded_again() {
     use reborn_worker::local_remote::RemoteOrigin;
     use reborn_worker::local_upload::{LocalFile, LocalJob};
-    let e = env(Default::default()).await;
+    let mut e = env(Default::default()).await;
     // an NZB to start from: a local file uploaded with an obfuscated name
     let src = tempfile::tempdir().unwrap();
     let video = src.path().join("x.mkv");
@@ -1719,6 +1762,7 @@ async fn nzb_contents_are_uploaded_again() {
     let nzb_path = src.path().join("release.nzb");
     std::fs::write(&nzb_path, &r.nzb_xml).unwrap();
 
+    add_download_account(&mut e);
     let listing = e.ctx.list_remote_nzb(&nzb_path).await.unwrap();
     // PAR2 volumes of the NZB are not listed
     assert_eq!(listing.files.len(), 1, "{:?}", listing.files);
@@ -1770,7 +1814,7 @@ async fn nzb_upload_repairs_a_missing_rar_article_after_listing() {
     use reborn_worker::local_upload::{LocalFile, LocalJob};
 
     const PART: usize = 12_000;
-    let e = env(Default::default()).await;
+    let mut e = env(Default::default()).await;
     let video = synthetic::bytes(33, 0, 420_007);
     let volumes = rar5(
         &[Entry {
@@ -1856,6 +1900,7 @@ async fn nzb_upload_repairs_a_missing_rar_article_after_listing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Travel.nzb");
     std::fs::write(&path, nzb.to_xml().unwrap()).unwrap();
+    add_download_account(&mut e);
     let listing = e.ctx.list_remote_nzb(&path).await.unwrap();
     assert_eq!(listing.files.len(), 1);
     assert!(listing.files[0].file.archive.is_some());
@@ -1922,7 +1967,7 @@ async fn nzb_upload_repairs_a_missing_rar_article_after_listing() {
 async fn encrypted_rar_volumes_in_an_nzb_are_uploaded_as_one_file() {
     use reborn_rar::writer::{Entry, rar5};
     use reborn_worker::local_upload::{LocalFile, LocalJob};
-    let e = env(Default::default()).await;
+    let mut e = env(Default::default()).await;
     let video = synthetic::bytes(11, 0, 200_003);
     let subs = b"1\n00:00:01,000 --> 00:00:02,000\nHola\n".to_vec();
     let volumes = rar5(
@@ -1989,6 +2034,7 @@ async fn encrypted_rar_volumes_in_an_nzb_are_uploaded_as_one_file() {
     let nzb_path = src.path().join("Tierra.nzb");
     std::fs::write(&nzb_path, nzb.to_xml().unwrap()).unwrap();
 
+    add_download_account(&mut e);
     let listing = e.ctx.list_remote_nzb(&nzb_path).await.unwrap();
     assert_eq!((listing.archives, listing.locked), (0, 0));
     let names: Vec<&str> = listing.files.iter().map(|f| f.file.name.as_str()).collect();

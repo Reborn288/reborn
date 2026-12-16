@@ -49,6 +49,17 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > `reborn-cli --test rescue`); **pendiente** validarlo contra proveedores
 > Usenet reales.
 
+> **Las cuentas de subida nunca descargan (2026-12-17)** — **Implementado**:
+> los artículos de un NZB («Subir» desde NZB, trabajos NZB del coordinador y
+> `reborn rescue --from`) solo se leen con cuentas activas de rol Descarga o
+> Ambas; ya no se recurre a la cuenta de subida cuando no hay de descarga
+> (el worker deja de anunciar NZB y «Subir» da `NotConfigured`). Una cuenta de
+> descarga que es la misma que una de solo subida (mismo servidor, puerto y
+> usuario con otro nombre de perfil) se descarta, y las de rol Ambas van
+> detrás de las de solo descarga. El log dice con qué cuenta se leen los NZB.
+> Probado con `MockNntp`; **pendiente** validarlo con el uploader que vio
+> consumo en VIPerNews.
+
 > **Rendimiento en ARM sin AES: PAR2 por lotes y ChaCha20 (D42, D43,
 > 2026-12-08)** — **Validado real** en una Raspberry Pi 4B (4× Cortex-A72 sin
 > extensiones criptográficas): un perfil con `perf` mostró el 42-56 % de la CPU

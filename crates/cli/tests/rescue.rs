@@ -57,10 +57,9 @@ fn insert_article(server: &MockNntp, id: &str, body: &[u8]) {
 }
 
 #[tokio::test]
-async fn rescue_cli_rescues_directory_of_nzbs_and_supports_dry_run() {
+async fn rescue_cli_never_reads_with_an_upload_account() {
     let source = MockNntp::start(MockNntpConfig::default()).await;
     let target = MockNntp::start(MockNntpConfig::default()).await;
-
     let home = tempfile::tempdir().unwrap();
     let paths = Paths::under(home.path());
     let cfg = WorkerConfig {
@@ -69,6 +68,45 @@ async fn rescue_cli_rescues_directory_of_nzbs_and_supports_dry_run() {
             profile("omicron", target.addr.port(), UsenetRole::Both),
         ],
         active_usenet_profile: Some("viper".into()),
+        ..WorkerConfig::default()
+    };
+    cfg.save(&paths.config_file).unwrap();
+    let nzb = home.path().join("movie.nzb");
+    std::fs::write(&nzb, "<nzb></nzb>").unwrap();
+    let src_env = EnvSecretStore::var_name(&names::usenet_password("viper"));
+    let dst_env = EnvSecretStore::var_name(&names::usenet_password("omicron"));
+    let mut cmd = cli(home.path());
+    cmd.env(&src_env, "pass").env(&dst_env, "pass").args([
+        "rescue",
+        nzb.to_str().unwrap(),
+        "--from",
+        "viper",
+        "--to",
+        "omicron",
+    ]);
+    let out = run(cmd).await;
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("upload accounts never download"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+async fn rescue_cli_rescues_directory_of_nzbs_and_supports_dry_run() {
+    let source = MockNntp::start(MockNntpConfig::default()).await;
+    let target = MockNntp::start(MockNntpConfig::default()).await;
+
+    let home = tempfile::tempdir().unwrap();
+    let paths = Paths::under(home.path());
+    let cfg = WorkerConfig {
+        usenet_profiles: vec![
+            // Articles are only ever read with a download account.
+            profile("viper", source.addr.port(), UsenetRole::Download),
+            profile("omicron", target.addr.port(), UsenetRole::Both),
+        ],
+        active_usenet_profile: Some("omicron".into()),
         ..WorkerConfig::default()
     };
     cfg.save(&paths.config_file).unwrap();
@@ -205,10 +243,11 @@ async fn rescue_cli_continues_batch_after_errors_and_exits_nonzero() {
     let paths = Paths::under(home.path());
     let cfg = WorkerConfig {
         usenet_profiles: vec![
-            profile("viper", source.addr.port(), UsenetRole::Upload),
+            // Articles are only ever read with a download account.
+            profile("viper", source.addr.port(), UsenetRole::Download),
             profile("omicron", target.addr.port(), UsenetRole::Both),
         ],
-        active_usenet_profile: Some("viper".into()),
+        active_usenet_profile: Some("omicron".into()),
         ..WorkerConfig::default()
     };
     cfg.save(&paths.config_file).unwrap();

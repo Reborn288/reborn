@@ -251,7 +251,9 @@ async fn service(
     config.usenet_profiles = vec![
         UsenetProfile {
             name: "source".into(),
-            host: "127.0.0.1".into(),
+            // Another server name than the upload account: an upload
+            // account never downloads, even under a second profile.
+            host: "localhost".into(),
             port: nntp.addr.port(),
             tls: false,
             username: Some("user".into()),

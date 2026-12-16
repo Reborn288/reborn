@@ -26,7 +26,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let paths = Paths::resolve()?;
     let config = WorkerConfig::load(&paths.config_file)?;
-    let profile = config.active_profile().ok_or("no active Usenet profile")?;
+    let profile = config
+        .source_profile()
+        .ok_or("no Usenet download account")?;
     let mut nntp = NntpConfig::new(&profile.host, profile.port, profile.tls);
     nntp.ca_pem = profile.ca_pem.clone();
     if let Some(user) = &profile.username {

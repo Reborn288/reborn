@@ -95,7 +95,7 @@ const es = {
   accounts: {
     title: "Cuentas Usenet",
     text: "Configura hasta 5 cuentas y asigna a cada una su función.",
-    sourceHint: "Se descarga con tus cuentas Usenet de descarga (abajo) o, si no tienes, con la de subida.",
+    sourceHint: "Se descarga solo con tus cuentas Usenet de descarga (abajo). Las cuentas de subida nunca descargan.",
     unnamed: "Cuenta {{n}}", missing: "Faltan datos", summary: "{{user}} · {{n}} conexiones",
     role: "Uso de la cuenta",
     enabled: "Cuenta activa {{account}}", disabled: "Desactivada",
@@ -546,7 +546,7 @@ const en: typeof es = {
   accounts: {
     title: "Usenet accounts",
     text: "Set up to 5 accounts and assign each one a role.",
-    sourceHint: "Downloads use your download accounts (below) or, without one, the upload account.",
+    sourceHint: "Downloads only use your Usenet download accounts (below). Upload accounts never download.",
     unnamed: "Account {{n}}", missing: "Details missing", summary: "{{user}} · {{n}} connections",
     role: "Account use",
     enabled: "Account enabled {{account}}", disabled: "Disabled",
