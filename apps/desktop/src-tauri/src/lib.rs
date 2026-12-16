@@ -270,6 +270,7 @@ pub fn run() {
             media_renamer::commands::mr_set_episode,
             media_renamer::commands::mr_set_kind,
             media_renamer::commands::mr_set_languages,
+            media_renamer::commands::mr_set_details,
             media_renamer::commands::mr_set_options,
             media_renamer::commands::mr_rename,
             media_renamer::commands::mr_undo,

@@ -262,6 +262,19 @@ impl RenamerState {
         self.snapshot_of(scope.as_deref()).await
     }
 
+    pub async fn set_details(
+        &self,
+        id: u32,
+        details: crate::session::ManualDetails,
+        scope: Option<String>,
+    ) -> Res<Snapshot> {
+        self.session(scope.as_deref())?
+            .lock()
+            .await
+            .set_details(id, details)?;
+        self.snapshot_of(scope.as_deref()).await
+    }
+
     pub async fn set_kind(&self, id: u32, kind: MediaKind, scope: Option<String>) -> Res<Snapshot> {
         self.session(scope.as_deref())?
             .lock()

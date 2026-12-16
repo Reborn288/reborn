@@ -102,6 +102,8 @@ pub struct Item {
     /// Audio languages set by hand («Subir»), used instead of the detected
     /// ones.
     pub manual_languages: Vec<String>,
+    /// The technical data was set by hand ([`Session::set_details`]).
+    pub manual_details: bool,
 }
 
 impl Item {
@@ -169,6 +171,51 @@ pub struct DetailsView {
     pub duration_secs: Option<u64>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub container_title: String,
+    /// Set by hand (see [`Session::set_details`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
+    /// Video height (0 = unknown), for editing.
+    pub height: i64,
+}
+
+/// Technical data typed in by hand, for files whose headers could not be
+/// read (or were read wrong).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ManualDetails {
+    /// Video height: `2160`, `1080`, `720`… (0 = unknown).
+    #[serde(default)]
+    pub height: i64,
+    #[serde(default)]
+    pub video_codec: String,
+    #[serde(default)]
+    pub hdr_format: String,
+    #[serde(default)]
+    pub audio: Vec<ManualAudio>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ManualAudio {
+    #[serde(default)]
+    pub codec: String,
+    /// Channel count: 2 = stereo, 6 = 5.1, 8 = 7.1.
+    #[serde(default)]
+    pub channels: i64,
+    /// Language (`spa`, `eng`, `lat`…); empty when unknown.
+    #[serde(default)]
+    pub language: String,
+}
+
+/// Width of the usual frame for a height typed by hand.
+fn width_for(height: i64) -> i64 {
+    match height {
+        h if h >= 2160 => 3840,
+        h if h >= 1440 => 2560,
+        h if h >= 1080 => 1920,
+        h if h >= 720 => 1280,
+        h if h >= 576 => 720,
+        h if h > 0 => 720,
+        _ => 0,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -230,7 +277,8 @@ pub struct RenameReport {
 /// Hand-set audio languages fill tracks whose language is unknown.
 fn media_info_of(it: &Item) -> Option<reborn_protocol::FileMediaInfo> {
     let d = &it.details;
-    if d.source == MiSource::None || !d.has_any_data() {
+    // nothing read and nothing typed in
+    if (d.source == MiSource::None && !it.manual_details) || !d.has_any_data() {
         return None;
     }
     let mut manual = it.manual_languages.iter();
@@ -854,6 +902,7 @@ impl Session {
                     error: None,
                     renamed: false,
                     manual_languages: Vec::new(),
+                    manual_details: false,
                 };
                 match kind {
                     MediaKind::Movie => {
@@ -1504,6 +1553,8 @@ impl Session {
             size: it.parts.iter().map(|p| p.size).sum(),
             duration_secs: d.duration_secs,
             container_title: d.container_title.clone(),
+            manual: it.manual_details,
+            height: d.height,
         };
         let mut status;
         let mut problem = it.error.clone();
@@ -2197,6 +2248,52 @@ impl Session {
         Ok(())
     }
 
+    /// Technical data typed in by hand: resolution, video codec, HDR and
+    /// the audio tracks replace what was read; the rest (size, duration,
+    /// subtitles, container title) stays. The audio languages then come
+    /// from these tracks.
+    pub fn set_details(&mut self, id: u32, manual: ManualDetails) -> Result<(), String> {
+        let short = |s: &str| -> Result<String, String> {
+            let s = s.trim();
+            if s.chars().count() > 32 || s.chars().any(char::is_control) {
+                return Err("bad_details".into());
+            }
+            Ok(s.to_string())
+        };
+        if !(0..=8640).contains(&manual.height) || manual.audio.len() > 32 {
+            return Err("bad_details".into());
+        }
+        let mut audio = Vec::with_capacity(manual.audio.len());
+        for a in &manual.audio {
+            if !(0..=24).contains(&a.channels) {
+                return Err("bad_details".into());
+            }
+            let language = if a.language.trim().is_empty() {
+                String::new()
+            } else {
+                language_code(&a.language).ok_or_else(|| "bad_language".to_string())?
+            };
+            audio.push(reborn_media::AudioTrack {
+                codec: short(&a.codec)?,
+                channels: a.channels,
+                language,
+            });
+        }
+        let (video_codec, hdr_format) = (short(&manual.video_codec)?, short(&manual.hdr_format)?);
+        let item = self.item_mut(id).ok_or_else(|| "not_found".to_string())?;
+        let d = &mut item.details;
+        if manual.height != d.height {
+            d.height = manual.height;
+            d.width = width_for(manual.height);
+        }
+        d.video_codec = video_codec;
+        d.hdr_format = hdr_format;
+        d.audio = audio;
+        item.manual_languages.clear();
+        item.manual_details = true;
+        Ok(())
+    }
+
     /// Manual movie/TV switch; clears the identification.
     pub fn set_kind(&mut self, id: u32, kind: MediaKind) {
         let Some(item) = self.item_mut(id) else {
@@ -2671,6 +2768,101 @@ mod tests {
             (800, "h264")
         );
         assert_eq!(it.upload_languages(), ["spa", "eng"]);
+    }
+
+    /// Headers not read: the technical data is typed in by hand.
+    #[test]
+    fn technical_data_can_be_set_by_hand() {
+        use reborn_worker::local_remote::{RemoteFileRef, RemoteListedFile, RemoteListing};
+        let listing = RemoteListing {
+            origin: RemoteOrigin::Telegram { files: Vec::new() },
+            files: vec![RemoteListedFile {
+                file: RemoteFileRef {
+                    index: 0,
+                    name: "Heat.1995.mkv".into(),
+                    path: Vec::new(),
+                    size: 4_000_000_000,
+                    source_file_id: Some("c1:9".into()),
+                    archive: None,
+                },
+                sniffed_ext: None,
+                media: None,
+                hint: None,
+            }],
+            locked: 0,
+            skipped: Vec::new(),
+            incomplete: Vec::new(),
+            archives: 0,
+        };
+        let mut s = Session::for_upload();
+        let id = s.add_remote(&listing, ScanMode::Movies)[0];
+        s.item_mut(id).unwrap().chosen = Some(movie("Heat", 1995, "949"));
+        assert_eq!(s.upload_plan(id), Err("no_language".into()));
+
+        let manual = ManualDetails {
+            height: 1080,
+            video_codec: "h265".into(),
+            hdr_format: "HDR10".into(),
+            audio: vec![
+                ManualAudio {
+                    codec: "EAC3".into(),
+                    channels: 6,
+                    language: "Español".into(),
+                },
+                ManualAudio {
+                    codec: "AAC".into(),
+                    channels: 2,
+                    language: "en".into(),
+                },
+            ],
+        };
+        s.set_details(id, manual.clone()).unwrap();
+        let it = s.items.iter().find(|i| i.id == id).unwrap();
+        assert_eq!((it.details.width, it.details.height), (1920, 1080));
+        assert_eq!(it.upload_languages(), ["spa", "eng"]);
+        let view = s.views().into_iter().find(|v| v.id == id).unwrap();
+        assert!(view.details.manual);
+        assert_eq!(view.details.resolution, "1920x1080");
+        assert_eq!(view.details.audio[0].channels, "6ch");
+        let plan = s.upload_plan(id).expect("plan with the languages typed in");
+        let info = plan.media_info.expect("media info");
+        assert_eq!(info.video_codec, "h265");
+        assert_eq!(info.audio.len(), 2);
+
+        // the same height keeps the width that was read (2.39:1 films)
+        s.item_mut(id).unwrap().details.width = 1920;
+        s.item_mut(id).unwrap().details.height = 800;
+        s.set_details(
+            id,
+            ManualDetails {
+                height: 800,
+                ..manual.clone()
+            },
+        )
+        .unwrap();
+        let it = s.items.iter().find(|i| i.id == id).unwrap();
+        assert_eq!((it.details.width, it.details.height), (1920, 800));
+
+        // wrong values change nothing
+        let mut wrong_language = manual.clone();
+        wrong_language.audio[0].language = "klingon-ish".into();
+        assert_eq!(
+            s.set_details(id, wrong_language),
+            Err("bad_language".into())
+        );
+        assert_eq!(
+            s.set_details(
+                id,
+                ManualDetails {
+                    height: -1,
+                    ..manual.clone()
+                }
+            ),
+            Err("bad_details".into())
+        );
+        let it = s.items.iter().find(|i| i.id == id).unwrap();
+        assert_eq!(it.upload_languages(), ["spa", "eng"]);
+        assert_eq!(s.set_details(999, manual), Err("not_found".into()));
     }
 
     #[test]

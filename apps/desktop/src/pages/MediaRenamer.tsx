@@ -1,11 +1,11 @@
 // «Renombrador multimedia»: pick files or folders, identify them (TMDB /
 // TheTVDB), review the proposed names and rename. Local renaming only.
-import { AlertTriangle, ArrowRight, CheckCircle2, Clapperboard, FilePlus2, FolderPlus, History, KeyRound, RotateCcw, RotateCw, Search, Settings2, Sparkles, Trash2, Tv, Wand2 } from "lucide-react";
+import { AlertTriangle, ArrowRight, Pencil, Plus, X, CheckCircle2, Clapperboard, FilePlus2, FolderPlus, History, KeyRound, RotateCcw, RotateCw, Search, Settings2, Sparkles, Trash2, Tv, Wand2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Field, Input, Notice, Section, Sheet, Switch } from "../components/ui";
 import type { FixTarget } from "../lib/errors";
-import { formatBytes, pickPaths, renamer, type Candidate, type MediaKind, type RenameHistoryEntry, type RenameItem, type RenamerApi, type RenamerState, type RenameStatus, type ScanMode } from "../lib/ipc";
+import { formatBytes, pickPaths, renamer, type ManualDetails, type Candidate, type MediaKind, type RenameHistoryEntry, type RenameItem, type RenamerApi, type RenamerState, type RenameStatus, type ScanMode } from "../lib/ipc";
 
 export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 
@@ -385,9 +385,11 @@ export function ItemSheet({
   const [applyShow, setApplyShow] = useState(true);
   const [season, setSeason] = useState("");
   const [episodes, setEpisodes] = useState("");
+  const [editingTech, setEditingTech] = useState(false);
 
   useEffect(() => {
     if (!item) return;
+    setEditingTech(false);
     setQuery(item.title);
     setYear(item.year ? String(item.year) : "");
     setKind(item.kind);
@@ -546,18 +548,142 @@ export function ItemSheet({
         </Section>
       )}
 
-      <Section title={t("renamer.detail.technical")} aside={<span className="text-[11px] text-muted">{t(`renamer.detail.source.${d.source}`)}</span>}>
-        {(d.source === "native" || d.source === "none") && <p className="text-[11px] text-muted">{t("renamer.detail.approximate")}</p>}
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[12px]">
-          <dt className="text-muted">Vídeo</dt>
-          <dd>{[d.video_format, d.resolution, d.video_codec, d.hdr].filter(Boolean).join(" · ") || "—"}</dd>
-          <dt className="text-muted">Audio</dt>
-          <dd>{d.audio.map((a) => [a.codec, a.channels, a.language].filter(Boolean).join(" ")).join(" · ") || "—"}</dd>
-          <dt className="text-muted">Tamaño</dt>
-          <dd>{formatBytes(d.size)}</dd>
-        </dl>
+      <Section
+        title={t("renamer.detail.technical")}
+        aside={
+          <span className="flex items-center gap-2 text-[11px] text-muted">
+            {t(`renamer.detail.source.${d.manual ? "manual" : d.source}`)}
+            {!editingTech && (
+              <button type="button" className="inline-flex items-center gap-1 font-medium text-violet-600 hover:underline dark:text-violet-400" onClick={() => setEditingTech(true)}>
+                <Pencil size={12} />
+                {t("renamer.detail.edit")}
+              </button>
+            )}
+          </span>
+        }
+      >
+        {editingTech ? (
+          <TechEditor
+            key={item.id}
+            item={item}
+            busy={busy === "details"}
+            onCancel={() => setEditingTech(false)}
+            onSave={async (m) => {
+              await run("details", () => api.setDetails(item.id, m));
+              setEditingTech(false);
+            }}
+          />
+        ) : (
+          <>
+            {!d.manual && (d.source === "native" || d.source === "none") && <p className="text-[11px] text-muted">{t("renamer.detail.approximate")}</p>}
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[12px]">
+              <dt className="text-muted">Vídeo</dt>
+              <dd>{[d.video_format, d.resolution, d.video_codec, d.hdr].filter(Boolean).join(" · ") || "—"}</dd>
+              <dt className="text-muted">Audio</dt>
+              <dd>{d.audio.map((a) => [a.codec, a.channels, a.language].filter(Boolean).join(" ")).join(" · ") || "—"}</dd>
+              <dt className="text-muted">Tamaño</dt>
+              <dd>{formatBytes(d.size)}</dd>
+            </dl>
+          </>
+        )}
       </Section>
     </Sheet>
+  );
+}
+
+const RESOLUTIONS = [2160, 1440, 1080, 720, 576, 480];
+const VIDEO_CODECS = ["h265", "h264", "AV1", "VP9", "MPEG-2", "XVID", "VC-1"];
+const HDR_FORMATS = ["HDR10", "HDR10+", "Dolby Vision", "HLG"];
+const AUDIO_CODECS = ["AAC", "AC3", "EAC3", "DTS", "DTS-HD MA", "TrueHD", "FLAC", "Opus", "MP3", "PCM"];
+const CHANNELS: [number, string][] = [[1, "1.0"], [2, "2.0"], [6, "5.1"], [8, "7.1"]];
+const fieldClass = "h-9 w-full rounded-xl border border-line bg-field px-2 text-[13px] text-ink focus:border-violet-500 focus:outline-none";
+
+/** Technical data typed in by hand (headers unreadable or wrong). */
+function TechEditor({ item, busy, onSave, onCancel }: { item: RenameItem; busy: boolean; onSave: (m: ManualDetails) => Promise<void>; onCancel: () => void }) {
+  const { t } = useTranslation();
+  const d = item.details;
+  const height = d.height ?? (Number(d.resolution.split("x")[1]) || 0);
+  const parseChannels = (c: string) => Number(c.replace(/ch$/, "")) || 0;
+  const [form, setForm] = useState<ManualDetails>({
+    height,
+    video_codec: d.video_codec,
+    hdr_format: d.hdr,
+    audio: d.audio.map((a) => ({ codec: a.codec, channels: parseChannels(a.channels), language: a.language })),
+  });
+  const withCurrent = (list: string[], value: string) => (value && !list.includes(value) ? [value, ...list] : list);
+  const heights = height && !RESOLUTIONS.includes(height) ? [height, ...RESOLUTIONS] : RESOLUTIONS;
+  const setTrack = (i: number, patch: Partial<ManualDetails["audio"][number]>) =>
+    setForm({ ...form, audio: form.audio.map((a, j) => (j === i ? { ...a, ...patch } : a)) });
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void onSave({ ...form, audio: form.audio.map((a) => ({ ...a, language: a.language.trim() })) });
+      }}
+    >
+      <p className="text-[11px] text-muted">{t("renamer.detail.editHint")}</p>
+      <div className="grid grid-cols-3 gap-2">
+        <label className="space-y-1 text-[11px] text-muted">
+          {t("renamer.detail.resolution")}
+          <select className={fieldClass} value={form.height} onChange={(e) => setForm({ ...form, height: Number(e.target.value) })}>
+            <option value={0}>{t("renamer.detail.unknown")}</option>
+            {heights.map((h) => (
+              <option key={h} value={h}>{h}p</option>
+            ))}
+          </select>
+        </label>
+        <label className="space-y-1 text-[11px] text-muted">
+          {t("renamer.detail.videoCodec")}
+          <select className={fieldClass} value={form.video_codec} onChange={(e) => setForm({ ...form, video_codec: e.target.value })}>
+            <option value="">{t("renamer.detail.unknown")}</option>
+            {withCurrent(VIDEO_CODECS, form.video_codec).map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+        </label>
+        <label className="space-y-1 text-[11px] text-muted">
+          {t("renamer.detail.hdr")}
+          <select className={fieldClass} value={form.hdr_format} onChange={(e) => setForm({ ...form, hdr_format: e.target.value })}>
+            <option value="">{t("renamer.detail.noHdr")}</option>
+            {withCurrent(HDR_FORMATS, form.hdr_format).map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="space-y-1.5">
+        <div className="text-[11px] text-muted">{t("renamer.detail.audioTracks")}</div>
+        {form.audio.length === 0 && <p className="text-[12px] text-muted">{t("renamer.detail.noTracks")}</p>}
+        {form.audio.map((a, i) => (
+          <div key={i} className="grid grid-cols-[1fr_1fr_5rem_auto] items-center gap-2">
+            <Input value={a.language} onChange={(e) => setTrack(i, { language: e.target.value })} placeholder="spa" aria-label={t("renamer.detail.language")} className="h-9" />
+            <select className={fieldClass} value={a.codec} onChange={(e) => setTrack(i, { codec: e.target.value })} aria-label={t("renamer.detail.codec")}>
+              <option value="">{t("renamer.detail.codec")}</option>
+              {withCurrent(AUDIO_CODECS, a.codec).map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+            <select className={fieldClass} value={a.channels} onChange={(e) => setTrack(i, { channels: Number(e.target.value) })} aria-label={t("renamer.detail.channels")}>
+              <option value={0}>—</option>
+              {(a.channels && !CHANNELS.some(([n]) => n === a.channels) ? [[a.channels, `${a.channels}ch`] as [number, string], ...CHANNELS] : CHANNELS).map(([n, label]) => (
+                <option key={n} value={n}>{label}</option>
+              ))}
+            </select>
+            <button type="button" className="rounded-lg p-1.5 text-muted hover:bg-field hover:text-ink" aria-label={t("renamer.detail.removeTrack")} onClick={() => setForm({ ...form, audio: form.audio.filter((_, j) => j !== i) })}>
+              <X size={14} />
+            </button>
+          </div>
+        ))}
+        <Button type="button" variant="secondary" className="h-8 px-3 text-xs" icon={<Plus size={14} />} onClick={() => setForm({ ...form, audio: [...form.audio, { codec: "", channels: 2, language: "" }] })}>
+          {t("renamer.detail.addTrack")}
+        </Button>
+      </div>
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="secondary" className="h-8 px-3 text-xs" onClick={onCancel}>{t("renamer.detail.cancel")}</Button>
+        <Button type="submit" className="h-8 px-3 text-xs" loading={busy}>{t("renamer.detail.save")}</Button>
+      </div>
+    </form>
   );
 }
 

@@ -89,6 +89,12 @@ struct Episode {
     scope: Option<String>,
 }
 #[derive(Deserialize)]
+struct Details {
+    id: u32,
+    details: reborn_renamer::session::ManualDetails,
+    scope: Option<String>,
+}
+#[derive(Deserialize)]
 struct Languages {
     id: u32,
     languages: Vec<String>,
@@ -239,6 +245,12 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
             call::<Languages, _, _, _>(args, |a| async move {
                 r.set_languages(a.id, a.languages, upload_scope(a.scope)?)
                     .await
+            })
+            .await
+        }
+        "mr_set_details" => {
+            call::<Details, _, _, _>(args, |a| async move {
+                r.set_details(a.id, a.details, upload_scope(a.scope)?).await
             })
             .await
         }

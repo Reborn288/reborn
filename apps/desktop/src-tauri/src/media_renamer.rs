@@ -7,7 +7,7 @@ pub mod commands {
     use reborn_renamer::history::HistoryEntry;
     use reborn_renamer::providers::{Candidate, MediaKind};
     use reborn_renamer::service::WithReport;
-    use reborn_renamer::session::{Options, ScanMode};
+    use reborn_renamer::session::{ManualDetails, Options, ScanMode};
     pub use reborn_renamer::{RenamerState, Snapshot};
     use tauri::State;
 
@@ -93,6 +93,18 @@ pub mod commands {
         scope: Option<String>,
     ) -> Res<Snapshot> {
         st.set_languages(id, languages, scope).await
+    }
+
+    /// Technical data of an item typed in by hand (resolution, video codec,
+    /// HDR, audio tracks).
+    #[tauri::command]
+    pub async fn mr_set_details(
+        st: State<'_, RenamerState>,
+        id: u32,
+        details: ManualDetails,
+        scope: Option<String>,
+    ) -> Res<Snapshot> {
+        st.set_details(id, details, scope).await
     }
 
     #[tauri::command]

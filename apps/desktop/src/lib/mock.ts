@@ -210,6 +210,19 @@ function renamerMock(upload = false) {
         if (i && langs.length) Object.assign(i, { status: "ready", problem: null, details: { ...(i.details as object), audio: langs.map((l) => ({ codec: "", channels: "", language: l })) } });
         return state();
       }
+      case "mr_set_details": {
+        const m = a.details as { height: number; video_codec: string; hdr_format: string; audio: { codec: string; channels: number; language: string }[] };
+        const i = items.find((x) => x.id === a.id);
+        if (i) {
+          const w = m.height >= 2160 ? 3840 : m.height >= 1440 ? 2560 : m.height >= 1080 ? 1920 : m.height >= 720 ? 1280 : m.height > 0 ? 720 : 0;
+          const known = m.audio.some((t) => t.language.trim());
+          Object.assign(i, {
+            ...(known && i.problem === "no_language" ? { status: "ready", problem: null } : {}),
+            details: { ...(i.details as object), manual: true, height: m.height, resolution: w ? `${w}x${m.height}` : "", video_format: m.height ? `${m.height}p` : "", video_codec: m.video_codec, hdr: m.hdr_format, audio: m.audio.map((t) => ({ codec: t.codec, channels: t.channels ? `${t.channels}ch` : "", language: t.language })) },
+          });
+        }
+        return state();
+      }
       case "mr_set_kind": { const i = items.find((x) => x.id === a.id); if (i) Object.assign(i, { kind: a.kind, chosen: null, status: "unidentified", proposed: null }); return state(); }
       case "mr_set_options": Object.assign(options, a.options); return state();
       case "mr_set_key": (keys as Record<string, boolean>)[a.kind as string] = !!(a.value as string).trim(); return state();

@@ -412,6 +412,10 @@ export interface RenameItem {
     size: number;
     duration_secs?: number | null;
     container_title?: string;
+    /** Typed in by hand. */
+    manual?: boolean;
+    /** Video height (0 = unknown). */
+    height?: number;
   };
   candidates: Candidate[];
   chosen: Candidate | null;
@@ -420,6 +424,13 @@ export interface RenameItem {
   warnings?: string[];
   status: RenameStatus;
   problem: string | null;
+}
+/** Technical data typed in by hand for an item (`mr_set_details`). */
+export interface ManualDetails {
+  height: number;
+  video_codec: string;
+  hdr_format: string;
+  audio: { codec: string; channels: number; language: string }[];
 }
 export interface RenamerOptions {
   tv_organize: boolean;
@@ -466,6 +477,7 @@ function renamerApi(scope?: "upload") {
     setEpisode: (id: number, season: number, episodes: number[]) => call<RenamerState>("mr_set_episode", { id, season, episodes, ...s }),
     setKind: (id: number, kind: MediaKind) => call<RenamerState>("mr_set_kind", { id, kind, ...s }),
     setLanguages: (id: number, languages: string[]) => call<RenamerState>("mr_set_languages", { id, languages, ...s }),
+    setDetails: (id: number, details: ManualDetails) => call<RenamerState>("mr_set_details", { id, details, ...s }),
     setOptions: (options: RenamerOptions) => call<RenamerState>("mr_set_options", { options }),
     rename: (ids: number[]) => call<{ report: RenameReport; state: RenamerState }>("mr_rename", { ids }),
     undo: () => call<{ report: RenameReport; state: RenamerState }>("mr_undo"),
