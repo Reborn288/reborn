@@ -13,6 +13,7 @@
 use crate::browser_source::{BrowserByteSource, BrowserFileRef};
 pub use crate::direct_download::{DirectDownloadControl, DirectDownloadProgress};
 use crate::direct_download::{DownloadVolume, download_cancelled, stage_volumes};
+use crate::direct_link_secret;
 use crate::nzb_repair::NzbRepair;
 use crate::nzb_source::NzbFetch;
 use crate::runner::{WorkerContext, WorkerError};
@@ -1063,8 +1064,11 @@ impl WorkerContext {
             .await;
         }
         if !listing.files.is_empty() {
-            self.secrets
-                .set_job_secret(&secret_ref, &reborn_core::Secret::new(urls.join("\n")))?;
+            direct_link_secret::save(
+                self.secrets.as_ref(),
+                &secret_ref,
+                &reborn_core::Secret::new(urls.join("\n")),
+            )?;
         }
         Ok((listing, volumes))
     }
@@ -2006,9 +2010,7 @@ impl WorkerContext {
             RemoteOrigin::Direct { digest } => {
                 let secret_ref = Self::direct_secret_name(digest)
                     .ok_or_else(|| WorkerError::Other("direct_link_missing".into()))?;
-                let saved = self
-                    .secrets
-                    .get(&secret_ref)?
+                let saved = direct_link_secret::load(self.secrets.as_ref(), &secret_ref)?
                     .ok_or_else(|| WorkerError::Other("direct_link_missing".into()))?;
                 let urls: Vec<_> = saved.expose().lines().collect();
                 let actual = Self::direct_digest(&urls);

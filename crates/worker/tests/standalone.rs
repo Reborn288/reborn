@@ -21,7 +21,37 @@ struct Env {
     ctx: WorkerContext,
 }
 
+#[derive(Default)]
+struct WindowsCappedStore(MemorySecretStore);
+
+impl SecretStore for WindowsCappedStore {
+    fn get(&self, name: &str) -> Result<Option<Secret>, reborn_worker::secrets::SecretError> {
+        self.0.get(name)
+    }
+    fn set(&self, name: &str, value: &Secret) -> Result<(), reborn_worker::secrets::SecretError> {
+        if value.expose().encode_utf16().count() > 1280 {
+            return Err(reborn_worker::secrets::SecretError::Backend(
+                "test keyring entry exceeds the Windows UTF-16 limit".into(),
+            ));
+        }
+        self.0.set(name, value)
+    }
+    fn delete(&self, name: &str) -> Result<(), reborn_worker::secrets::SecretError> {
+        self.0.delete(name)
+    }
+    fn describe(&self) -> &'static str {
+        "Windows capped test store"
+    }
+}
+
 async fn env(schedule: schedule::SchedulePolicy) -> Env {
+    env_with_secrets(schedule, Arc::new(MemorySecretStore::default())).await
+}
+
+async fn env_with_secrets(
+    schedule: schedule::SchedulePolicy,
+    secrets: Arc<dyn SecretStore>,
+) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let ad = AllDebridMock::start().await;
     let origin = HttpOrigin::start().await;
@@ -43,7 +73,6 @@ async fn env(schedule: schedule::SchedulePolicy) -> Env {
     cfg.active_usenet_profile = Some("main".into());
     cfg.schedule = schedule;
     cfg.limits.buffer_budget = ByteSize(4 * 1024 * 1024);
-    let secrets = Arc::new(MemorySecretStore::default());
     secrets
         .set(names::ALLDEBRID_API_KEY, &Secret::new(MOCK_API_KEY))
         .unwrap();
@@ -1099,9 +1128,10 @@ async fn remote_direct_rejects_html_and_respects_the_network_policy() {
 #[tokio::test]
 async fn remote_direct_rar_volumes_are_streamed_as_one_file() {
     use reborn_rar::writer::{Entry, rar5};
+    use reborn_worker::local_remote::RemoteOrigin;
     use reborn_worker::local_upload::{LocalFile, LocalJob};
 
-    let e = env(Default::default()).await;
+    let e = env_with_secrets(Default::default(), Arc::new(WindowsCappedStore::default())).await;
     e.ctx.secrets.delete(names::ALLDEBRID_API_KEY).unwrap();
     let size = 310_003;
     let video = synthetic::bytes(24, 0, size);
@@ -1118,7 +1148,8 @@ async fn remote_direct_rar_volumes_are_streamed_as_one_file() {
     .enumerate()
     .map(|(i, data)| {
         let name = format!("Travel.part{}.rar", i + 1);
-        e.origin.add(&name, FileSpec::from_bytes(data))
+        let url = e.origin.add(&name, FileSpec::from_bytes(data));
+        format!("{url}?token={}", "x".repeat(800))
     })
     .collect();
 
@@ -1138,6 +1169,16 @@ async fn remote_direct_rar_volumes_are_streamed_as_one_file() {
         .list_remote_direct(&links.join("\n"), None)
         .await
         .unwrap();
+    let RemoteOrigin::Direct { digest } = &listing.origin else {
+        panic!("expected direct archive origin");
+    };
+    assert!(
+        e.ctx
+            .secrets
+            .get(&format!("direct.{digest}.part.1"))
+            .unwrap()
+            .is_some()
+    );
     assert!(listing.incomplete.is_empty());
     assert_eq!(listing.files.len(), 1);
     let file = &listing.files[0].file;
@@ -1279,7 +1320,7 @@ async fn remote_seven_zip_volumes_are_extracted_only_after_consent() {
     use reborn_worker::local_upload::{LocalFile, LocalJob};
     use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
 
-    let e = env(Default::default()).await;
+    let e = env_with_secrets(Default::default(), Arc::new(WindowsCappedStore::default())).await;
     let name = "Travel (2005).mkv";
     let video = synthetic::bytes(24, 0, 60_000);
     let mut archive = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
@@ -1311,7 +1352,7 @@ async fn remote_seven_zip_volumes_are_extracted_only_after_consent() {
                 error: None,
             },
         );
-        direct_links.push(url);
+        direct_links.push(format!("{url}?token={}", "x".repeat(220)));
         alldebrid_links.push(host_link);
     }
     assert_eq!(direct_links.len(), 13);
@@ -1422,6 +1463,53 @@ async fn remote_seven_zip_volumes_are_extracted_only_after_consent() {
     assert_eq!(
         manifest.files[0].sha256,
         synthetic::sha256_hex(24, video.len() as u64)
+    );
+
+    // One submission may contain both a multipart 7z requiring approval
+    // and a ranged video whose signed URL batch must survive reopening.
+    let ranged_size = 70_000;
+    let ranged = e.origin.add("Ranged.mkv", FileSpec::new(ranged_size, 47));
+    let mixed = format!("{direct}\n{ranged}?token={}", "z".repeat(800));
+    let (listings, stage) = e
+        .ctx
+        .list_remote_direct_with_fallback(&mixed, None, true)
+        .await
+        .unwrap();
+    assert!(stage.is_some());
+    let disk = listings
+        .iter()
+        .find(|l| matches!(l.origin, RemoteOrigin::Disk { .. }))
+        .unwrap();
+    assert_eq!(disk.files.len(), 1);
+    assert_eq!(disk.files[0].file.name, name);
+    let listing = listings
+        .iter()
+        .find(|l| matches!(l.origin, RemoteOrigin::Direct { .. }))
+        .unwrap();
+    assert_eq!(listing.files.len(), 1);
+    let file = &listing.files[0].file;
+    let job = LocalJob {
+        title: "Ranged".into(),
+        files: vec![LocalFile {
+            path: Default::default(),
+            name: file.name.clone(),
+            folder: vec![],
+            remote: Some(file.clone()),
+            media_info: None,
+        }],
+        account: None,
+        metadata: None,
+        fresh: None,
+        remote: Some(listing.origin.clone()),
+    };
+    let done = e
+        .ctx
+        .run_local(&job, &TransferControl::new(), None, 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        done.outcome.manifest.files[0].sha256,
+        synthetic::sha256_hex(47, ranged_size)
     );
 }
 

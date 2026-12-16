@@ -9,6 +9,7 @@ pub mod browser_source;
 pub mod config;
 pub mod coordinated;
 pub(crate) mod direct_download;
+mod direct_link_secret;
 pub mod local_remote;
 pub mod local_upload;
 mod nzb_repair;

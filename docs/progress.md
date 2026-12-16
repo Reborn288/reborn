@@ -450,7 +450,10 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > memoria acotada. Admite volúmenes RAR sin compresión y archivos partidos si el servidor
 > permite leer rangos. El cliente rechaza páginas HTML y aplica las comprobaciones de red
 > existentes, también al seguir redirecciones. Las URLs firmadas se guardan en el almacén
-> de secretos. Si no hay llavero, quedan disponibles durante la sesión.
+> de secretos. Los lotes largos se reparten entre entradas de hasta 2.560 bytes en UTF-16
+> para Windows y conservan el orden y el identificador de lote al reabrirse. Se comprobó
+> el flujo con RAR multipartes y 7z con un almacén simulado que aplica ese límite.
+> Si no hay llavero, las URLs quedan disponibles durante la sesión.
 > Las pruebas usan orígenes HTTP y NNTP simulados con y sin rangos y verifican el SHA-256
 > del vídeo subido desde un enlace simple y desde un RAR por partes.
 > Si un servidor no admite rangos, la app pide confirmación antes de guardar en disco
