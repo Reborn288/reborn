@@ -242,6 +242,8 @@ pub struct WorkerContext {
     alldebrid_cache: std::sync::Mutex<Option<CachedAllDebrid>>,
     /// Linked Telegram account (shared across reloads).
     pub telegram: Arc<crate::telegram::TelegramHub>,
+    /// Browsers connected to the web interface as an origin (shared across reloads).
+    pub browser: Arc<crate::browser_source::BrowserHub>,
 }
 
 /// Live view of a running job (UI, coordinator heartbeats).
@@ -341,6 +343,7 @@ impl WorkerContext {
             upload_gate: std::sync::Mutex::new(None),
             alldebrid_cache: std::sync::Mutex::new(None),
             telegram: Arc::default(),
+            browser: Arc::default(),
         })
     }
 

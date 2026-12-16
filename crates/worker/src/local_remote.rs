@@ -10,6 +10,7 @@
 //! streamed straight to Usenet like «Colaborar» jobs. Approved downloads
 //! and extracted 7z members are kept as local upload sources.
 
+use crate::browser_source::{BrowserByteSource, BrowserFileRef};
 pub use crate::direct_download::{DirectDownloadControl, DirectDownloadProgress};
 use crate::direct_download::{DownloadVolume, download_cancelled, stage_volumes};
 use crate::nzb_source::{NzbByteSource, NzbFetch};
@@ -78,6 +79,9 @@ pub enum RemoteOrigin {
     /// Files of messages of the linked Telegram account, chosen from a
     /// search. `RemoteFileRef::index` points into `files`.
     Telegram { files: Vec<TgFileRef> },
+    /// Files on the computer of the browser using the web interface, read
+    /// through it while uploading (nothing is stored on the server).
+    Browser { files: Vec<BrowserFileRef> },
 }
 
 impl RemoteOrigin {
@@ -110,6 +114,12 @@ impl RemoteOrigin {
                 keys.dedup();
                 format!("telegram:{}", keys.join(","))
             }
+            Self::Browser { files } => {
+                let mut keys: Vec<_> = files.iter().map(BrowserFileRef::key).collect();
+                keys.sort();
+                keys.dedup();
+                format!("browser:{}", keys.join(","))
+            }
         }
     }
 
@@ -121,6 +131,7 @@ impl RemoteOrigin {
             Self::Nzb { .. } => "nzb",
             Self::Disk { .. } => "disk",
             Self::Telegram { .. } => "telegram",
+            Self::Browser { .. } => "browser",
         }
     }
 
@@ -1574,6 +1585,93 @@ impl WorkerContext {
         Ok(listing)
     }
 
+    /// Lists the videos and subtitles of files chosen in the browser of the
+    /// web interface (see [`crate::browser_source`]). The browser must be
+    /// connected and have announced them: listing reads their headers.
+    pub async fn list_remote_browser(
+        &self,
+        files: Vec<BrowserFileRef>,
+        password: Option<&str>,
+    ) -> Result<RemoteListing, WorkerError> {
+        if files.is_empty() {
+            return Err(WorkerError::Other("browser_nothing_selected".into()));
+        }
+        if files.len() > MAX_REMOTE_FILES {
+            return Err(WorkerError::Other("too_many_links".into()));
+        }
+        if files.iter().any(|f| !f.valid()) {
+            return Err(WorkerError::Other("browser_file_invalid".into()));
+        }
+        let mut files = files;
+        let mut seen = BTreeSet::new();
+        files.retain(|f| seen.insert(f.key()));
+        let hub = self.browser.clone();
+        // the browser has just announced them: no long wait while listing
+        let wait = std::time::Duration::from_secs(30);
+        let mut listing = RemoteListing {
+            origin: RemoteOrigin::Browser {
+                files: files.clone(),
+            },
+            files: Vec::new(),
+            archives: 0,
+            locked: 0,
+            skipped: Vec::new(),
+            incomplete: Vec::new(),
+        };
+        let mut archives: Vec<(usize, String)> = Vec::new();
+        for (i, f) in files.iter().enumerate() {
+            if !clean_name(&f.name) || f.size == 0 {
+                continue;
+            }
+            let class = classify(&f.name);
+            match class {
+                FileClass::Archive if is_seven_zip_name(&f.name) => {
+                    listing.archives += 1;
+                    continue;
+                }
+                FileClass::Archive => {
+                    archives.push((i, f.name.clone()));
+                    continue;
+                }
+                FileClass::Other => {
+                    listing.skip(&f.name);
+                    continue;
+                }
+                _ => {}
+            }
+            let (sniffed_ext, media) = if matches!(class, FileClass::Video | FileClass::Unknown) {
+                let source = BrowserByteSource::with_wait(hub.clone(), f.clone(), wait);
+                probe_source(&source, f.size, &f.name).await
+            } else {
+                (None, None)
+            };
+            if class == FileClass::Unknown && sniffed_ext.is_none() {
+                listing.skip(&f.name);
+                continue;
+            }
+            listing.files.push(RemoteListedFile {
+                file: browser_ref(i, f),
+                sniffed_ext,
+                media,
+            });
+        }
+        if !archives.is_empty() {
+            let (files, hub) = (&files, &hub);
+            let open: OpenVolume<'_> = Box::new(move |i| {
+                Box::pin(async move {
+                    let f = files
+                        .get(i)
+                        .ok_or_else(|| WorkerError::Other("remote_file_missing".into()))?;
+                    let source = BrowserByteSource::with_wait(hub.clone(), f.clone(), wait);
+                    Ok((Volume::new(Arc::new(source), f.size), browser_ref(i, f)))
+                })
+            });
+            self.list_sets(&mut listing, &archives, open, password, true, VOLUME_OPENS)
+                .await;
+        }
+        Ok(listing)
+    }
+
     /// Lists the videos and subtitles inside the archives (volume sets)
     /// under `paths` (files or folders on this computer): one listing per
     /// path that holds archives.
@@ -1985,6 +2083,37 @@ impl WorkerContext {
                     files,
                 })
             }
+            RemoteOrigin::Browser { files: chosen } => {
+                let hub = self.browser.clone();
+                let open_file = |f: &RemoteFileRef| -> Result<Volume, WorkerError> {
+                    let b = chosen.get(f.index).ok_or_else(missing)?;
+                    if b.name != f.name || b.size != f.size {
+                        return Err(missing());
+                    }
+                    let source = BrowserByteSource::new(hub.clone(), b.clone());
+                    Ok(Volume::new(Arc::new(source), b.size))
+                };
+                let mut files = Vec::with_capacity(wanted.len());
+                for w in wanted {
+                    let Some(archive) = &w.archive else {
+                        files.push(Slot::Ready(open_file(w)?.source));
+                        continue;
+                    };
+                    let volumes = archive
+                        .volumes
+                        .iter()
+                        .map(open_file)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let password = self.set_password(origin, &archive.volumes[0].name, None);
+                    files.push(Slot::Ready(
+                        open_member(archive, volumes, password.as_deref(), w).await?,
+                    ));
+                }
+                Ok(RemoteSources {
+                    alldebrid: None,
+                    files,
+                })
+            }
             RemoteOrigin::Disk { root } => {
                 let open_file = |f: &RemoteFileRef| -> Result<Volume, WorkerError> {
                     let path = disk_path(root, f)?;
@@ -2016,6 +2145,18 @@ impl WorkerContext {
                 })
             }
         }
+    }
+}
+
+/// The listing entry of browser file `i`.
+fn browser_ref(i: usize, f: &BrowserFileRef) -> RemoteFileRef {
+    RemoteFileRef {
+        index: i,
+        name: f.name.clone(),
+        path: Vec::new(),
+        size: f.size,
+        source_file_id: Some(f.key()),
+        archive: None,
     }
 }
 

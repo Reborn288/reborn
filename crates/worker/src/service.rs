@@ -339,6 +339,21 @@ impl LocalService {
         ctx.list_remote_telegram(files, password).await.map_err(err)
     }
 
+    /// Lists files chosen in the browser of the web interface («Subir»).
+    pub async fn list_remote_browser(
+        &self,
+        files: Vec<crate::browser_source::BrowserFileRef>,
+        password: Option<&str>,
+    ) -> Res<RemoteListing> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.list_remote_browser(files, password).await.map_err(err)
+    }
+
+    /// The browsers connected as an origin and the reads waiting on them.
+    pub async fn browser_hub(&self) -> Arc<crate::browser_source::BrowserHub> {
+        Arc::clone(&self.ctx.read().await.browser)
+    }
+
     pub async fn telegram_status(&self) -> Res<crate::telegram::TelegramStatus> {
         let ctx = self.ctx.read().await.clone();
         Ok(ctx.telegram_status().await)
@@ -524,6 +539,7 @@ impl LocalService {
         ctx.replica = Arc::clone(&old.replica);
         ctx.status = Arc::clone(&old.status);
         ctx.telegram = Arc::clone(&old.telegram);
+        ctx.browser = Arc::clone(&old.browser);
         ctx.scheduler.lock().await.policy = ctx.config.schedule.clone();
         // a new nick is shared with the coordinator on the next contact
         ctx.status.want_nick(ctx.config.nick.clone());

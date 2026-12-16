@@ -34,6 +34,7 @@ tracing-subscriber = { workspace = true }
 rpassword = { workspace = true }
 tokio-util = { workspace = true }
 futures = { workspace = true }
+bytes = { workspace = true }
 memory-stats = { workspace = true }
 axum = { workspace = true, optional = true }
 rust-embed = { workspace = true, features = ["debug-embed"], optional = true }
@@ -47,3 +48,4 @@ reborn-providers = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["process"] }
 tower = { version = "0.5", features = ["util"] }
+tokio-tungstenite = "0.29"

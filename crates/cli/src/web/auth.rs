@@ -143,6 +143,19 @@ impl AuthState {
         allowed && host_matches
     }
 
+    /// For requests the middleware does not check (the WebSocket of the
+    /// browser origin is a GET): a live, authenticated session whose CSRF
+    /// token is `csrf`.
+    pub fn session_allows(&self, headers: &HeaderMap, csrf: &str) -> bool {
+        let Some((_, session)) = self.find_session(headers) else {
+            return false;
+        };
+        if self.password_required() && !session.authenticated {
+            return false;
+        }
+        constant_time_eq(csrf.as_bytes(), session.csrf.as_bytes())
+    }
+
     fn find_session(&self, headers: &HeaderMap) -> Option<(String, Session)> {
         let id = cookie_value(headers, SESSION_COOKIE)?;
         let mut sessions = self.0.sessions.lock().ok()?;

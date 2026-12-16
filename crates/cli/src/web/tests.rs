@@ -783,3 +783,139 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_browser_is_an_origin_over_a_websocket() {
+    use super::upload::WebState;
+    use futures::{SinkExt, StreamExt};
+    use reborn_renamer::roots::UploadRoots;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+    let temp = tempfile::tempdir().unwrap();
+    let ad = AllDebridMock::start().await;
+    let nntp = mock_nntp().await;
+    let (service, _secrets) = service(&temp, &ad, &nntp).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let host = addr.to_string();
+    let auth = AuthState::new(None, false, false, [host.clone(), HOST.to_owned()]).unwrap();
+    let state = Arc::new(WebState::new(Arc::clone(&service), UploadRoots::default()));
+    let router = super::app_with(state, auth);
+    let server = router.clone();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            server.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    // a session, through the same router
+    let session = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/session")
+                .header("host", &host)
+                .extension(ConnectInfo(addr))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cookie = session.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let body = to_bytes(session.into_body(), usize::MAX).await.unwrap();
+    let csrf = serde_json::from_slice::<Value>(&body).unwrap()["csrf"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ws_request = |csrf: &str| {
+        let mut r = format!("ws://{host}/api/ws/browser-source?csrf={csrf}")
+            .into_client_request()
+            .unwrap();
+        r.headers_mut().insert("cookie", cookie.parse().unwrap());
+        r
+    };
+
+    // without the session's CSRF token: refused
+    assert!(
+        tokio_tungstenite::connect_async(ws_request("wrong"))
+            .await
+            .is_err()
+    );
+
+    // the browser tab: holds one file and serves the ranges asked for
+    let data: Arc<Vec<u8>> = Arc::new((0..2_500_000u32).map(|i| (i % 253) as u8).collect());
+    let fingerprint = "0123456789abcdef0123456789abcdef";
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_request(&csrf))
+        .await
+        .unwrap();
+    ws.send(Message::Text(
+        json!({"type": "files", "fingerprints": [fingerprint]})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let served = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&served);
+    let tab_data = Arc::clone(&data);
+    let tab = tokio::spawn(async move {
+        while let Some(Ok(msg)) = ws.next().await {
+            let Message::Text(t) = msg else { continue };
+            let req: Value = serde_json::from_str(&t).unwrap();
+            assert_eq!(req["type"], "read");
+            let (start, end) = (
+                req["start"].as_u64().unwrap() as usize,
+                req["end"].as_u64().unwrap() as usize,
+            );
+            let mut out = req["id"].as_u64().unwrap().to_be_bytes().to_vec();
+            out.extend_from_slice(&tab_data[start..end]);
+            ws.send(Message::Binary(out.into())).await.unwrap();
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+
+    // adding it to «Subir» reads its header through the tab
+    let mut client = Client::new(router.clone());
+    client.cookie = Some(cookie.clone());
+    client.csrf = Some(csrf.clone());
+    let file = json!({"name": "La.Pelicula.2024.1080p.mkv", "size": data.len(), "fingerprint": fingerprint});
+    let (status, report) = client
+        .command("up_add_browser", json!({"files": [file], "mode": "movies"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["added"], 1, "{report}");
+    assert_eq!(report["state"]["items"][0]["origin"], "browser");
+    assert!(served.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    let (_, status_now) = client.command("browser_status", json!({})).await;
+    assert_eq!(status_now["connected"], 1);
+    assert_eq!(status_now["waiting"], json!([]));
+
+    // invalid fingerprints are refused
+    let bad = json!({"name": "x.mkv", "size": 10, "fingerprint": "nope"});
+    let (status, body) = client
+        .command("up_add_browser", json!({"files": [bad], "mode": "movies"}))
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    assert_eq!(body["error"], "browser_file_invalid");
+
+    // the tab closes: no browser connected
+    tab.abort();
+    let _ = tab.await;
+    for _ in 0..100 {
+        let (_, s) = client.command("browser_status", json!({})).await;
+        if s["connected"] == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the closed tab is still counted as connected");
+}

@@ -152,6 +152,18 @@ fn app_with(state: Arc<WebState>, auth: AuthState) -> Router {
     Router::new()
         .route("/api/{command}", post(command))
         .route(
+            "/api/ws/browser-source",
+            get({
+                let auth = auth.clone();
+                move |state: State<Arc<WebState>>,
+                      query: Query<WsQuery>,
+                      headers: axum::http::HeaderMap,
+                      ws: axum::extract::WebSocketUpgrade| {
+                    browser_ws(state, auth, query, headers, ws)
+                }
+            }),
+        )
+        .route(
             "/api/up_add_nzb_upload",
             post(nzb_upload).layer(DefaultBodyLimit::max(upload::MAX_NZB_UPLOAD)),
         )
@@ -193,6 +205,33 @@ async fn security_headers(request: Request<Body>, next: Next) -> Response {
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     response
+}
+
+#[derive(serde::Deserialize)]
+struct WsQuery {
+    csrf: String,
+}
+
+/// The browser as an origin of «Subir» (see `upload::browser`). A GET, so
+/// the session and CSRF token are checked here (Host and Origin were
+/// checked by the middleware).
+async fn browser_ws(
+    State(state): State<Arc<WebState>>,
+    auth: AuthState,
+    Query(q): Query<WsQuery>,
+    headers: axum::http::HeaderMap,
+    ws: axum::extract::WebSocketUpgrade,
+) -> Response {
+    if !auth.session_allows(&headers, &q.csrf) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "authentication required"})),
+        )
+            .into_response();
+    }
+    ws.max_message_size(upload::browser::MAX_MESSAGE)
+        .max_frame_size(upload::browser::MAX_MESSAGE)
+        .on_upgrade(move |socket| upload::browser::session(state, socket))
 }
 
 #[derive(serde::Deserialize)]

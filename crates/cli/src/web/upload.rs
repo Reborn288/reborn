@@ -120,6 +120,13 @@ struct Telegram {
     password: Option<String>,
 }
 #[derive(Deserialize)]
+struct BrowserFiles {
+    files: Vec<reborn_worker::browser_source::BrowserFileRef>,
+    mode: ScanMode,
+    #[serde(default)]
+    password: Option<String>,
+}
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Start {
     ids: Vec<u32>,
@@ -273,6 +280,22 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
             })
             .await
         }
+        "up_add_browser" => {
+            call::<BrowserFiles, _, _, _>(args, |a| {
+                upload::add_browser(app, r, a.files, a.mode, a.password)
+            })
+            .await
+        }
+        "browser_status" => {
+            call::<Empty, _, _, _>(args, |_| async move {
+                let hub = app.browser_hub().await;
+                Ok::<_, String>(serde_json::json!({
+                    "connected": hub.connected(),
+                    "waiting": hub.waiting(),
+                }))
+            })
+            .await
+        }
         "up_start" => {
             call::<Start, _, _, _>(args, |a| upload::start(app, r, a.ids, a.account)).await
         }
@@ -393,5 +416,76 @@ mod tests {
         assert!(upload_scope(Some("upload".into())).is_ok());
         assert!(upload_scope(None).is_err());
         assert!(upload_scope(Some("renamer".into())).is_err());
+    }
+}
+
+/// Browser as the origin: a WebSocket per open tab. The server sends
+/// `{"type":"read","id","fingerprint","start","end"}`; the browser answers
+/// with a binary message (8-byte big-endian id, then the bytes) or
+/// `{"type":"error","id","error"}`, and tells which files it holds with
+/// `{"type":"files","fingerprints":[…]}`.
+pub mod browser {
+    use super::WebState;
+    use axum::extract::ws::{Message, WebSocket};
+    use bytes::Bytes;
+    use futures::{SinkExt, StreamExt};
+    use reborn_worker::browser_source::CHUNK;
+    use serde::Deserialize;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// Largest message a browser may send: one chunk and its id.
+    pub const MAX_MESSAGE: usize = CHUNK as usize + 64 * 1024;
+
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum FromBrowser {
+        Files { fingerprints: Vec<String> },
+        Error { id: u64, error: String },
+    }
+
+    pub async fn session(state: Arc<WebState>, socket: WebSocket) {
+        let hub = state.service.browser_hub().await;
+        let (conn, mut requests) = hub.connect();
+        let (mut sink, mut stream) = socket.split();
+        loop {
+            tokio::select! {
+                req = requests.recv() => {
+                    let Some(r) = req else { break };
+                    let text = json!({
+                        "type": "read",
+                        "id": r.id,
+                        "fingerprint": r.fingerprint,
+                        "start": r.start,
+                        "end": r.end,
+                    })
+                    .to_string();
+                    if sink.send(Message::Text(text.into())).await.is_err() {
+                        break;
+                    }
+                }
+                msg = stream.next() => match msg {
+                    Some(Ok(Message::Binary(b))) if b.len() >= 8 => {
+                        let mut id = [0u8; 8];
+                        id.copy_from_slice(&b[..8]);
+                        let data: Bytes = b.slice(8..);
+                        hub.respond(u64::from_be_bytes(id), Ok(data));
+                    }
+                    Some(Ok(Message::Text(t))) => match serde_json::from_str::<FromBrowser>(&t) {
+                        Ok(FromBrowser::Files { fingerprints }) => {
+                            hub.announce(conn, fingerprints.into_iter().take(10_000));
+                        }
+                        Ok(FromBrowser::Error { id, error }) => {
+                            let error = if error == "file_changed" { error } else { "browser_read_failed".into() };
+                            hub.respond(id, Err(error));
+                        }
+                        Err(_) => {}
+                    },
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    _ => {}
+                },
+            }
+        }
+        hub.disconnect(conn);
     }
 }

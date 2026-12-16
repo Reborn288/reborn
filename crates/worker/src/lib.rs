@@ -5,6 +5,7 @@
 //! * [`schedule`]: breaks, daily quotas, allowed hours (persisted counters).
 //! * [`runner`]: standalone transfers (link → NZB + private manifest).
 
+pub mod browser_source;
 pub mod config;
 pub mod coordinated;
 pub(crate) mod direct_download;

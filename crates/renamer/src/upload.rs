@@ -311,6 +311,22 @@ pub async fn add_telegram(
     added.report(st).await
 }
 
+/// Adds files chosen in the browser of the web interface to the «Subir»
+/// list. They are read through the browser while uploading.
+pub async fn add_browser(
+    app: &LocalService,
+    st: &RenamerState,
+    files: Vec<reborn_worker::browser_source::BrowserFileRef>,
+    mode: ScanMode,
+    password: Option<String>,
+) -> Res<AddReport> {
+    let password = password_of(password);
+    let mut added = Added::default();
+    let listing = app.list_remote_browser(files, password.as_deref()).await?;
+    add_listing(st, listing, mode, &mut added).await?;
+    added.report(st).await
+}
+
 /// Adds the videos inside the archives (`.rar` volume sets, `.001` splits)
 /// under files or folders of this computer to the «Subir» list. They are
 /// read from the volumes while uploading: nothing is extracted to disk.
