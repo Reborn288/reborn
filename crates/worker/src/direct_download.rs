@@ -5,7 +5,7 @@ use crate::runner::{WorkerContext, WorkerError};
 use futures::StreamExt;
 use reborn_providers::ByteSource;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
@@ -64,12 +64,12 @@ impl Default for DirectDownloadControl {
 }
 
 /// Download guarded, range-free sources into a private directory. The
-/// directory is automatically removed on any error and retained on success.
+/// directory is automatically removed unless the caller keeps it.
 pub(crate) async fn stage_volumes(
     ctx: &WorkerContext,
     volumes: Vec<DownloadVolume>,
     control: &DirectDownloadControl,
-) -> Result<PathBuf, WorkerError> {
+) -> Result<tempfile::TempDir, WorkerError> {
     // Validate the entire set before making a directory or opening a source.
     if volumes.is_empty() {
         return Err(WorkerError::Other("download_invalid_name".into()));
@@ -184,10 +184,10 @@ pub(crate) async fn stage_volumes(
     control.check()?;
     progress.bytes_per_second = 0;
     (control.report)(progress);
-    Ok(dir.keep())
+    Ok(dir)
 }
 
-fn portable_name(name: &str) -> bool {
+pub(crate) fn portable_name(name: &str) -> bool {
     if name.is_empty()
         || name == "."
         || name == ".."

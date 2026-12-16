@@ -7,10 +7,11 @@
 //!
 //! Their files are listed (container headers read in streaming, bounded
 //! RAM, never written to disk) so the renamer can identify them, and later
-//! streamed straight to Usenet like «Colaborar» jobs. Nothing is downloaded
-//! to disk.
+//! streamed straight to Usenet like «Colaborar» jobs. Approved downloads
+//! and extracted 7z members are kept as local upload sources.
 
 pub use crate::direct_download::{DirectDownloadControl, DirectDownloadProgress};
+use crate::direct_download::{DownloadVolume, download_cancelled, stage_volumes};
 use crate::nzb_source::{NzbByteSource, NzbFetch};
 use crate::runner::{WorkerContext, WorkerError};
 use futures::future::BoxFuture;
@@ -23,7 +24,7 @@ use reborn_provider_alldebrid::AllDebridProvider;
 use reborn_providers::{
     ByteSource, HttpByteSource, LocalFileSource, ResolvedLink, SourceError, SourceProvider,
 };
-use reborn_rar::{Archive, RarError, SetKind, Volume};
+use reborn_rar::{Archive, RarError, SetKind, Volume, group_seven_zip, is_seven_zip_name};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,6 +55,7 @@ const MAX_VOLUME_OPENS: usize = 32;
 const MEMBER_PROBES: usize = 4;
 /// Files looked at under a folder for archives on this computer.
 const MAX_DISK_FILES: usize = 5000;
+const SEVEN_ZIP_DOWNLOAD_REQUIRED: &str = "archive_7z_download_required";
 
 /// Where the files of a remote «Subir» upload come from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,7 +192,7 @@ pub struct RemoteListing {
     /// Videos and subtitles.
     pub files: Vec<RemoteListedFile>,
     /// Archives left out: compressed, incomplete or of a kind that cannot
-    /// be read (for example, `.7z` or a split ZIP).
+    /// be read from this source.
     pub archives: usize,
     /// Encrypted archives left out because the password is missing or wrong.
     #[serde(default)]
@@ -565,6 +567,71 @@ fn disk_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
+type ExtractedSevenZip = (PathBuf, Vec<PathBuf>);
+
+fn extract_seven_zip_cached(
+    base: &Path,
+    volumes: &[PathBuf],
+    password: Option<&str>,
+    control: &DirectDownloadControl,
+) -> Result<Result<ExtractedSevenZip, RarError>, WorkerError> {
+    let mut digest = sha2::Sha256::new();
+    for path in volumes {
+        let metadata = std::fs::symlink_metadata(path)?;
+        if !metadata.is_file() {
+            return Ok(Err(RarError::MissingVolume));
+        }
+        let stamps = format!("{}:{:?}", metadata.len(), metadata.modified()?);
+        let path = path.as_os_str().as_encoded_bytes();
+        digest.update((path.len() as u64).to_le_bytes());
+        digest.update(path);
+        digest.update((stamps.len() as u64).to_le_bytes());
+        digest.update(stamps);
+    }
+    let root = base.join(data_encoding::HEXLOWER.encode(&digest.finalize()));
+    if root.is_dir() {
+        let mut files = Vec::new();
+        disk_files(&root, 0, &mut files);
+        return Ok(Ok((root, files)));
+    }
+    std::fs::create_dir_all(base)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(base, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    let temp = tempfile::Builder::new()
+        .prefix("unpacking-")
+        .tempdir_in(base)?;
+    let result = crate::seven_zip::extract(
+        volumes,
+        temp.path(),
+        password,
+        |name| matches!(classify(name), FileClass::Video | FileClass::Subtitle),
+        || control.check().is_err(),
+    );
+    control.check()?;
+    let files = match result {
+        Ok(paths) => paths,
+        Err(error) => return Ok(Err(error)),
+    };
+    match std::fs::rename(temp.path(), &root) {
+        Ok(()) => {}
+        Err(_) if root.is_dir() => {
+            let mut files = Vec::new();
+            disk_files(&root, 0, &mut files);
+            return Ok(Ok((root, files)));
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let files = files
+        .iter()
+        .filter_map(|path| {
+            path.strip_prefix(temp.path())
+                .ok()
+                .map(|rel| root.join(rel))
+        })
+        .collect();
+    Ok(Ok((root, files)))
+}
+
 impl WorkerContext {
     fn direct_http_client(&self) -> Result<reqwest::Client, WorkerError> {
         let proxy = self.proxy_for(crate::config::ProxyProvider::Direct)?;
@@ -664,22 +731,33 @@ impl WorkerContext {
     ) -> Result<(Vec<RemoteListing>, Option<PathBuf>), WorkerError> {
         let (listing, volumes) = tokio::select! {
             biased;
-            _ = control.cancelled() => Err(crate::direct_download::download_cancelled()),
+            _ = control.cancelled() => Err(download_cancelled()),
             result = self.prepare_remote_direct(links, password, allow_download) => result,
         }?;
+        self.finish_remote_listing(listing, volumes, password, control)
+            .await
+    }
+
+    async fn finish_remote_listing(
+        &self,
+        listing: RemoteListing,
+        volumes: Option<Vec<DownloadVolume>>,
+        password: Option<&str>,
+        control: &DirectDownloadControl,
+    ) -> Result<(Vec<RemoteListing>, Option<PathBuf>), WorkerError> {
         let mut listings = vec![listing];
         let Some(volumes) = volumes else {
             return Ok((listings, None));
         };
-        // Let staging finish pending filesystem operations before it removes a partial file.
-        let folder = crate::direct_download::stage_volumes(self, volumes, control).await?;
-        let disk_listings = tokio::select! {
-            biased;
-            _ = control.cancelled() => Err(crate::direct_download::download_cancelled()),
-            result = self.list_disk_archives(std::slice::from_ref(&folder), password) => result,
-        }?;
-        listings.extend(disk_listings);
-        Ok((listings, Some(folder)))
+        let folder = stage_volumes(self, volumes, control).await?;
+        // Wait for the decoder to finish any outstanding writes before the
+        // temporary directory can be removed on cancellation.
+        listings.extend(
+            self.list_disk_archives_controlled(&[folder.path().to_path_buf()], password, control)
+                .await?,
+        );
+        control.check()?;
+        Ok((listings, Some(folder.keep())))
     }
 
     async fn prepare_remote_direct(
@@ -687,13 +765,7 @@ impl WorkerContext {
         links: &str,
         password: Option<&str>,
         allow_download: bool,
-    ) -> Result<
-        (
-            RemoteListing,
-            Option<Vec<crate::direct_download::DownloadVolume>>,
-        ),
-        WorkerError,
-    > {
+    ) -> Result<(RemoteListing, Option<Vec<DownloadVolume>>), WorkerError> {
         let mut urls = BTreeSet::new();
         for raw in links.split_whitespace() {
             let url = url::Url::parse(raw)
@@ -787,14 +859,26 @@ impl WorkerContext {
             });
         }
         let sets = reborn_rar::group_volumes(&candidates);
-        let complete: BTreeSet<usize> = sets
+        let complete_streaming: BTreeSet<usize> = sets
             .iter()
             .filter(|s| s.complete)
             .flat_map(|s| s.volumes.iter().copied())
             .collect();
+        let mut to_download = BTreeSet::new();
+        for set in group_seven_zip(&candidates) {
+            if set.complete {
+                to_download.extend(set.volumes);
+            } else {
+                listing.incomplete(&set.name);
+            }
+        }
+        if !to_download.is_empty() && !allow_download {
+            return Err(WorkerError::Other(SEVEN_ZIP_DOWNLOAD_REQUIRED.into()));
+        }
+        candidates.retain(|(_, name)| !is_seven_zip_name(name));
         let mut range_failure = false;
         for (i, (_, size, source)) in &candidate_sources {
-            if !complete.contains(i) || *size <= 1 {
+            if !complete_streaming.contains(i) || *size <= 1 {
                 continue;
             }
             match self
@@ -809,20 +893,20 @@ impl WorkerContext {
         if range_failure && !allow_download {
             return Err(WorkerError::Other("direct_ranges_required".into()));
         }
-        let volumes = if range_failure {
+        if range_failure {
+            to_download.extend(complete_streaming);
+        }
+        let volumes = if !to_download.is_empty() {
             let volumes = candidate_sources
                 .iter()
-                .filter(|(i, _)| complete.contains(i))
-                .map(
-                    |(_, (name, size, source))| crate::direct_download::DownloadVolume {
-                        name: name.clone(),
-                        size: *size,
-                        source: source.clone(),
-                    },
-                )
+                .filter(|(i, _)| to_download.contains(i))
+                .map(|(_, (name, size, source))| DownloadVolume {
+                    name: name.clone(),
+                    size: *size,
+                    source: source.clone(),
+                })
                 .collect();
-            candidates.retain(|(i, _)| !complete.contains(i));
-            candidate_sources.retain(|i, _| !complete.contains(i));
+            candidates.retain(|(i, _)| !to_download.contains(i));
             Some(volumes)
         } else {
             None
@@ -1087,6 +1171,32 @@ impl WorkerContext {
         link: &str,
         password: Option<&str>,
     ) -> Result<RemoteListing, WorkerError> {
+        Ok(self.prepare_remote_link(link, password, false).await?.0)
+    }
+
+    /// Lists an AllDebrid link and saves its 7z volumes only after approval.
+    pub async fn list_remote_link_controlled(
+        &self,
+        link: &str,
+        password: Option<&str>,
+        allow_download: bool,
+        control: &DirectDownloadControl,
+    ) -> Result<(Vec<RemoteListing>, Option<PathBuf>), WorkerError> {
+        let (listing, volumes) = tokio::select! {
+            biased;
+            _ = control.cancelled() => Err(download_cancelled()),
+            result = self.prepare_remote_link(link, password, allow_download) => result,
+        }?;
+        self.finish_remote_listing(listing, volumes, password, control)
+            .await
+    }
+
+    async fn prepare_remote_link(
+        &self,
+        link: &str,
+        password: Option<&str>,
+        allow_download: bool,
+    ) -> Result<(RemoteListing, Option<Vec<DownloadVolume>>), WorkerError> {
         let mut unique = BTreeMap::new();
         for raw in link.split_whitespace() {
             let normalized = reborn_provider_alldebrid::normalize_link(raw)
@@ -1122,12 +1232,20 @@ impl WorkerContext {
             incomplete: Vec::new(),
         };
         let mut candidate_paths: BTreeMap<&[String], Vec<(usize, String)>> = BTreeMap::new();
+        let mut seven_zip_paths: BTreeMap<&[String], Vec<(usize, String)>> = BTreeMap::new();
         for (i, f) in resolved.files.iter().enumerate().take(MAX_REMOTE_FILES) {
             if !clean_name(&f.name) {
                 continue;
             }
             let class = classify(&f.name);
             match class {
+                FileClass::Archive if is_seven_zip_name(&f.name) => {
+                    seven_zip_paths
+                        .entry(&f.path)
+                        .or_default()
+                        .push((i, f.name.clone()));
+                    continue;
+                }
                 FileClass::Archive => {
                     candidate_paths
                         .entry(if multiple { &f.path } else { &[] })
@@ -1171,6 +1289,35 @@ impl WorkerContext {
                 media,
             });
         }
+        let mut volumes = Vec::new();
+        for candidates in seven_zip_paths.values() {
+            for set in group_seven_zip(candidates) {
+                if !set.complete {
+                    listing.incomplete(&set.name);
+                    continue;
+                }
+                if !allow_download {
+                    return Err(WorkerError::Other(SEVEN_ZIP_DOWNLOAD_REQUIRED.into()));
+                }
+                for i in set.volumes {
+                    let f = &resolved.files[i];
+                    let size = match f.size {
+                        Some(s) => Some(s),
+                        None => crate::runner::server_size(&provider, &resolved, i).await,
+                    }
+                    .filter(|s| *s > 0)
+                    .ok_or_else(|| WorkerError::Other("direct_size_unknown".into()))?;
+                    let source = self
+                        .with_retries(LIST_ATTEMPTS, || provider.open_file(&resolved, i))
+                        .await?;
+                    volumes.push(DownloadVolume {
+                        name: f.name.clone(),
+                        size,
+                        source: Arc::from(source),
+                    });
+                }
+            }
+        }
         if !candidate_paths.is_empty() {
             let (p, r) = (&provider, &resolved);
             for path_candidates in candidate_paths.values() {
@@ -1208,7 +1355,7 @@ impl WorkerContext {
                 .await;
             }
         }
-        Ok(listing)
+        Ok((listing, (!volumes.is_empty()).then_some(volumes)))
     }
 
     /// Lists the videos and subtitles of an NZB file on this computer, with
@@ -1338,20 +1485,38 @@ impl WorkerContext {
         paths: &[PathBuf],
         password: Option<&str>,
     ) -> Result<Vec<RemoteListing>, WorkerError> {
+        self.list_disk_archives_controlled(paths, password, &DirectDownloadControl::default())
+            .await
+    }
+
+    async fn list_disk_archives_controlled(
+        &self,
+        paths: &[PathBuf],
+        password: Option<&str>,
+        control: &DirectDownloadControl,
+    ) -> Result<Vec<RemoteListing>, WorkerError> {
         let mut out = Vec::new();
+        let mut seen_seven_zip = BTreeSet::new();
         for p in paths {
+            control.check()?;
             if !p.is_absolute() {
                 continue;
             }
             let Ok(meta) = std::fs::symlink_metadata(p) else {
                 continue;
             };
+            let selected_seven_zip = meta.is_file()
+                && p.file_name()
+                    .is_some_and(|name| is_seven_zip_name(&name.to_string_lossy()));
             let (root, mut files) = if meta.is_dir() {
                 let mut files = Vec::new();
                 disk_files(p, 0, &mut files);
                 (p.clone(), files)
             } else if meta.is_file()
-                && reborn_rar::is_volume_name(&p.file_name().unwrap_or_default().to_string_lossy())
+                && p.file_name().is_some_and(|name| {
+                    let name = name.to_string_lossy();
+                    reborn_rar::is_volume_name(&name) || is_seven_zip_name(&name)
+                })
             {
                 // one volume picked: its whole set comes along
                 let folder = p.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -1360,7 +1525,7 @@ impl WorkerContext {
                     files = rd
                         .flatten()
                         .map(|e| e.path())
-                        .filter(|f| f.is_file())
+                        .filter(|f| std::fs::symlink_metadata(f).is_ok_and(|m| m.is_file()))
                         .collect();
                 }
                 (folder, files)
@@ -1394,6 +1559,43 @@ impl WorkerContext {
                 incomplete: Vec::new(),
             };
             for candidates in by_folder.values() {
+                for set in group_seven_zip(candidates).into_iter().filter(|set| {
+                    meta.is_dir()
+                        || (selected_seven_zip && set.volumes.iter().any(|&i| files[i] == *p))
+                }) {
+                    control.check()?;
+                    if !seen_seven_zip.insert(files[set.volumes[0]].clone()) {
+                        continue;
+                    }
+                    if !set.complete {
+                        listing.incomplete(&set.name);
+                        continue;
+                    }
+                    let volumes = set.volumes.iter().map(|&i| files[i].clone()).collect();
+                    match self
+                        .list_extracted_seven_zip(&root, volumes, password, control)
+                        .await?
+                    {
+                        Ok(extracted) if !extracted.files.is_empty() => out.push(extracted),
+                        Ok(_) => {}
+                        Err(RarError::NeedsPassword | RarError::WrongPassword) => {
+                            listing.locked += 1;
+                        }
+                        Err(RarError::MissingVolume) => listing.incomplete(&set.name),
+                        Err(e) => {
+                            tracing::warn!(error = %e, "7z archive cannot be extracted");
+                            listing.archives += 1;
+                        }
+                    }
+                }
+                if selected_seven_zip {
+                    continue;
+                }
+                let candidates: Vec<_> = candidates
+                    .iter()
+                    .filter(|(_, name)| !is_seven_zip_name(name))
+                    .cloned()
+                    .collect();
                 let (files, root) = (&files, &root);
                 let open: OpenVolume<'_> = Box::new(move |i| {
                     Box::pin(async move {
@@ -1415,12 +1617,89 @@ impl WorkerContext {
                         ))
                     })
                 });
-                self.list_sets(&mut listing, candidates, open, password, true, VOLUME_OPENS)
-                    .await;
+                tokio::select! {
+                    biased;
+                    _ = control.cancelled() => return Err(download_cancelled()),
+                    _ = self.list_sets(&mut listing, &candidates, open, password, true, VOLUME_OPENS) => {}
+                }
             }
-            out.push(listing);
+            if !selected_seven_zip
+                || listing.archives != 0
+                || listing.locked != 0
+                || !listing.incomplete.is_empty()
+            {
+                out.push(listing);
+            }
         }
         Ok(out)
+    }
+
+    async fn list_extracted_seven_zip(
+        &self,
+        root: &Path,
+        volumes: Vec<PathBuf>,
+        password: Option<&str>,
+        control: &DirectDownloadControl,
+    ) -> Result<Result<RemoteListing, RarError>, WorkerError> {
+        let stage_base = self.paths.data_dir.join("direct-downloads");
+        let base = if root.parent() == Some(stage_base.as_path()) {
+            root.join("extracted")
+        } else {
+            self.paths.data_dir.join("7z-extracted")
+        };
+        let password = password.map(str::to_string);
+        let extract_control = control.clone();
+        let extraction = tokio::task::spawn_blocking(move || {
+            extract_seven_zip_cached(&base, &volumes, password.as_deref(), &extract_control)
+        })
+        .await
+        .map_err(|_| WorkerError::Other("archive_7z_extract_failed".into()))?;
+        control.check()?;
+        let (root, paths) = match extraction? {
+            Ok(output) => output,
+            Err(error) => return Ok(Err(error)),
+        };
+        let mut files = Vec::new();
+        for path in paths {
+            control.check()?;
+            let Some((folders, name)) = relative_parts(&root, &path) else {
+                continue;
+            };
+            let size = std::fs::metadata(&path)?.len();
+            if size == 0 {
+                continue;
+            }
+            let (sniffed_ext, media) = if classify(&name) == FileClass::Video {
+                let source = LocalFileSource::new(&path);
+                tokio::select! {
+                    biased;
+                    _ = control.cancelled() => return Err(download_cancelled()),
+                    info = probe_source(&source, size, &name) => info,
+                }
+            } else {
+                (None, None)
+            };
+            files.push(RemoteListedFile {
+                file: RemoteFileRef {
+                    index: files.len(),
+                    name,
+                    path: folders,
+                    size,
+                    source_file_id: None,
+                    archive: None,
+                },
+                sniffed_ext,
+                media,
+            });
+        }
+        Ok(Ok(RemoteListing {
+            origin: RemoteOrigin::Disk { root },
+            files,
+            archives: 0,
+            locked: 0,
+            skipped: Vec::new(),
+            incomplete: Vec::new(),
+        }))
     }
 
     /// Opens the origin of a remote job for the files `wanted`, checking

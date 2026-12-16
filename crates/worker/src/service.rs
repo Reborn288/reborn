@@ -236,6 +236,19 @@ impl LocalService {
         ctx.list_remote_link(link, password).await.map_err(err)
     }
 
+    pub async fn list_remote_link_controlled(
+        &self,
+        link: &str,
+        password: Option<&str>,
+        allow_download: bool,
+        control: &crate::local_remote::DirectDownloadControl,
+    ) -> Res<(Vec<RemoteListing>, Option<std::path::PathBuf>)> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.list_remote_link_controlled(link, password, allow_download, control)
+            .await
+            .map_err(err)
+    }
+
     /// Videos and subtitles streamed directly from a download URL.
     pub async fn list_remote_direct(
         &self,

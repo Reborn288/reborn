@@ -8,7 +8,7 @@
 //!
 //! Besides local files, an item may come from a direct or AllDebrid link or an NZB
 //! (`up_add_link`, `up_add_nzb`). The normal path streams to Usenet like
-//! «Colaborar». With approval, direct archive volumes can be downloaded to disk first.
+//! «Colaborar». With approval, archive volumes can be downloaded to disk first.
 
 use crate::media_renamer::commands::{RenamerState, Snapshot};
 use crate::media_renamer::session::{ScanMode, Status, UploadPlan};
@@ -144,7 +144,7 @@ async fn add_listing(
     }
     let downloaded = matches!(
         (&into.downloaded_path, &listing.origin),
-        (Some(path), RemoteOrigin::Disk { root }) if path == root
+        (Some(path), RemoteOrigin::Disk { root }) if root.starts_with(path)
     );
     let ids = tauri::async_runtime::spawn_blocking(move || {
         session.blocking_lock().add_remote(&listing, mode)
@@ -223,7 +223,7 @@ pub struct DirectDownloadRequest {
 
 /// Adds the videos from one or more direct or AllDebrid links to the «Subir» list.
 /// The headers are read in streaming unless the user approves downloading
-/// archive volumes from a server without range support.
+/// 7z volumes for extraction or volumes from a direct server without range support.
 #[tauri::command]
 pub async fn up_add_link(
     app: State<'_, Arc<LocalService>>,
@@ -239,32 +239,32 @@ pub async fn up_add_link(
 ) -> Res<AddReport> {
     let password = password_of(password);
     let mut added = Added::default();
-    if direct.unwrap_or(false) {
-        let allow_download = allow_download.unwrap_or(false);
-        let (listings, downloaded_path) =
-            if let Some(download) = download.filter(|_| allow_download) {
-                let (active, token) = active_download.begin(download.id)?;
-                let channel = download
-                    .progress
-                    .channel_on::<_, DirectDownloadProgress>(webview);
-                let control = DirectDownloadControl::new(token, move |progress| {
-                    let _ = channel.send(progress);
-                });
-                let result = app
-                    .list_remote_direct_controlled(&link, password.as_deref(), true, &control)
-                    .await;
-                active.finish()?;
-                result?
-            } else {
-                app.list_remote_direct_with_fallback(&link, password.as_deref(), allow_download)
-                    .await?
-            };
-        added.downloaded_path = downloaded_path;
-        for listing in listings {
-            add_listing(&st, listing, mode, &mut added).await?;
-        }
+    let allow_download = allow_download.unwrap_or(false);
+    let (active, control) = if let Some(download) = download.filter(|_| allow_download) {
+        let (active, token) = active_download.begin(download.id)?;
+        let channel = download
+            .progress
+            .channel_on::<_, DirectDownloadProgress>(webview);
+        let control = DirectDownloadControl::new(token, move |progress| {
+            let _ = channel.send(progress);
+        });
+        (Some(active), control)
     } else {
-        let listing = app.list_remote_link(&link, password.as_deref()).await?;
+        (None, DirectDownloadControl::default())
+    };
+    let result = if direct.unwrap_or(false) {
+        app.list_remote_direct_controlled(&link, password.as_deref(), allow_download, &control)
+            .await
+    } else {
+        app.list_remote_link_controlled(&link, password.as_deref(), allow_download, &control)
+            .await
+    };
+    if let Some(active) = active {
+        active.finish()?;
+    }
+    let (listings, downloaded_path) = result?;
+    added.downloaded_path = downloaded_path;
+    for listing in listings {
         add_listing(&st, listing, mode, &mut added).await?;
     }
     added.report(&st).await
@@ -477,6 +477,12 @@ mod tests {
             },
             "Streamed.mkv",
         );
+        let extracted = listing(
+            RemoteOrigin::Disk {
+                root: folder.join("extracted").join("7z-set"),
+            },
+            "Extracted.mkv",
+        );
         let saved = listing(RemoteOrigin::Disk { root: folder }, "Saved.mkv");
         add_listing(&state, streamed, ScanMode::Movies, &mut added)
             .await
@@ -484,12 +490,21 @@ mod tests {
         add_listing(&state, saved, ScanMode::Movies, &mut added)
             .await
             .unwrap();
+        add_listing(&state, extracted, ScanMode::Movies, &mut added)
+            .await
+            .unwrap();
 
         let report = added.report(&state).await.unwrap();
         let items = state.session(SCOPE).unwrap().lock().await.views();
         let id = |name| items.iter().find(|item| item.original == name).unwrap().id;
-        assert_eq!(report.added, 2);
-        assert_eq!(report.added_ids, [id("Streamed.mkv"), id("Saved.mkv")]);
-        assert_eq!(report.downloaded_ids, [id("Saved.mkv")]);
+        assert_eq!(report.added, 3);
+        assert_eq!(
+            report.added_ids,
+            [id("Streamed.mkv"), id("Saved.mkv"), id("Extracted.mkv")]
+        );
+        assert_eq!(
+            report.downloaded_ids,
+            [id("Saved.mkv"), id("Extracted.mkv")]
+        );
     }
 }

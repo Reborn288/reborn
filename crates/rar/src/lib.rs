@@ -27,7 +27,10 @@ use bytes::Bytes;
 use reborn_providers::{ByteSource, SourceError};
 use std::sync::Arc;
 
-pub use naming::{SetKind, VolumeSet, group_volumes, is_volume_name};
+pub use naming::{
+    SetKind, SevenZipSet, VolumeSet, group_seven_zip, group_volumes, is_seven_zip_name,
+    is_volume_name,
+};
 pub use source::MemberSource;
 
 /// Why a set of volumes cannot be read.

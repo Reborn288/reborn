@@ -87,8 +87,8 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   // Links being typed (the field shows while `linkOpen`)
   const [linkOpen, setLinkOpen] = useState(false);
   const [link, setLink] = useState("");
-  const [directDownload, setDirectDownload] = useState<{ links: string; mode: ScanMode } | null>(null);
-  const [activeDownload, setActiveDownload] = useState<{ id: string; progress?: DirectDownloadProgress; cancelling?: boolean } | null>(null);
+  const [directDownload, setDirectDownload] = useState<{ links: string; mode: ScanMode; direct: boolean; archive7z: boolean } | null>(null);
+  const [activeDownload, setActiveDownload] = useState<{ id: string; archive7z: boolean; progress?: DirectDownloadProgress; cancelling?: boolean } | null>(null);
   const hasAllDebrid = ov.alldebrid_configured ?? ov.upload_from_link ?? false;
   const [preferDirect, setPreferDirect] = useState(false);
   const directLink = !hasAllDebrid || preferDirect;
@@ -209,7 +209,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   async function addRemote(
     label: string,
     f: () => Promise<RemoteAddReport>,
-    opts: { quiet?: boolean; retry?: (password: string) => Promise<RemoteAddReport>; onDirectRanges?: () => void; mode?: ScanMode; busyLabel?: string; autoUpload?: DownloadUpload } = {},
+    opts: { quiet?: boolean; retry?: (password: string) => Promise<RemoteAddReport>; onDownloadRequired?: (archive7z: boolean) => void; mode?: ScanMode; busyLabel?: string; autoUpload?: DownloadUpload } = {},
   ): Promise<boolean> {
     setBusy(opts.busyLabel ?? label);
     if (!opts.quiet) setMessage(null);
@@ -283,8 +283,8 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         setMessage({ tone: "info", text: t("upload.remote.downloadCancelled") });
         return false;
       }
-      if (raw === "direct_ranges_required" && opts.onDirectRanges) {
-        opts.onDirectRanges();
+      if (opts.onDownloadRequired && (raw === "direct_ranges_required" || raw === "archive_7z_download_required")) {
+        opts.onDownloadRequired(raw === "archive_7z_download_required");
         return false;
       }
       const known = problem(raw);
@@ -301,7 +301,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
     const addLink = (pw?: string) => uploads.addLink(value, mode, pw, directLink);
     if (await addRemote("link", addLink, {
       retry: addLink,
-      onDirectRanges: directLink ? () => setDirectDownload({ links: value, mode }) : undefined,
+      onDownloadRequired: (archive7z) => setDirectDownload({ links: value, mode, direct: directLink, archive7z }),
     })) {
       setLink("");
       setLinkOpen(false);
@@ -313,10 +313,10 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
     const submitted = directDownload;
     const id = crypto.randomUUID();
     setDirectDownload(null);
-    setActiveDownload({ id });
+    setActiveDownload({ id, archive7z: submitted.archive7z });
     const ok = await addRemote("link", async () => {
       try {
-        return await uploads.addLink(submitted.links, submitted.mode, undefined, true, true, {
+        return await uploads.addLink(submitted.links, submitted.mode, undefined, submitted.direct, true, {
           id,
           onProgress: (progress) => setActiveDownload((active) => active?.id === id ? { ...active, progress } : active),
         });
@@ -324,7 +324,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         setActiveDownload((active) => active?.id === id ? null : active);
       }
     }, {
-      retry: (pw) => uploads.addLink(submitted.links, submitted.mode, pw, true),
+      retry: (pw) => uploads.addLink(submitted.links, submitted.mode, pw, submitted.direct),
       mode: submitted.mode,
       busyLabel: "downloading",
       autoUpload: auto ? { account: chosen || null } : undefined,
@@ -449,13 +449,14 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         <DownloadProgress
           progress={activeDownload.progress}
           cancelling={activeDownload.cancelling}
+          archive7z={activeDownload.archive7z}
           onCancel={() => void cancelDownload()}
         />
       )}
 
       {directDownload && (
         <Notice tone="warn">
-          <p role="alert">{t("upload.remote.downloadPrompt")}</p>
+          <p role="alert">{t(directDownload.archive7z ? "upload.remote.archive7zPrompt" : "upload.remote.downloadPrompt")}</p>
           <div className="mt-2 flex flex-wrap gap-2">
             <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setDirectDownload(null)}>{t("common.cancel")}</Button>
             <Button variant="secondary" className="h-8 px-3 text-xs" disabled={!!busy} onClick={() => void allowFullDirectDownload(false)}>{t("upload.remote.downloadConfirm")}</Button>
@@ -717,16 +718,18 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   );
 }
 
-function DownloadProgress({ progress, cancelling, onCancel }: {
+function DownloadProgress({ progress, cancelling, archive7z, onCancel }: {
   progress?: DirectDownloadProgress;
   cancelling?: boolean;
+  archive7z: boolean;
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
   const fraction = progress?.total_bytes ? progress.downloaded_bytes / progress.total_bytes : undefined;
   const percent = fraction === undefined ? undefined : Math.floor(fraction * 100);
   const complete = percent === 100;
-  const title = t(cancelling ? "upload.remote.downloadCancelling" : complete ? "upload.remote.downloadChecking" : "upload.remote.downloading");
+  const completedLabel = archive7z ? "upload.remote.extracting7z" : "upload.remote.downloadChecking";
+  const title = t(cancelling ? "upload.remote.downloadCancelling" : complete ? completedLabel : "upload.remote.downloading");
   return (
     <section className="space-y-2 rounded-xl border border-line bg-card p-3" aria-label={t("upload.remote.downloadProgress")}>
       <div className="flex items-center justify-between gap-3">

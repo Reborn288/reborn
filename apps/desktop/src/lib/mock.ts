@@ -339,18 +339,23 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
         return list[list.length - 1].id;
       }
       case "up_dismiss": { const before = list.length; list = list.filter((x) => x.id !== a.id || ["queued", "running"].includes(view(x).state)); return list.length !== before; }
-      // a link with "rar" holds a .rar set; "lock" an encrypted one (password
-      // "pw"); "7z" only an archive that cannot be read; "bad" is not supported
+      // Links named "lock" hold an encrypted archive (password "pw").
       case "up_add_link": {
         const link = String(a.link);
         const origin = a.direct ? "direct" : "alldebrid";
+        const sevenZip = /\.7z(?:\.\d{3,4})?(?:\s|$)/i.test(link);
+        if (link.includes("mock-7z-pack") && new Set(link.trim().split(/\s+/)).size < 13) {
+          const result = mr("mock_add_remote", { origin, archives: 0, none: true }) as object;
+          return { ...result, incomplete: ["mock-7z-pack.7z"] };
+        }
         if (a.direct) {
           if (/direct-invalid/i.test(link)) throw "direct_link_invalid";
           if (/direct-page/i.test(link)) throw "direct_link_not_file";
           if (/direct-size/i.test(link)) throw "direct_size_unknown";
           if (/direct-missing/i.test(link)) throw "direct_link_missing";
-          if (/direct-ranges/i.test(link)) {
-            if (!a.allowDownload) throw "direct_ranges_required";
+        }
+        if (sevenZip || (a.direct && /direct-ranges/i.test(link))) {
+            if (!a.allowDownload) throw sevenZip ? "archive_7z_download_required" : "direct_ranges_required";
             const download = a.download as { id: string; progress: { onmessage: (value: DirectDownloadProgress) => void } } | undefined;
             return new Promise((resolve, reject) => {
               const total_bytes = 66_000_000_000;
@@ -361,12 +366,12 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
                 if (downloaded_bytes < total_bytes) return;
                 clearInterval(tick);
                 if (download) downloads.delete(download.id);
-                const locked = link.includes("direct-ranges-lock") && a.password !== "pw";
+                const locked = (link.includes("direct-ranges-lock") || (sevenZip && link.includes("lock"))) && a.password !== "pw";
                 const streamed = link.split(/\s+/).some((url) => /\.mkv$/i.test(url))
                   ? mr("mock_add_remote", { origin: "direct", archives: 0 }) as { added: number; added_ids: number[] }
                   : { added: 0, added_ids: [] };
                 const saved = mr("mock_add_remote", {
-                  origin: "disk", archive: link.includes("direct-ranges.zip") ? "zip" : "rar", archives: 0,
+                  origin: "disk", archive: sevenZip ? undefined : link.includes("direct-ranges.zip") ? "zip" : "rar", archives: 0,
                   locked: locked ? 1 : 0, none: locked, needsLanguage: link.includes("direct-ranges-review"),
                 }) as { added: number; added_ids: number[]; state: unknown };
                 resolve({
@@ -374,7 +379,7 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
                   added: streamed.added + saved.added,
                   added_ids: [...streamed.added_ids, ...saved.added_ids],
                   downloaded_ids: saved.added_ids,
-                  downloaded_path: locked ? "/mock/downloads/direct-ranges-lock/" : "/mock/downloads/direct-ranges/",
+                  downloaded_path: sevenZip ? `/mock/downloads/pack.7z${locked ? "-lock" : ""}/` : locked ? "/mock/downloads/direct-ranges-lock/" : "/mock/downloads/direct-ranges/",
                 });
               }, 400);
               if (download) downloads.set(download.id, () => {
@@ -383,7 +388,6 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
                 reject("download_cancelled");
               });
             });
-          }
         }
         if (link.includes("bad")) throw a.direct ? "direct_link_invalid" : "unsupported_link";
         // Scenario for the manual-upload UI: first link alone reports a
@@ -409,9 +413,9 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
       // set; one with "lock" is encrypted (password "pw")
       case "up_add_archives": {
         const paths = (a.paths as string[]).join(" ");
-        if (!/rar|001|lock/.test(paths)) return mr("mock_add_remote", { origin: "disk", archives: 0, none: true });
+        if (!/rar|001|lock|\.7z/.test(paths)) return mr("mock_add_remote", { origin: "disk", archives: 0, none: true });
         const lockedOut = paths.includes("lock") && a.password !== "pw";
-        return new Promise((ok) => setTimeout(() => ok(mr("mock_add_remote", { origin: "disk", archive: paths.includes("001") ? "split" : "rar", archives: 0, locked: lockedOut ? 1 : 0, none: lockedOut })), 600));
+        return new Promise((ok) => setTimeout(() => ok(mr("mock_add_remote", { origin: "disk", archive: paths.includes(".7z") ? undefined : paths.includes("001") ? "split" : "rar", archives: 0, locked: lockedOut ? 1 : 0, none: lockedOut })), 600));
       }
       default: return null;
     }

@@ -1201,7 +1201,7 @@ async fn remote_direct_without_ranges_downloads_only_after_consent() {
 
     let mut unsupported = FileSpec::from_bytes(b"unsupported archive".as_slice());
     unsupported.range_support = false;
-    let unsupported = e.origin.add("Unsupported.7z", unsupported);
+    let unsupported = e.origin.add("Unsupported.tar", unsupported);
     let listing = e.ctx.list_remote_direct(&unsupported, None).await.unwrap();
     assert_eq!(listing.archives, 1);
     assert!(listing.files.is_empty());
@@ -1270,6 +1270,158 @@ async fn remote_direct_without_ranges_downloads_only_after_consent() {
     assert_eq!(
         downloaded.sha256,
         synthetic::sha256_hex(25, video_size as u64)
+    );
+}
+
+#[tokio::test]
+async fn remote_seven_zip_volumes_are_extracted_only_after_consent() {
+    use reborn_worker::local_remote::{DirectDownloadControl, RemoteOrigin};
+    use reborn_worker::local_upload::{LocalFile, LocalJob};
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+
+    let e = env(Default::default()).await;
+    let name = "Travel (2005).mkv";
+    let video = synthetic::bytes(24, 0, 60_000);
+    let mut archive = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    archive
+        .push_archive_entry(ArchiveEntry::new_file(name), Some(video.as_slice()))
+        .unwrap();
+    archive
+        .push_archive_entry(
+            ArchiveEntry::new_file("extras.nfo"),
+            Some(b"ignored".as_slice()),
+        )
+        .unwrap();
+    let archive = archive.finish().unwrap().into_inner();
+    let mut direct_links = Vec::new();
+    let mut alldebrid_links = Vec::new();
+    for (i, volume) in archive.chunks(archive.len().div_ceil(13)).enumerate() {
+        let filename = format!("Travel.7z.{:03}", i + 1);
+        let url = e
+            .origin
+            .add(&filename, FileSpec::from_bytes(volume.to_vec()));
+        let host_link = format!("https://hoster.example/{}", i + 1);
+        e.ad.add_link(
+            &host_link,
+            MockLink {
+                filename,
+                size: volume.len() as u64,
+                download_urls: vec![url.clone()],
+                delayed_polls: 0,
+                error: None,
+            },
+        );
+        direct_links.push(url);
+        alldebrid_links.push(host_link);
+    }
+    assert_eq!(direct_links.len(), 13);
+    let cache = e.ctx.paths.data_dir.join("direct-downloads");
+    let missing = e
+        .ctx
+        .list_remote_direct(&direct_links[1..].join("\n"), None)
+        .await
+        .unwrap();
+    assert_eq!(missing.incomplete, ["Travel.7z"]);
+    assert_eq!(missing.archives, 0);
+    let direct = direct_links
+        .iter()
+        .rev()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let alldebrid = alldebrid_links.join("\n");
+    assert_eq!(
+        e.ctx
+            .list_remote_direct(&direct, None)
+            .await
+            .unwrap_err()
+            .to_string(),
+        "archive_7z_download_required"
+    );
+    assert_eq!(
+        e.ctx
+            .list_remote_link(&alldebrid, None)
+            .await
+            .unwrap_err()
+            .to_string(),
+        "archive_7z_download_required"
+    );
+    assert!(!cache.exists());
+
+    let (listings, path) = e
+        .ctx
+        .list_remote_direct_with_fallback(&direct_links[..12].join("\n"), None, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        listings
+            .iter()
+            .flat_map(|l| &l.incomplete)
+            .collect::<Vec<_>>(),
+        ["Travel.7z"]
+    );
+    assert!(listings.iter().all(|l| l.files.is_empty()));
+    assert!(path.is_some());
+
+    for (listings, path) in [
+        e.ctx
+            .list_remote_direct_with_fallback(&direct, None, true)
+            .await
+            .unwrap(),
+        e.ctx
+            .list_remote_link_controlled(&alldebrid, None, true, &DirectDownloadControl::default())
+            .await
+            .unwrap(),
+    ] {
+        let stage = path.unwrap();
+        let listing = listings.iter().find(|l| !l.files.is_empty()).unwrap();
+        let RemoteOrigin::Disk { root } = &listing.origin else {
+            panic!("extracted source must be local")
+        };
+        assert!(root.starts_with(&stage));
+        assert_eq!(listing.files.len(), 1);
+        let file = &listing.files[0].file;
+        assert_eq!(file.name, name);
+        assert_eq!(std::fs::read(root.join(name)).unwrap(), video);
+        assert!(!root.join("extras.nfo").exists());
+        assert_eq!(
+            e.ctx.list_disk_archives(&[stage], None).await.unwrap()[0].origin,
+            listing.origin
+        );
+    }
+    assert_eq!(e.nntp.article_count(), 0, "adding links must not publish");
+
+    let (listings, _) = e
+        .ctx
+        .list_remote_direct_with_fallback(&direct, None, true)
+        .await
+        .unwrap();
+    let listing = listings.into_iter().find(|l| !l.files.is_empty()).unwrap();
+    let file = listing.files[0].file.clone();
+    let job = LocalJob {
+        title: "Travel".into(),
+        files: vec![LocalFile {
+            path: Default::default(),
+            name: file.name.clone(),
+            folder: vec![],
+            remote: Some(file),
+            media_info: None,
+        }],
+        account: None,
+        metadata: None,
+        fresh: None,
+        remote: Some(listing.origin),
+    };
+    let done = e
+        .ctx
+        .run_local(&job, &TransferControl::new(), None, 3)
+        .await
+        .unwrap();
+    let manifest: reborn_transfer::naming::Manifest =
+        serde_json::from_slice(&std::fs::read(&done.manifest_path).unwrap()).unwrap();
+    assert_eq!(
+        manifest.files[0].sha256,
+        synthetic::sha256_hex(24, video.len() as u64)
     );
 }
 

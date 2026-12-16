@@ -25,6 +25,65 @@ pub struct VolumeSet {
     pub complete: bool,
 }
 
+/// A standalone 7z archive or a numbered 7z volume set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SevenZipSet {
+    pub name: String,
+    pub volumes: Vec<usize>,
+    pub complete: bool,
+}
+
+/// Whether a name is a `.7z` archive or a numbered `.7z.001` volume.
+pub fn is_seven_zip_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".7z")
+        || lower
+            .rsplit_once(".7z.")
+            .is_some_and(|(_, n)| digits(n).is_some())
+}
+
+/// Groups standalone and numbered 7z archives, preserving standalone and
+/// multipart archives as separate sets even when their bases match.
+pub fn group_seven_zip(files: &[(usize, String)]) -> Vec<SevenZipSet> {
+    type Group = (String, bool, Vec<(u32, usize)>);
+    let mut groups: Vec<Group> = Vec::new();
+    for (id, name) in files {
+        let lower = name.to_ascii_lowercase();
+        let (base, n, multipart) = if lower.ends_with(".7z") {
+            (name.clone(), 1, false)
+        } else if let Some((base, suffix)) = lower.rsplit_once(".7z.") {
+            let Some(n) = digits(suffix) else { continue };
+            (name[..base.len() + 3].to_string(), n, true)
+        } else {
+            continue;
+        };
+        match groups
+            .iter_mut()
+            .find(|(b, m, _)| b.eq_ignore_ascii_case(&base) && *m == multipart)
+        {
+            Some((_, _, volumes)) => volumes.push((n, *id)),
+            None => groups.push((base, multipart, vec![(n, *id)])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(name, multipart, mut v)| {
+            v.sort();
+            let complete = if multipart {
+                v.first().is_some_and(|(n, _)| *n == 1)
+                    && v.windows(2).all(|pair| pair[0].0 + 1 == pair[1].0)
+            } else {
+                v.len() == 1
+            };
+            SevenZipSet {
+                name,
+                volumes: v.into_iter().map(|(_, id)| id).collect(),
+                complete,
+            }
+        })
+        .collect()
+}
+
 const ARCHIVE_EXTENSIONS: &[&str] = &["rar", "7z", "zip", "tar", "gz", "xz", "bz2"];
 
 fn digits(s: &str) -> Option<u32> {
@@ -186,5 +245,25 @@ mod tests {
                 complete: true,
             }]
         );
+    }
+
+    #[test]
+    fn groups_seven_zip_sets_separately_and_checks_gaps_duplicates() {
+        let sets = group_seven_zip(&names(&[
+            "Pack.7z.003",
+            "Pack.7z",
+            "Pack.7z.001",
+            "Pack.7z.001",
+            "Late.7z.002",
+        ]));
+        assert_eq!(sets[0].name, "Pack.7z");
+        assert_eq!(sets[0].volumes, vec![2, 3, 0]);
+        assert!(!sets[0].complete);
+        assert_eq!(sets[1].volumes, vec![1]);
+        assert!(sets[1].complete);
+        assert_eq!(sets[2].volumes, vec![4]);
+        assert!(!sets[2].complete);
+        assert!(is_seven_zip_name("Pack.7Z.0001"));
+        assert!(!is_seven_zip_name("Pack.7z.12345"));
     }
 }

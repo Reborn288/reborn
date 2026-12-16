@@ -18,6 +18,7 @@ pub mod runner;
 pub mod schedule;
 pub mod secrets;
 pub mod service;
+mod seven_zip;
 pub mod status;
 
 pub use config::{

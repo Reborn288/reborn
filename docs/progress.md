@@ -421,6 +421,14 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > mismas opciones de descarga y subida que para RAR. **Simulado** con un ZIP64
 > disperso de 66 GB y con ZIP servidos por HTTP de prueba con y sin rangos.
 
+> **«Subir» desde 7z (2026-12-16)** — **Implementado y simulado**. Los `.7z` y los
+> conjuntos `.7z.001`, `.7z.002`… se añaden desde el disco, enlaces HTTPS directos o
+> AllDebrid. Los enlaces requieren confirmación para guardar los volúmenes y extraer
+> vídeos y subtítulos. La copia extraída se usa para la subida y se conserva en disco.
+> Si faltan partes, se indica el nombre del conjunto. La prueba con 13 volúmenes
+> LZMA2 simula ambas clases de enlaces y verifica el SHA-256 tras la subida a MockNntp.
+> UI comprobada con `VITE_MOCK=1`. Falta validar con servicios reales y añadir la vía NZB.
+
 > **«Subir» desde RAR en volúmenes y archivos partidos (2026-12-15)** — **Implementado y
 > simulado; sin validar con servicios reales**: los `.partNN.rar`, `.rar`+`.rNN` y `.001`…
 > de un NZB, de un enlace de AllDebrid o del disco (al añadir archivos o carpetas) se abren
