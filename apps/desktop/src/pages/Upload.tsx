@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Notice, ProgressBar, Section } from "../components/ui";
 import type { FixTarget } from "../lib/errors";
-import { answersRequest, formatBytes, formatSpeed, ipc, onFileDrop, pickPaths, requests, roleUploads, uploadRenamer as api, uploads, type LocalUpload, type LocalUploadState, type Overview, type ArchiveKind, type DirectDownloadProgress, type RemoteAddReport, type RemoteOrigin, type RenameItem, type RenamerState, type RequestItem, type ScanMode, type TgFileRef, type UsenetProfile } from "../lib/ipc";
+import { answersRequest, formatBytes, formatSpeed, ipc, onFileDrop, pickPaths, requests, webUi, roleUploads, uploadRenamer as api, uploads, type LocalUpload, type LocalUploadState, type Overview, type ArchiveKind, type DirectDownloadProgress, type RemoteAddReport, type RemoteOrigin, type RenameItem, type RenamerState, type RequestItem, type ScanMode, type TgFileRef, type UsenetProfile } from "../lib/ipc";
 import { cx, errorText, ItemSheet, matchLine, StatusBadge, techLine, useProblem } from "./MediaRenamer";
 import TelegramSearch from "../components/TelegramSearch";
 
@@ -97,6 +97,11 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   const [locked, setLocked] = useState<Locked | null>(null);
   const [password, setPassword] = useState("");
   const [telegramOpen, setTelegramOpen] = useState(false);
+  const nzbInput = useRef<HTMLInputElement>(null);
+  async function onNzbChosen(files: FileList | null) {
+    for (const file of Array.from(files ?? [])) await addRemote("nzb", () => uploads.addNzbUpload(file, mode));
+    if (nzbInput.current) nzbInput.current.value = "";
+  }
 
   useEffect(() => {
     ipc.getConfig().then((c) => setAccounts(uploadAccounts(c))).catch(() => {});
@@ -373,6 +378,8 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   }
 
   async function addNzbFiles() {
+    // web interface: the NZB comes from this browser's computer
+    if (webUi()) { nzbInput.current?.click(); return; }
     const paths = await pickPaths(false, true, ["nzb"]).catch(() => null);
     if (paths?.length) await addRemote("nzb", () => uploads.addNzb(paths, mode));
   }
@@ -495,6 +502,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
             {t("upload.remote.addNzb")}
           </Button>
         )}
+        {webUi() && <input ref={nzbInput} type="file" accept=".nzb" multiple hidden onChange={(e) => onNzbChosen(e.target.files)} />}
         <Button variant="secondary" icon={<Send size={16} />} loading={busy === "telegram"} disabled={!!busy} onClick={() => setTelegramOpen(true)}>
           {t("telegram.search.button")}
         </Button>

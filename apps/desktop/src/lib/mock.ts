@@ -60,6 +60,7 @@ export function installMocks() {
       return (a.scope === "upload" ? mrUpload : mr)(cmd, a);
     }
     if (cmd.startsWith("up_")) return uploadsMock(cmd, (args ?? {}) as Record<string, unknown>);
+    if (cmd === "fs_browse") return fsMock((args ?? {}) as Record<string, unknown>);
     if (cmd.startsWith("tg_")) return telegramMock(cmd, (args ?? {}) as Record<string, unknown>);
     if (cmd.startsWith("rq_")) return requestsMock(cmd, (args ?? {}) as Record<string, unknown>, () => joined, q.get("requests"));
     const el = (Date.now() - t0) / 1000;
@@ -413,6 +414,9 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
         const split = files.some((f) => /\.\d{3}$/.test(f.name));
         return new Promise((ok) => setTimeout(() => ok(mr("mock_add_remote", { origin: "telegram", archive: split ? "split" : undefined, archives: files.filter((f) => f.name.endsWith(".7z")).length })), 700));
       }
+      // web interface: an NZB sent from the browser
+      case "up_add_nzb_upload":
+        return new Promise((ok) => setTimeout(() => ok(mr("mock_add_remote", { origin: "nzb" })), 500));
       case "up_add_nzb": {
         const disc = (a.paths as string[]).some((p) => p.includes("COMPLETE"));
         if (disc) return new Promise((ok) => setTimeout(() => ok({ ...(mr("mock_add_remote", { origin: "nzb", archives: 0, none: true }) as object), skipped: ["Movie.2026.COMPLETE.UHD.BLURAY.iso"] }), 900));
@@ -429,6 +433,23 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
       default: return null;
     }
   };
+}
+
+/** Upload folders of a server (`?web=1`); `?roots=none` has none. */
+function fsMock(a: Record<string, unknown>) {
+  const none = new URLSearchParams(location.search).get("roots") === "none";
+  const tree: Record<string, { name: string; dir: boolean; size: number }[]> = {
+    "/data/subir": [{ name: "Pelis", dir: true, size: 0 }, { name: "Series", dir: true, size: 0 }, { name: "Notas.txt", dir: false, size: 812 }],
+    "/data/subir/Pelis": [{ name: "Dune.Part.Two.2024.2160p.mkv", dir: false, size: 18.4e9 }, { name: "Alien.1979.1080p.mkv", dir: false, size: 9.1e9 }],
+    "/data/subir/Series": [{ name: "The.Bear.S02", dir: true, size: 0 }],
+    "/data/subir/Series/The.Bear.S02": [{ name: "The.Bear.S02E01.mkv", dir: false, size: 1.2e9 }],
+  };
+  const path = (a.path as string | null) ?? null;
+  if (!path) return { path: null, parent: null, entries: none ? [] : [{ name: "/data/subir", path: "/data/subir", dir: true, size: 0 }], truncated: false };
+  const entries = tree[path];
+  if (!entries) return Promise.reject("path_outside_upload_folders");
+  const parent = path === "/data/subir" ? null : path.slice(0, path.lastIndexOf("/"));
+  return { path, parent, entries: entries.map((e) => ({ ...e, path: `${path}/${e.name}` })), truncated: false };
 }
 
 /** Telegram: `?telegram=linked` starts linked, `?telegram=none` without

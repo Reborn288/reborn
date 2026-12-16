@@ -10,6 +10,12 @@ export function isWeb(): boolean {
   return typeof window !== "undefined" && !window.__TAURI_INTERNALS__ && !mockMode;
 }
 
+/** The interface of the web build: the real one, or `VITE_MOCK=1` with
+ * `?web=1` (commands still go to the mocks). */
+export function webUi(): boolean {
+  return isWeb() || (mockMode && typeof location !== "undefined" && new URLSearchParams(location.search).has("web"));
+}
+
 export interface WebSession { csrf: string | null; authenticated?: boolean; passwordRequired?: boolean }
 let currentSession: WebSession | null = null;
 let pendingSession: Promise<WebSession> | null = null;
@@ -542,6 +548,8 @@ export const uploads = {
   addArchives: (paths: string[], mode: ScanMode, password?: string) => call<RemoteAddReport>("up_add_archives", { paths, mode, password: password ?? null }),
   /** Adds Telegram files chosen in a search, read from Telegram while uploading. */
   addTelegram: (files: TgFileRef[], mode: ScanMode, password?: string) => call<RemoteAddReport>("up_add_telegram", { files, mode, password: password ?? null }),
+  /** Web interface: an NZB file chosen in the browser. */
+  addNzbUpload: (file: File, mode: ScanMode) => addNzbUpload(file, mode),
 };
 
 // ---------------------------------------------------------------------------
@@ -561,6 +569,32 @@ export type TelegramLogin =
   | { step: "password"; hint: string | null; wrong: boolean }
   | { step: "done"; account: TgUser };
 export interface TelegramSearchPage { results: TgFound[]; next: string | null }
+
+export interface FsEntry { name: string; path: string; dir: boolean; size: number }
+export interface FsListing { path: string | null; parent: string | null; entries: FsEntry[]; truncated: boolean }
+/** Upload folders of the server (web interface). */
+export const fs = {
+  browse: (path: string | null) => call<FsListing>("fs_browse", { path }),
+};
+
+/** Sends an NZB chosen in the browser to the server (web interface). */
+async function addNzbUpload(file: File, mode: ScanMode): Promise<RemoteAddReport> {
+  if (!isWeb()) return invoke<RemoteAddReport>("up_add_nzb_upload", { name: file.name, mode, size: file.size });
+  const send = (csrf: string | null) => fetch(`/api/up_add_nzb_upload?${new URLSearchParams({ name: file.name, mode })}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/octet-stream", "X-CSRF-Token": csrf ?? "" },
+    body: file,
+  });
+  const session = await webSession();
+  let response = await send(session.csrf);
+  if (response.status === 401 || response.status === 403) {
+    const updated = await webSession(true);
+    if (updated.authenticated === false) window.dispatchEvent(new Event(authEvent));
+    else if (updated.csrf !== session.csrf) response = await send(updated.csrf);
+  }
+  return result<RemoteAddReport>(response);
+}
 
 export const telegram = {
   status: () => call<TelegramStatus>("tg_status"),
@@ -654,9 +688,20 @@ export function onFileDrop(handlers: { hover: (over: boolean) => void; drop: (pa
   };
 }
 
-/** Native file/folder picker (tauri-plugin-dialog). `null` = cancelled. */
+/** A request for paths on the server, answered by `ServerPicker` (web). */
+export interface ServerPick { directory: boolean; multiple: boolean; extensions?: string[]; resolve: (paths: string[] | null) => void }
+export const serverPickEvent = "reborn:server-pick";
+
+/** Native file/folder picker (tauri-plugin-dialog); in the web interface,
+ * a browser of the server's upload folders. `null` = cancelled. */
 export async function pickPaths(directory: boolean, multiple = true, extensions?: string[]): Promise<string[] | null> {
-  if (isWeb()) return null;
+  if (webUi()) {
+    return new Promise((resolve) => {
+      const detail: ServerPick = { directory, multiple, extensions, resolve };
+      // nobody listening (no picker mounted): cancelled
+      if (window.dispatchEvent(new CustomEvent(serverPickEvent, { detail, cancelable: true }))) resolve(null);
+    });
+  }
   const filters = extensions ? [{ name: extensions.join(", "), extensions }] : undefined;
   const r = await invoke<string | string[] | null>("plugin:dialog|open", { options: { directory, multiple, recursive: directory, filters } });
   if (r == null) return null;
