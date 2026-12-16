@@ -44,3 +44,6 @@ reborn-data/
 
 # Third-party libraries fetched at build time (scripts/fetch-mediainfo.sh)
 apps/desktop/src-tauri/resources/mediainfo/
+
+# Informes locales del catálogo (datos internos, no se publican)
+docs/reports/

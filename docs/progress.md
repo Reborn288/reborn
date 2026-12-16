@@ -672,7 +672,36 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 - Enlaces marcados caídos por error: `reset-unavailable movie|series
   [--apply]` (o Ajustes → «Enlaces marcados caídos») devuelve a la cola como
   nuevos los trabajos fallidos o en espera por enlace caído; otros fallos no se
-  tocan. Ejecutado en producción para películas (72 717); series no.
+  tocan. Ejecutado en producción para películas (72 717). En series, el
+  2026-12-10 se devolvieron a la cola solo los marcados caídos antes del
+  2026-12-05 (36 749, la ráfaga del 4 de diciembre previa a confirmar con
+  `link/unlock`), a mano por SQL con la misma lógica. Ese mismo día también
+  los 15 828 marcados caídos solo por dos cuentas AllDebrid anómalas (94 % y
+  100 % de «caído», frente al 28–42 % del resto). Los demás siguen en
+  `retrying`.
+- Rondas de reintento antes de las otras calidades (rama del coordinador
+  `feat/retry-failed-before-repeated`): la ronda ya no espera a que se vacíe
+  toda la cola, sino a que acabe la primera vuelta del contenido nuevo (sin
+  nuevos pendientes, en reintento ni en curso). Entonces se reabren los
+  fallidos de contenido nuevo, que salen antes que los repetidos (otras
+  calidades de lo ya subido); los fallidos repetidos esperan a que la cola
+  esté vacía del todo. Mismo tope de 3 rondas, sin espera entre ellas (antes
+  30 min). **Simulado** (pruebas
+  de store); desplegado en 0.1.39.
+- Enlaces caídos (misma rama): hacen falta **10 cuentas distintas** (antes 3,
+  ver la entrada del 2026-12-06) para darlo por caído («link unavailable:
+  reported down by 10 different accounts»). El primer aviso de cada cuenta
+  nueva desde un worker nuevo no gasta intento, así que el límite de intentos
+  no lo cierra antes; las recomprobaciones de la misma cuenta o de un worker
+  que cambia de huella sí gastan. Otra cuenta lo recomprueba sin esperar
+  (`UNAVAILABLE_RECHECK_SECS` = 0; el worker pide 6 h y antes la última
+  comprobación esperaba ≥ 24 h). La misma cuenta sigue sin recibirlo durante
+  48 h. **Desplegado** (coordinador 0.1.39, 2026-12-11, con copia
+  `/hdd/reborn/backups/20261211T160804-pre-0.1.39`): en producción no quedaba
+  ninguno cerrado por «caído»; se reabrieron como pendientes los 1 539
+  fallidos (todos por problemas de la cuenta del worker: API key mala, baneo…)
+  y se quitó la espera a 54 329 en reintento. **Simulado** en cuanto a reglas
+  (pruebas de store); en producción solo se observó que reparte contenido nuevo.
 - Títulos que TMDB no conoce (ids propios del catálogo, p. ej. 333432 «Looney
   Tunes»): van al final de su tipo y el panel, el catálogo público, las listas
   y Newznab usan título, sinopsis y portada del catálogo, indicando el origen
