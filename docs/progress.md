@@ -5,6 +5,19 @@
 Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real**
 (probado con servicios reales) · **Pendiente** · **Bloqueado**.
 
+> **«Subir» desde Telegram (D44, 2026-12-16)** — **Simulado**: en
+> **Ajustes → Telegram** se guardan el `api_id`/`api_hash` del usuario y se
+> vincula su cuenta por QR o por teléfono + código (+ contraseña de dos
+> pasos). En **Subir → Telegram** se busca en todos sus chats, grupos y
+> canales, se eligen archivos y entran en la lista con el origen «Telegram»:
+> se identifican y se suben en streaming, sin escribir a disco. Las partes
+> `.001` y los `.partNN.rar` del mismo chat se unen; los 7z se dejan fuera.
+> Crate nuevo `reborn-provider-telegram` (`grammers`). Probado con un doble en
+> memoria (`reborn_provider_telegram::mock`: búsqueda paginada, lectura por
+> trozos, espera por flood y archivo cambiado; `reborn-worker --test standalone
+> telegram`) y la UI con `VITE_MOCK=1`. **Pendiente** validarlo con una cuenta
+> real (vincular, buscar y subir una película pequeña) y en la app compilada.
+
 > **Rescate quirúrgico de segmentos NZB (`reborn rescue`, 2026-12-16)** —
 > **Implementado** / **Simulado** (no validado real): nuevo módulo
 > `reborn_transfer::rescue` y subcomando CLI `reborn rescue <rutas...> --from
@@ -852,7 +865,7 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
   series con TheTVDB y la detección de un duplicado real con el coordinador.
 - «Subir» desde enlace de AllDebrid o NZB y desde RAR en volúmenes: validar con
   servicios reales (un NZB con RAR 5 cifrado de verdad). Pendientes: RAR comprimido
-  (descompresor RAR 5 secuencial), RAR 4 cifrado, magnets que AllDebrid aún prepara y
-  el origen Telegram.
+  (descompresor RAR 5 secuencial), RAR 4 cifrado y magnets que AllDebrid aún prepara.
+- «Subir» desde Telegram: validar con una cuenta real (D44); 7z desde Telegram.
 - Renombrador multimedia: validar con claves reales de TMDB/TheTVDB y con las
   instalaciones de la release (macOS, Windows y Linux) que la `libmediainfo` incluida carga.

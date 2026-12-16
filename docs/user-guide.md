@@ -86,6 +86,32 @@ de todos juntos, lo subido en total, el progreso del catálogo y las últimas
 subidas, quién está conectado y qué sube, y el ranking por gigas subidos. Se
 actualiza cada 15 segundos mientras el Inicio está abierto.
 
+## Subir desde Telegram
+
+En **Subir → Telegram** puedes buscar en todos tus chats, grupos y canales
+y subir los archivos que elijas. Se leen de Telegram mientras se suben: no
+se guardan en tu equipo.
+
+1. Crea tu propia aplicación de Telegram en
+   [my.telegram.org](https://my.telegram.org/apps) (inicia sesión con tu
+   número → «API development tools»). Copia el `api_id` y el `api_hash`.
+2. En **Ajustes → Telegram**, pégalos y pulsa **Guardar**.
+3. Pulsa **Vincular cuenta**: con **Código QR**, escanéalo desde Telegram en
+   el móvil (Ajustes → Dispositivos → Vincular dispositivo). Con
+   **Teléfono**, escribe tu número con prefijo y el código que te llega. Si
+   tienes verificación en dos pasos, se pide tu contraseña.
+4. En **Subir**, pulsa **Telegram**, busca por título o nombre de archivo,
+   marca lo que quieras y pulsa **Añadir**. Las partes `.001`, `.002`… o
+   `.part01.rar`… del mismo chat se unen solas; los 7z no se admiten.
+
+La sesión se guarda en el llavero del sistema. En un servidor sin llavero
+se guarda en `telegram.session`, dentro de la carpeta de datos y solo
+legible por tu usuario. También puedes darla con `REBORN_TELEGRAM_API_FILE`
+(contenido `api_id:api_hash`) y `REBORN_TELEGRAM_SESSION_FILE`.
+**Desvincular** cierra la sesión también en Telegram (desaparece de
+«Dispositivos»). No uses la misma sesión en dos equipos a la vez: Telegram
+puede cerrarla.
+
 ## Recuperar un archivo
 
 `reborn download archivo.nzb --out carpeta` descarga, verifica cada parte

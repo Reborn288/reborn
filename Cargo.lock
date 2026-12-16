@@ -2622,6 +2622,7 @@ dependencies = [
  "reborn-nzb",
  "reborn-protocol",
  "reborn-provider-alldebrid",
+ "reborn-provider-telegram",
  "reborn-providers",
  "reborn-rar",
  "reborn-testkit",
