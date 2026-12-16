@@ -79,16 +79,46 @@ impl LocalService {
         Self::open(true)
     }
 
+    /// `reborn upload` and `reborn telegram`: like the web interface, with a
+    /// queue file of its own (a web interface may be running at the same time).
+    pub fn cli() -> Res<Self> {
+        let (ctx, secrets) = Self::context()?;
+        Self::from_context_with_queue(ctx, secrets, true, "local_uploads-cli.json")
+    }
+
     fn open(web: bool) -> Res<Self> {
+        let (ctx, secrets) = Self::context()?;
+        Self::from_context(ctx, secrets, web)
+    }
+
+    fn context() -> Res<(WorkerContext, Arc<LayeredStore>)> {
         let paths = Paths::resolve().map_err(err)?;
         let config = WorkerConfig::load(&paths.config_file).map_err(err)?;
         let secrets = Arc::new(LayeredStore::system());
         let ctx = WorkerContext::open(paths, config, secrets.clone()).map_err(err)?;
-        Self::from_context(ctx, secrets, web)
+        Ok((ctx, secrets))
     }
 
     /// Constructs the service with an existing context, including its provider overrides.
     pub fn from_context(ctx: WorkerContext, secrets: Arc<LayeredStore>, web: bool) -> Res<Self> {
+        // The web interface keeps its own queue file: the desktop app may
+        // share the data folder on the same computer.
+        let queue = if web {
+            "local_uploads-web.json"
+        } else {
+            "local_uploads.json"
+        };
+        Self::from_context_with_queue(ctx, secrets, web, queue)
+    }
+
+    /// As [`Self::from_context`], keeping the «Subir» queue in `queue` (a
+    /// file name inside the data folder).
+    pub fn from_context_with_queue(
+        ctx: WorkerContext,
+        secrets: Arc<LayeredStore>,
+        web: bool,
+        queue: &str,
+    ) -> Res<Self> {
         if web && let Some(url) = &ctx.config.coordinator.url {
             coordinator_url(url)?;
         }
@@ -106,13 +136,6 @@ impl LocalService {
             ))
             .map_err(err)?,
         );
-        // The web interface keeps its own queue file: the desktop app may
-        // share the data folder on the same computer.
-        let queue = if web {
-            "local_uploads-web.json"
-        } else {
-            "local_uploads.json"
-        };
         let local_uploads = LocalUploads::open(ctx.paths.data_dir.join(queue)).map_err(err)?;
         Ok(Self {
             paths: ctx.paths.clone(),

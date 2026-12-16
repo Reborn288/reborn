@@ -15,6 +15,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod upload;
 #[cfg(feature = "web")]
 mod web;
 
@@ -132,6 +133,14 @@ enum Cmd {
         /// Download at most this many MB per file (ignored with --full).
         #[arg(long, default_value_t = 512)]
         limit_mb: u64,
+    },
+    /// «Subir»: upload your own files, links, NZBs or Telegram results to
+    /// Usenet with the names TMDB/TheTVDB give them (like the desktop app).
+    Upload(upload::UploadArgs),
+    /// Your Telegram account, for `reborn upload --telegram`.
+    Telegram {
+        #[command(subcommand)]
+        what: upload::TelegramCmd,
     },
     /// Show configuration (no secrets) and current availability.
     Status,
@@ -435,6 +444,23 @@ async fn enroll_coordinator(
     Ok(())
 }
 
+/// `reborn upload`: runs «Subir» in this process until its uploads end
+/// (Ctrl-C stops them; they resume from their checkpoint next time).
+async fn run_upload(args: upload::UploadArgs) -> Result<(), String> {
+    let app = Arc::new(reborn_worker::service::LocalService::cli()?);
+    let renamer = reborn_renamer::RenamerState::new(
+        app.secrets(),
+        app.data_dir().join("renamer-history-cli.jsonl"),
+    );
+    let mut out = upload::Stdout;
+    let result = tokio::select! {
+        r = upload::run_upload(&app, &renamer, args, &mut out) => r,
+        _ = tokio::signal::ctrl_c() => Err("stopped; run the same command again to resume".into()),
+    };
+    app.shutdown().await;
+    result
+}
+
 async fn run(cli: Cli) -> Result<(), String> {
     if !matches!(cli.cmd, Cmd::Worker | Cmd::Web { .. }) {
         reborn_updater::cleanup_old_binary();
@@ -442,6 +468,17 @@ async fn run(cli: Cli) -> Result<(), String> {
     if let Cmd::Update { check, action } = &cli.cmd {
         return run_update(*check, action.as_ref()).await;
     }
+    let cmd = match cli.cmd {
+        Cmd::Upload(args) => return run_upload(args).await,
+        Cmd::Telegram { what } => {
+            let app = reborn_worker::service::LocalService::cli()?;
+            let r = upload::run_telegram(&app, what).await;
+            app.shutdown().await;
+            return r;
+        }
+        other => other,
+    };
+    let cli = Cli { cmd };
     if let Cmd::Web {
         listen,
         password_file,
@@ -636,6 +673,8 @@ async fn run(cli: Cli) -> Result<(), String> {
             let ctx = WorkerContext::open(paths, config, secrets).map_err(e2s)?;
             probe(&ctx, &link, full, limit_mb).await?;
         }
+        // handled before
+        Cmd::Upload(_) | Cmd::Telegram { .. } => unreachable!("handled in run()"),
         Cmd::Status => {
             println!("Config file: {}", paths.config_file.display());
             println!("Data dir:    {}", paths.data_dir.display());

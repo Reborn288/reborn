@@ -35,13 +35,25 @@ pub struct RenamerState {
     history_path: PathBuf,
     secrets: Arc<LayeredStore>,
     client: Mutex<Option<Arc<Client>>>,
+    /// Metadata services (tests point them at local doubles).
+    endpoints: Endpoints,
     /// Which keys exist, cached (reading the keychain is not free).
     keys_cache: std::sync::Mutex<Option<(bool, bool, bool)>>,
 }
 
 impl RenamerState {
     pub fn new(secrets: Arc<LayeredStore>, history_path: PathBuf) -> Self {
+        Self::with_endpoints(secrets, history_path, Endpoints::default())
+    }
+
+    /// As [`Self::new`], with other metadata services (local test doubles).
+    pub fn with_endpoints(
+        secrets: Arc<LayeredStore>,
+        history_path: PathBuf,
+        endpoints: Endpoints,
+    ) -> Self {
         Self {
+            endpoints,
             session: Arc::new(Mutex::new(Session::with_history(history_path.clone()))),
             upload_session: Arc::new(Mutex::new(Session::for_upload())),
             history_path,
@@ -69,7 +81,7 @@ impl RenamerState {
             tvdb: self.secret(SECRET_TVDB),
             tvdb_pin: self.secret(SECRET_TVDB_PIN),
         };
-        let client = Arc::new(Client::new(Endpoints::default(), keys).map_err(err)?);
+        let client = Arc::new(Client::new(self.endpoints.clone(), keys).map_err(err)?);
         *c = Some(Arc::clone(&client));
         Ok(client)
     }
