@@ -13,7 +13,8 @@
 use crate::browser_source::{BrowserByteSource, BrowserFileRef};
 pub use crate::direct_download::{DirectDownloadControl, DirectDownloadProgress};
 use crate::direct_download::{DownloadVolume, download_cancelled, stage_volumes};
-use crate::nzb_source::{NzbByteSource, NzbFetch};
+use crate::nzb_repair::NzbRepair;
+use crate::nzb_source::NzbFetch;
 use crate::runner::{WorkerContext, WorkerError};
 use futures::future::BoxFuture;
 use futures::{StreamExt, TryStreamExt, stream};
@@ -1485,6 +1486,7 @@ impl WorkerContext {
         let (nzb, sha256) = read_nzb(path)?;
         let (nntp, fallbacks) = self.download_nntp()?;
         let password = nzb_password(&nzb);
+        let repair = NzbRepair::new(nntp, fallbacks, nzb.files);
         let mut listing = RemoteListing {
             origin: RemoteOrigin::Nzb {
                 path: path.to_path_buf(),
@@ -1497,7 +1499,7 @@ impl WorkerContext {
             incomplete: Vec::new(),
         };
         let mut candidates = Vec::new();
-        for (i, file) in nzb.files.iter().enumerate().take(MAX_REMOTE_FILES) {
+        for (i, file) in repair.files().iter().enumerate().take(MAX_REMOTE_FILES) {
             // Skip what the subject already says is not media, without
             // touching Usenet.
             let published = reborn_nzb::published_file_name(&file.subject);
@@ -1509,14 +1511,8 @@ impl WorkerContext {
                 FileClass::Other => continue,
                 _ => {}
             }
-            let (source, size, name) = self
-                .with_retries(LIST_ATTEMPTS, || {
-                    NzbByteSource::inspect_with_fallbacks(
-                        nntp.clone(),
-                        fallbacks.clone(),
-                        file.clone(),
-                    )
-                })
+            let (source, size, name, _) = self
+                .with_retries(LIST_ATTEMPTS, || repair.inspect(i, NzbFetch::SEQUENTIAL))
                 .await?;
             let class = classify(&name);
             match class {
@@ -1529,8 +1525,7 @@ impl WorkerContext {
                 _ => {}
             }
             let (sniffed_ext, media) = if matches!(class, FileClass::Video | FileClass::Unknown) {
-                let source = source.with_fetch(NzbFetch::SEQUENTIAL);
-                probe_source(&source, size, &name).await
+                probe_source(source.as_ref(), size, &name).await
             } else {
                 (None, None)
             };
@@ -1553,22 +1548,14 @@ impl WorkerContext {
             });
         }
         if !candidates.is_empty() {
-            let (files, nntp, fallbacks) = (&nzb.files, &nntp, &fallbacks);
+            let repair = &repair;
             let open: OpenVolume<'_> = Box::new(move |i| {
                 Box::pin(async move {
-                    let (source, size, name) = self
-                        .with_retries(LIST_ATTEMPTS, || {
-                            NzbByteSource::inspect_with_fallbacks(
-                                nntp.clone(),
-                                fallbacks.clone(),
-                                files[i].clone(),
-                            )
-                        })
+                    let (source, size, name, head) = self
+                        .with_retries(LIST_ATTEMPTS, || repair.inspect(i, NzbFetch::SEQUENTIAL))
                         .await?;
-                    let head = source.head();
-                    let mut volume =
-                        Volume::new(Arc::new(source.with_fetch(NzbFetch::SEQUENTIAL)), size);
-                    volume.head = Some(head);
+                    let mut volume = Volume::new(source, size);
+                    volume.head = head;
                     let file = RemoteFileRef {
                         index: i,
                         name,
@@ -2116,27 +2103,20 @@ impl WorkerContext {
                 }
                 let password = nzb_password(&nzb);
                 let (nntp, fallbacks) = self.download_nntp()?;
+                let repair = NzbRepair::new(nntp, fallbacks, nzb.files);
                 let open_file = |f: &RemoteFileRef| {
-                    let file = nzb.files.get(f.index).cloned();
-                    let (nntp, fallbacks, fetch) = (nntp.clone(), fallbacks.clone(), fetch.clone());
-                    let (name, size) = (f.name.clone(), f.size);
+                    let repair = &repair;
+                    let fetch = fetch.clone();
+                    let (index, name, size) = (f.index, f.name.clone(), f.size);
                     async move {
-                        let file = file.ok_or_else(missing)?;
-                        let (source, got_size, got_name) = self
-                            .with_retries(max_attempts, || {
-                                NzbByteSource::inspect_with_fallbacks(
-                                    nntp.clone(),
-                                    fallbacks.clone(),
-                                    file.clone(),
-                                )
-                            })
+                        let (source, got_size, got_name, head) = self
+                            .with_retries(max_attempts, || repair.inspect(index, fetch.clone()))
                             .await?;
                         if got_size != size || got_name != name {
                             return Err(missing());
                         }
-                        let head = source.head();
-                        let mut v = Volume::new(Arc::new(source.with_fetch(fetch)), size);
-                        v.head = Some(head);
+                        let mut v = Volume::new(source, size);
+                        v.head = head;
                         Ok::<_, WorkerError>(v)
                     }
                 };

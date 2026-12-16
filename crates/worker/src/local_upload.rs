@@ -66,8 +66,8 @@ pub struct LocalJob {
     /// every article is posted again with new Message-IDs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh: Option<String>,
-    /// Streamed from an AllDebrid link or an NZB instead of local files
-    /// (never written to disk).
+    /// Streamed from a link or an NZB. An NZB repair stages private copies
+    /// of the protected files when a source article is missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteOrigin>,
 }
@@ -254,8 +254,8 @@ impl WorkerContext {
         let from_usenet = downloads_from_usenet(job.remote.as_ref());
         let plan = self.plan_accounts_only(from_usenet, job.account.as_deref())?;
         let engine = self.engine(&plan, true, false)?;
-        // A remote origin is opened once (AllDebrid links are unlocked again
-        // on every attempt); its bytes are streamed, never written to disk.
+        // A remote origin is opened once. Keeping the same sources across
+        // engine retries also keeps any verified PAR2 repairs available.
         let remote = match &job.remote {
             Some(origin) => {
                 if from_usenet {

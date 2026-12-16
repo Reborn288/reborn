@@ -12,8 +12,10 @@ use reborn_nzb::{NzbFile, Segment};
 use reborn_providers::{ByteSource, NameHints, OpenedStream, SourceError, Validators};
 use reborn_transfer::ConnectionSplit;
 use reborn_transfer::split::LimitPermit;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 const CHUNK: usize = 64 * 1024;
 
@@ -111,25 +113,19 @@ impl NzbByteSource {
         let first = segments
             .first()
             .ok_or_else(|| SourceError::Unexpected("NZB has no segments".into()))?;
+        let published_name = quoted_subject_name(&file.subject);
         let mut conn = NntpConnection::connect(&config)
             .await
             .map_err(map_nntp_error)?;
-        let part = match read_part(&mut conn, &config, first).await {
-            Err(SourceError::Gone(why)) => {
-                let body = from_fallbacks(&fallbacks, &first.message_id)
-                    .await
-                    .ok_or(SourceError::Gone(why))?;
-                decode_segment(first, &body)?
-            }
-            r => r?,
-        };
+        let body = conn.body_with_retries(&config, &first.message_id).await;
         conn.quit().await;
+        let part = finish_article(body, &fallbacks, first, published_name.as_deref()).await?;
         reborn_yenc::validate_name(&part.name)
             .map_err(|_| SourceError::Unexpected("invalid yEnc file name".into()))?;
         if part.offset != 0 || part.data.is_empty() || part.data.len() as u64 > part.file_size {
             return Err(SourceError::Changed);
         }
-        let name = quoted_subject_name(&file.subject).unwrap_or_else(|| part.name.clone());
+        let name = published_name.unwrap_or_else(|| part.name.clone());
         if name.is_empty()
             || name.len() > 255
             || name.trim() != name
@@ -179,6 +175,7 @@ impl ByteSource for NzbByteSource {
         let pool = Arc::new(ConnPool {
             config,
             fallbacks: Arc::clone(&self.fallbacks),
+            name: self.name.clone(),
             idle: Mutex::new(Vec::new()),
             split: self.fetch.split.clone(),
         });
@@ -196,10 +193,9 @@ impl ByteSource for NzbByteSource {
             let segment = &self.segments[guess];
             let body = first
                 .conn
-                .body(&segment.message_id)
-                .await
-                .map_err(map_nntp_error)?;
-            let part = decode_segment(segment, &body)?;
+                .body_with_retries(&pool.config, &segment.message_id)
+                .await;
+            let part = finish_article(body, &pool.fallbacks, segment, Some(&pool.name)).await?;
             if part.offset == guess as u64 * self.part_len {
                 start = guess;
             }
@@ -207,18 +203,7 @@ impl ByteSource for NzbByteSource {
             start = guess;
         }
         pool.put(first).await;
-        // Hands idle connections back as soon as the download share shrinks:
-        // the posters may be waiting for those tokens.
-        let trimmer = pool.split.as_ref().map(|_| {
-            let pool = Arc::downgrade(&pool);
-            AbortOnDrop(tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                    let Some(pool) = pool.upgrade() else { return };
-                    pool.trim().await;
-                }
-            }))
-        });
+        let trimmer = pool.start_trimmer();
 
         // Batches of consecutive segments, fetched by up to `connections`
         // tasks at once; `buffered` hands them out in NZB order.
@@ -360,6 +345,7 @@ impl ByteSource for NzbByteSource {
         let pool = Arc::new(ConnPool {
             config,
             fallbacks: Arc::clone(&self.fallbacks),
+            name: self.name.clone(),
             idle: Mutex::new(Vec::new()),
             split: self.fetch.split.clone(),
         });
@@ -373,54 +359,64 @@ impl ByteSource for NzbByteSource {
             .into_iter()
             .next()
             .ok_or(SourceError::Changed)?;
-        let (mut seg_idx, mut expected_offset, mut cached) =
+        let (seg_idx, expected_offset, cached) =
             if first_part.offset == guess as u64 * self.part_len && first_part.offset <= start {
                 (guess, first_part.offset, Some(first_part))
             } else {
                 (0, 0, (guess == 0).then_some(first_part))
             };
 
-        let mut out = Vec::with_capacity((end - start) as usize);
-        while expected_offset < end && seg_idx < self.segments.len() {
-            let part = match cached.take() {
-                Some(p) => p,
-                None => fetch_batch(&pool, vec![self.segments[seg_idx].clone()])
-                    .await?
-                    .into_iter()
-                    .next()
-                    .ok_or(SourceError::Changed)?,
-            };
-            let part_end = expected_offset
-                .checked_add(part.data.len() as u64)
-                .ok_or(SourceError::Changed)?;
-            if part.offset != expected_offset
-                || part.file_size != self.size
-                || part.data.is_empty()
-                || part_end > self.size
-            {
-                pool.quit_all().await;
-                return Err(SourceError::Changed);
-            }
-            if part_end > start {
-                let take_start = start.saturating_sub(expected_offset) as usize;
-                let take_end = (end.min(part_end) - expected_offset) as usize;
-                out.extend_from_slice(&part.data[take_start..take_end]);
-            }
-            expected_offset = part_end;
-            seg_idx += 1;
-        }
-        pool.quit_all().await;
-        if out.len() != (end - start) as usize {
-            return Err(SourceError::Changed);
-        }
-        let mut bytes = Bytes::from(out);
-        let mut chunks = Vec::new();
-        while !bytes.is_empty() {
-            let n = bytes.len().min(CHUNK);
-            chunks.push(Ok(bytes.split_to(n)));
-        }
+        let segments = Arc::clone(&self.segments);
+        let size = self.size;
+        let trimmer = pool.start_trimmer();
+        // A RAR member may request almost a whole volume. Yield each article
+        // as it arrives so a late hole neither buffers nor discards the prefix.
+        let stream = stream::try_unfold(
+            (seg_idx, expected_offset, cached, trimmer),
+            move |(mut seg_idx, mut expected_offset, mut cached, trimmer)| {
+                let pool = Arc::clone(&pool);
+                let segments = Arc::clone(&segments);
+                async move {
+                    if expected_offset >= end {
+                        pool.quit_all().await;
+                        return Ok(None);
+                    }
+                    loop {
+                        let part = match cached.take() {
+                            Some(part) => part,
+                            None => {
+                                let seg = segments.get(seg_idx).ok_or(SourceError::Changed)?;
+                                fetch_batch(&pool, vec![seg.clone()])
+                                    .await?
+                                    .into_iter()
+                                    .next()
+                                    .ok_or(SourceError::Changed)?
+                            }
+                        };
+                        let part_end = expected_offset
+                            .checked_add(part.data.len() as u64)
+                            .ok_or(SourceError::Changed)?;
+                        if part.offset != expected_offset
+                            || part.file_size != size
+                            || part.data.is_empty()
+                            || part_end > size
+                        {
+                            return Err(SourceError::Changed);
+                        }
+                        seg_idx += 1;
+                        if part_end > start {
+                            let take_start = start.saturating_sub(expected_offset) as usize;
+                            let take_end = (end.min(part_end) - expected_offset) as usize;
+                            let bytes = Bytes::from(part.data).slice(take_start..take_end);
+                            return Ok(Some((bytes, (seg_idx, part_end, cached, trimmer))));
+                        }
+                        expected_offset = part_end;
+                    }
+                }
+            },
+        );
         Ok(OpenedStream {
-            stream: stream::iter(chunks).boxed(),
+            stream: stream.boxed(),
             start_offset: start,
             validators,
             range_supported: true,
@@ -469,11 +465,27 @@ struct Pooled {
 struct ConnPool {
     config: NntpConfig,
     fallbacks: Arc<Vec<NntpConfig>>,
+    name: String,
     idle: Mutex<Vec<Pooled>>,
     split: Option<Arc<ConnectionSplit>>,
 }
 
 impl ConnPool {
+    /// Return idle connections when the download share shrinks, even while
+    /// the reader stops polling and the posters are waiting for those tokens.
+    fn start_trimmer(self: &Arc<Self>) -> Option<AbortOnDrop> {
+        self.split.as_ref().map(|_| {
+            let pool = Arc::downgrade(self);
+            AbortOnDrop(tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let Some(pool) = pool.upgrade() else { return };
+                    pool.trim().await;
+                }
+            }))
+        })
+    }
+
     async fn token(&self) -> Option<LimitPermit> {
         match &self.split {
             Some(split) => Some(split.connections.acquire().await),
@@ -584,36 +596,185 @@ async fn fetch_batch(
                 pool.reconnect(&mut pooled).await.map_err(map_nntp_error)?;
                 body = pooled.conn.body(&segment.message_id).await;
             }
-            if matches!(body, Err(NntpError::NotFound))
-                && let Some(b) = from_fallbacks(&pool.fallbacks, &segment.message_id).await
-            {
-                body = Ok(b);
-            }
             // On error `pooled` is dropped: it may be mid-response.
-            let body = body.map_err(map_nntp_error)?;
-            parts.push(decode_segment(segment, &body)?);
+            parts.push(finish_article(body, &pool.fallbacks, segment, Some(&pool.name)).await?);
         }
         pool.put(pooled).await;
         return Ok(parts);
     }
 }
 
-/// Asks each fallback account, in order, for one article the main account
-/// lacks (one short-lived connection per account: only paid for missing
-/// articles). Errors on a fallback just move on to the next one.
-async fn from_fallbacks(fallbacks: &[NntpConfig], message_id: &str) -> Option<Vec<u8>> {
+/// Stages the available yEnc parts at their original offsets. Unavailable
+/// and corrupt articles leave zero-filled holes for the PAR2 verifier.
+/// With no trusted size and no readable article, returns `None`.
+pub(crate) async fn stage_for_repair(
+    config: &NntpConfig,
+    fallbacks: &[NntpConfig],
+    file: &NzbFile,
+    fetch: &NzbFetch,
+    path: &Path,
+    expected_size: Option<u64>,
+) -> Result<Option<u64>, SourceError> {
+    const MAX_DATA_BYTES: u64 = 128 * 1024 * 1024 * 1024;
+    const MAX_PARITY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+    let max_size = if expected_size.is_some() {
+        MAX_DATA_BYTES
+    } else {
+        MAX_PARITY_BYTES
+    };
+    if expected_size.is_some_and(|size| size > max_size) {
+        return Err(SourceError::Unsupported(
+            "PAR2 source file is too large".into(),
+        ));
+    }
+
+    let mut config = config.clone();
+    config.io_timeout_secs = config.io_timeout_secs.min(DOWNLOAD_IO_TIMEOUT_SECS);
+    let fetch = fetch.clone().normalized();
+    let pool = ConnPool {
+        config,
+        fallbacks: Arc::new(fallbacks.to_vec()),
+        name: String::new(),
+        idle: Mutex::new(Vec::new()),
+        split: fetch.split,
+    };
+    let mut out = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .await
+        .map_err(repair_disk_error)?;
+    let mut segments = file.segments.clone();
+    segments.sort_by_key(|s| s.number);
+    let batches = segments.chunks(fetch.pipeline).map(<[Segment]>::to_vec);
+    let mut batches = stream::iter(batches)
+        .map(|batch| stage_batch(&pool, batch))
+        .buffered(fetch.connections);
+    let mut size = expected_size;
+    let mut end = 0;
+    while let Some(batch) = batches.next().await {
+        for part in batch? {
+            let Some(part_end) = part.offset.checked_add(part.data.len() as u64) else {
+                continue;
+            };
+            if part.file_size > max_size
+                || part.offset < end
+                || part_end > part.file_size
+                || size.is_some_and(|size| size != part.file_size)
+            {
+                continue;
+            }
+            size = Some(part.file_size);
+            out.seek(std::io::SeekFrom::Start(part.offset))
+                .await
+                .map_err(repair_disk_error)?;
+            out.write_all(&part.data).await.map_err(repair_disk_error)?;
+            end = part_end;
+        }
+    }
+    if let Some(size) = size {
+        out.flush().await.map_err(repair_disk_error)?;
+        out.set_len(size).await.map_err(repair_disk_error)?;
+    }
+    pool.quit_all().await;
+    Ok(size)
+}
+
+async fn stage_batch(
+    pool: &ConnPool,
+    batch: Vec<Segment>,
+) -> Result<Vec<reborn_yenc::DecodedPart>, SourceError> {
+    let _slot = match &pool.split {
+        Some(split) => Some(split.download.acquire().await),
+        None => None,
+    };
+    let ids: Vec<_> = batch.iter().map(|s| s.message_id.as_str()).collect();
+    let mut primary = pool.take().await.map_err(map_nntp_error)?;
+    let bodies = primary
+        .conn
+        .body_pipelined(&ids)
+        .await
+        .map_err(map_nntp_error)?;
+    let mut parts = Vec::with_capacity(batch.len());
+    let mut missing = Vec::new();
+    for (segment, body) in batch.iter().zip(bodies) {
+        match body {
+            Ok(body) => match decode_segment(segment, &body) {
+                Ok(part) => parts.push(part),
+                Err(_) => missing.push(segment),
+            },
+            Err(NntpError::NotFound) => missing.push(segment),
+            Err(e) => return Err(map_nntp_error(e)),
+        }
+    }
+    pool.put(primary).await;
+
+    // Try the same download accounts in order, batching holes so an entirely
+    // absent volume does not cost one connection or several seconds per article.
+    for cfg in pool.fallbacks.iter() {
+        if missing.is_empty() {
+            break;
+        }
+        let Ok(mut conn) = NntpConnection::connect(cfg).await else {
+            continue;
+        };
+        let ids: Vec<_> = missing.iter().map(|s| s.message_id.as_str()).collect();
+        let bodies = conn.body_pipelined(&ids).await;
+        conn.quit().await;
+        if let Ok(bodies) = bodies {
+            missing = missing
+                .into_iter()
+                .zip(bodies)
+                .filter_map(|(segment, body)| {
+                    if let Some(part) = body.ok().and_then(|b| decode_segment(segment, &b).ok()) {
+                        parts.push(part);
+                        None
+                    } else {
+                        Some(segment)
+                    }
+                })
+                .collect();
+        }
+    }
+    parts.sort_by_key(|part| part.offset);
+    Ok(parts)
+}
+
+pub(crate) fn repair_disk_error(error: std::io::Error) -> SourceError {
+    SourceError::Unexpected(format!("PAR2 temporary storage: {error}"))
+}
+
+/// Resolves a missing body against the other download accounts in order.
+/// Those servers can also return 430 while fetching the article on demand.
+async fn finish_article(
+    body: Result<Vec<u8>, NntpError>,
+    fallbacks: &[NntpConfig],
+    segment: &Segment,
+    name: Option<&str>,
+) -> Result<reborn_yenc::DecodedPart, SourceError> {
+    match body {
+        Ok(body) => return decode_segment(segment, &body),
+        Err(NntpError::NotFound) => {}
+        Err(e) => return Err(map_nntp_error(e)),
+    }
     for cfg in fallbacks {
         let Ok(mut conn) = NntpConnection::connect(cfg).await else {
             continue;
         };
-        let body = conn.body(message_id).await;
+        let body = conn.body_with_retries(cfg, &segment.message_id).await;
         conn.quit().await;
-        if let Ok(b) = body {
+        if let Ok(body) = body {
             tracing::debug!("article found on a fallback download account");
-            return Some(b);
+            return decode_segment(segment, &body);
         }
     }
-    None
+    let location = match name.filter(|name| name.len() <= 255) {
+        Some(name) => format!("{}, segment {}", reborn_core::redact(name), segment.number),
+        None => format!("segment {}", segment.number),
+    };
+    Err(SourceError::Gone(format!(
+        "NZB article missing ({location})"
+    )))
 }
 
 fn quoted_subject_name(subject: &str) -> Option<String> {
@@ -629,7 +790,6 @@ fn map_nntp_error(e: NntpError) -> SourceError {
         return SourceError::Auth(reborn_core::redact(&e.to_string()));
     }
     match e {
-        NntpError::NotFound => SourceError::Gone("NZB article missing".into()),
         NntpError::Timeout => SourceError::Temporary("NNTP request timed out".into()),
         NntpError::Io(e) => SourceError::Network(reborn_core::redact(&e.to_string())),
         e if e.is_transient() => SourceError::Temporary(reborn_core::redact(&e.to_string())),
@@ -637,18 +797,6 @@ fn map_nntp_error(e: NntpError) -> SourceError {
         // asking again.
         e => SourceError::Unexpected(reborn_core::redact(&e.to_string())),
     }
-}
-
-async fn read_part(
-    conn: &mut NntpConnection,
-    config: &NntpConfig,
-    segment: &Segment,
-) -> Result<reborn_yenc::DecodedPart, SourceError> {
-    let body = conn
-        .body_with_retries(config, &segment.message_id)
-        .await
-        .map_err(map_nntp_error)?;
-    decode_segment(segment, &body)
 }
 
 fn decode_segment(segment: &Segment, body: &[u8]) -> Result<reborn_yenc::DecodedPart, SourceError> {
@@ -742,6 +890,44 @@ mod tests {
             groups: group,
             segments,
         }
+    }
+
+    #[tokio::test]
+    async fn archive_range_retries_a_missing_article_on_the_fallback() {
+        use std::sync::atomic::Ordering;
+
+        let primary = MockNntp::start(MockNntpConfig::default()).await;
+        let fallback = MockNntp::start(MockNntpConfig::default()).await;
+        let config = |server: &MockNntp| {
+            NntpConfig::new("127.0.0.1", server.addr.port(), false)
+                .with_credentials("user", Secret::new("pass"))
+        };
+        let data: Vec<u8> = (0..30_000u32).map(|i| (i % 251) as u8).collect();
+        let mut file = seed(&config(&primary), &data, 10_000, "archive").await;
+        file.subject = "\"archive.part02.rar\" yEnc".into();
+        let id = file.segments[1].message_id.clone();
+        let article = primary.article(&id).unwrap();
+        primary.remove_article(&id);
+        let (source, _, _) =
+            NzbByteSource::inspect_with_fallbacks(config(&primary), vec![config(&fallback)], file)
+                .await
+                .unwrap();
+
+        let make_available = async {
+            tokio::time::timeout(Duration::from_secs(12), async {
+                while fallback.state.connections_total.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the fallback was queried");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            fallback.state.articles.lock().unwrap().insert(id, article);
+        };
+        let (opened, ()) = tokio::join!(source.open_range(10_234, 19_876), make_available);
+        let chunks: Vec<Bytes> = opened.unwrap().stream.try_collect().await.unwrap();
+        assert_eq!(chunks.concat(), data[10_234..19_876]);
+        assert!(fallback.state.connections_total.load(Ordering::SeqCst) >= 2);
     }
 
     /// Regression (0.1.6 against usenet.farm): moving connections from the
@@ -879,6 +1065,7 @@ mod tests {
         };
         assert!(e.is_permanent(), "{e:?}");
         assert!(!e.is_retryable(), "{e:?}");
+        assert!(e.to_string().contains("original.mkv, segment 13"), "{e}");
         // One pass (with the 1+2+4 s re-asks for the missing article), not
         // one per reopen.
         assert!(started.elapsed() < std::time::Duration::from_secs(15));
@@ -946,6 +1133,7 @@ mod tests {
             panic!("an NZB whose articles are missing must not resolve");
         };
         assert!(matches!(e, SourceError::Gone(_)), "{e:?}");
+        assert!(e.to_string().contains("expired.mkv, segment 1"), "{e}");
         assert!(!e.is_transient());
         // The coordinator is told not to requeue it.
         let e = crate::runner::WorkerError::Source(e);

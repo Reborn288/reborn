@@ -1673,6 +1673,160 @@ async fn nzb_contents_are_uploaded_again() {
     assert_eq!(job.job_id().unwrap_err().to_string(), "nzb_changed");
 }
 
+#[tokio::test]
+async fn nzb_upload_repairs_a_missing_rar_article_after_listing() {
+    use reborn_nntp::{Article, NntpConnection};
+    use reborn_nzb::{NzbFile, Segment};
+    use reborn_par2::{Par2Config, StreamingPar2};
+    use reborn_rar::writer::{Entry, rar5};
+    use reborn_worker::local_upload::{LocalFile, LocalJob};
+
+    const PART: usize = 12_000;
+    let e = env(Default::default()).await;
+    let video = synthetic::bytes(33, 0, 420_007);
+    let volumes = rar5(
+        &[Entry {
+            name: "Travel.mkv",
+            data: &video,
+        }],
+        180_000,
+        None,
+        4,
+    );
+    assert!(volumes.len() > 2);
+    let protected = &volumes[1];
+    let mut parity = StreamingPar2::new(
+        "Travel.part02.rar".into(),
+        1,
+        protected.len() as u64,
+        (PART * 2) as u64,
+        Par2Config {
+            redundancy_percent: 50,
+            max_ram_bytes: Some(32 * 1024 * 1024),
+        },
+    )
+    .unwrap();
+    for data in protected.chunks(PART * 2) {
+        parity.push_bytes(bytes::Bytes::copy_from_slice(data));
+    }
+    let mut source: Vec<_> = volumes
+        .into_iter()
+        .enumerate()
+        .map(|(i, data)| (format!("Travel.part{:02}.rar", i + 1), data))
+        .collect();
+    // Critical packets are also carried in recovery volumes. The index
+    // article is deliberately unavailable, like an expired NZB extra.
+    source.extend(parity.finish().unwrap().into_iter().map(|vol| {
+        let data = vol.to_vec();
+        (vol.file_name, data)
+    }));
+
+    let nntp = e.ctx.nntp_config(e.ctx.profile().unwrap()).unwrap();
+    let mut posting = NntpConnection::connect(&nntp).await.unwrap();
+    let groups = vec!["alt.binaries.test".to_owned()];
+    let mut nzb = Nzb {
+        meta: vec![],
+        files: vec![],
+    };
+    for (index, (name, data)) in source.iter().enumerate() {
+        let parts = data.len().div_ceil(PART);
+        let mut segments = Vec::new();
+        for (i, chunk) in data.chunks(PART).enumerate() {
+            let id = format!("par2-{index}-{i}@mock.example");
+            let mut body = Vec::new();
+            reborn_yenc::encode_part(
+                chunk,
+                &reborn_yenc::PartHeader {
+                    name,
+                    part: i as u32 + 1,
+                    total: parts as u32,
+                    file_size: data.len() as u64,
+                    offset: (i * PART) as u64,
+                    file_crc32: None,
+                    line_len: 128,
+                },
+                &mut body,
+            )
+            .unwrap();
+            segments.push(Segment {
+                number: i as u32 + 1,
+                bytes: body.len() as u64,
+                message_id: id.clone(),
+            });
+            let article = Article::new("poster@mock.example", &groups, name, &id, body).unwrap();
+            posting.post(&article).await.unwrap();
+        }
+        nzb.files.push(NzbFile {
+            poster: "poster@mock.example".into(),
+            date: 1,
+            subject: format!("\"{name}\" yEnc"),
+            groups: groups.clone(),
+            segments,
+        });
+    }
+    posting.quit().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Travel.nzb");
+    std::fs::write(&path, nzb.to_xml().unwrap()).unwrap();
+    let listing = e.ctx.list_remote_nzb(&path).await.unwrap();
+    assert_eq!(listing.files.len(), 1);
+    assert!(listing.files[0].file.archive.is_some());
+    e.nntp.remove_article(&nzb.files[1].segments[7].message_id);
+    for file in &nzb.files {
+        if reborn_nzb::published_file_name(&file.subject) == "Travel.part02.par2" {
+            for segment in &file.segments {
+                e.nntp.remove_article(&segment.message_id);
+            }
+        }
+    }
+
+    let job = LocalJob {
+        title: "Travel".into(),
+        files: vec![LocalFile {
+            path: Default::default(),
+            name: "Travel.mkv".into(),
+            folder: vec![],
+            remote: Some(listing.files[0].file.clone()),
+            media_info: None,
+        }],
+        account: None,
+        metadata: None,
+        fresh: None,
+        remote: Some(listing.origin),
+    };
+    let before = e.nntp.article_count();
+    let result = tokio::time::timeout(
+        Duration::from_secs(30),
+        e.ctx.run_local(&job, &TransferControl::new(), None, 2),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let uploaded = Nzb::parse(result.nzb_xml.as_bytes()).unwrap();
+    assert_eq!(
+        e.nntp.article_count() - before,
+        uploaded
+            .files
+            .iter()
+            .map(|file| file.segments.len())
+            .sum::<usize>(),
+        "only the segments of the finished upload were posted"
+    );
+    let video_file = &uploaded.files[0];
+    let verified = reborn_transfer::verify::download_file(&nntp, video_file, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        verified.sha256,
+        synthetic::sha256_hex(33, video.len() as u64)
+    );
+    assert!(
+        e.nntp
+            .article(&nzb.files[1].segments[7].message_id)
+            .is_none()
+    );
+}
+
 /// An NZB of an encrypted RAR 5 set (headers too, like the posts with a
 /// password in the NZB): its video is listed with its real name, read from
 /// the volumes and re-uploaded as one file.

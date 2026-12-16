@@ -306,7 +306,8 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
   const view = (u: Up) => {
     const el = ((u.pausedAt ?? Date.now()) - u.started) / 1000;
     const sent = u.duplicate ? 0 : Math.max(0, Math.min(u.total_bytes, (el - 2) * 400e6));
-    const state = u.duplicate ? "duplicate" : u.cancelled ? "cancelled" : el < 2 ? "queued" : sent >= u.total_bytes ? "done" : "running";
+    const missingArticle = scenario === "nzb-missing-article" && u.origin === "nzb" && el >= 2;
+    const state = u.duplicate ? "duplicate" : u.cancelled ? "cancelled" : el < 2 ? "queued" : missingArticle ? "error" : sent >= u.total_bytes ? "done" : "running";
     const coordinator = state === "done" && joined() ? scenario === "fallback" ? "unsupported" : scenario === "send-failed" ? "failed" : "submitted" : null;
     return {
       id: u.id, title: u.title, account: u.account, files: u.files, total_bytes: u.total_bytes, state, origin: u.origin ?? null,
@@ -314,7 +315,7 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
       nzb_available: state === "done" && coordinator !== "submitted",
       manifest_path: state === "done" ? `/Users/demo/Library/Application Support/reborn/nzb/${u.title}.manifest.json` : null,
       paused: u.pausedAt != null && (state === "queued" || state === "running"),
-      coordinator, error: null, warnings: state === "done" && scenario === "fallback" ? ["duplicate_check_unsupported"] : state === "done" && scenario === "check-failed" ? ["duplicate_check_failed"] : [], created_at: u.created_at, finished_at: state === "done" || state === "duplicate" ? u.created_at : null,
+      coordinator, error: state === "error" ? "transfer: source: content no longer available: NZB article missing (archive.part02.rar, segment 13)" : null, warnings: state === "done" && scenario === "fallback" ? ["duplicate_check_unsupported"] : state === "done" && scenario === "check-failed" ? ["duplicate_check_failed"] : [], created_at: u.created_at, finished_at: state === "done" || state === "duplicate" || state === "error" ? u.created_at : null,
     };
   };
   return (cmd: string, a: Record<string, unknown>) => {

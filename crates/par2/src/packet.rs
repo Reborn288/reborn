@@ -309,6 +309,114 @@ fn packet(recovery_set_id: &[u8; 16], pkt_type: &[u8; 16], body: &[u8]) -> Bytes
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{RepairError, gf16, repair_files, repair_packets::read_recovery_sets};
+
+    #[test]
+    fn repairs_two_files_from_authenticated_recovery_packets() {
+        const SLICE: usize = 96 * 1024;
+        let inputs = [
+            ("one.part01.rar", vec![0x34; SLICE + 13]),
+            (
+                "one.part02.rar",
+                (0..(2 * SLICE + 47)).map(|i| (i % 251) as u8).collect(),
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let mut protected: Vec<_> = inputs
+            .into_iter()
+            .map(|(name, data)| {
+                let id = compute_file_id(&Md5::digest(&data[..16384]), data.len() as u64, name);
+                (id, name, data)
+            })
+            .collect();
+        protected.sort_by_key(|(id, _, _)| *id);
+        let mut main = (SLICE as u64).to_le_bytes().to_vec();
+        main.extend_from_slice(&2u32.to_le_bytes());
+        for (id, _, _) in &protected {
+            main.extend_from_slice(id);
+        }
+        // A non-recoverable entry also belongs to the Main packet body.
+        main.extend_from_slice(&[0x87; 16]);
+        let set_id = Md5::digest(&main);
+        let mut index = packet(&set_id, &TYPE_MAIN, &main).to_vec();
+        for (id, name, data) in &protected {
+            let mut description = id.to_vec();
+            description.extend_from_slice(&Md5::digest(data));
+            description.extend_from_slice(&Md5::digest(&data[..16384]));
+            description.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            description.extend_from_slice(name.as_bytes());
+            description.resize(pad4(description.len()), 0);
+            index.extend_from_slice(&packet(&set_id, &TYPE_FILE_DESC, &description));
+            let mut checksums = id.to_vec();
+            for slice in data.chunks(SLICE) {
+                let mut padded = slice.to_vec();
+                padded.resize(SLICE, 0);
+                checksums.extend_from_slice(&Md5::digest(&padded));
+                checksums.extend_from_slice(&crc32fast::hash(&padded).to_le_bytes());
+            }
+            index.extend_from_slice(&packet(&set_id, &TYPE_IFSC, &checksums));
+        }
+        let mut parity = vec![0; SLICE + 31];
+        for exponent in [3u32, 4, 5] {
+            let mut slice = vec![0; SLICE];
+            for (i, data) in protected
+                .iter()
+                .flat_map(|(_, _, data)| data.chunks(SLICE))
+                .enumerate()
+            {
+                gf16::mul_add(&mut slice, data, gf16::factor(i, exponent));
+            }
+            let mut body = exponent.to_le_bytes().to_vec();
+            body.extend_from_slice(&slice);
+            let recovery = packet(&set_id, &TYPE_RECV_SLIC, &body);
+            let at = parity.len();
+            parity.extend_from_slice(&recovery);
+            if exponent == 3 {
+                // Simulate an absent NNTP article in this recovery volume.
+                parity[at + 90..at + 400].fill(0);
+            }
+        }
+        let index_path = dir.path().join("input.par2");
+        let parity_path = dir.path().join("input.vol03+03.par2");
+        std::fs::write(&index_path, index).unwrap();
+        std::fs::write(&parity_path, parity).unwrap();
+        let sets = read_recovery_sets(&[index_path, parity_path]).unwrap();
+        assert_eq!(sets.len(), 1);
+        let set = &sets[0];
+        assert_eq!(
+            set.recovery
+                .iter()
+                .map(|block| block.exponent)
+                .collect::<Vec<_>>(),
+            [4, 5]
+        );
+
+        let paths: Vec<_> = protected
+            .iter()
+            .map(|(_, name, data)| {
+                let path = dir.path().join(name);
+                let mut damaged = data.clone();
+                let hole = if *name == "one.part01.rar" { SLICE } else { 23 };
+                damaged[hole..hole + 13].fill(0);
+                std::fs::write(&path, damaged).unwrap();
+                path
+            })
+            .collect();
+        let mut insufficient = set.clone();
+        insufficient.recovery.pop();
+        assert!(matches!(
+            repair_files(&insufficient, &paths, || false),
+            Err(RepairError::Insufficient)
+        ));
+        assert!(matches!(
+            repair_files(set, &paths, || true),
+            Err(RepairError::Cancelled)
+        ));
+        repair_files(set, &paths, || false).unwrap();
+        for ((_, _, original), path) in protected.iter().zip(paths) {
+            assert_eq!(std::fs::read(path).unwrap(), *original);
+        }
+    }
 
     fn file() -> ProtectedFile {
         ProtectedFile {

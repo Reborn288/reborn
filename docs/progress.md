@@ -399,7 +399,7 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > sin validar con servicios reales**: además de archivos del equipo, «Subir» acepta un enlace
 > (hoster o magnet) si hay cuenta de AllDebrid, y archivos `.nzb` (botón o arrastrándolos) si
 > hay una cuenta de Usenet de descarga. El contenido va en streaming a Usenet como en
-> «Colaborar»: no se descarga nada a disco.
+> «Colaborar». La reparación PAR2 del NZB usa archivos temporales solo si faltan artículos.
 > - Listado (`crates/worker/src/local_remote.rs`, `list_remote_link`/`list_remote_nzb`):
 >   vídeos y subtítulos con su tamaño. Del NZB se leen los nombres reales del primer artículo
 >   (asuntos ofuscados), sin inspeccionar lo que el asunto ya dice que no es multimedia (PAR2,
@@ -425,8 +425,24 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 >   resubido con nombres nuevos y SHA-256 igual; NZB modificado). Unitarias de sondeo MKV y MP4
 >   con `moov` al final, clasificación de nombres, `add_remote` y compatibilidad de trabajos
 >   antiguos. UI revisada con `VITE_MOCK=1`.
+> - **Simulado (2026-12-16)**. La lectura de NZB reintenta los artículos ausentes también en
+>   las cuentas alternativas y las consulta al reanudar. Si el artículo sigue sin estar
+>   disponible, el error identifica el archivo o volumen y el número de segmento. Probado
+>   con `MockNntp` y en la UI con `VITE_MOCK=1`.
+> - **Recuperación PAR2 de NZB en «Subir» (2026-12-16, simulada)**. Si el artículo sigue
+>   ausente, Reborn combina los PAR2 con los artículos disponibles del conjunto en un
+>   directorio temporal privado. Comprueba los bloques y el MD5 de los archivos reconstruidos
+>   y continúa desde el mismo byte. Si faltan bloques de recuperación, conserva el error
+>   con el volumen y el segmento afectados. Usa memoria acotada y puede necesitar espacio
+>   temporal equivalente al conjunto protegido y sus PAR2. El flujo completo pasa con
+>   `MockNntp` y un RAR multipartes. El lector y el reparador también pasan con un conjunto
+>   de dos archivos generado por `par2cmdline` 0.8.1.
+> - **Validado con Tweaknews en solo lectura (2026-12-16)**. Un NZB real contenía 14.875
+>   artículos de diez volúmenes RAR. El proveedor los marcó disponibles en `STAT`. Al
+>   omitir un artículo de 655.360 bytes en memoria, Reborn lo reconstruyó byte por byte
+>   con los PAR2 reales, verificó los diez RAR y continuó la lectura.
 > - **Sin validar con servicios reales**: enlace y magnet con AllDebrid real, NZB de un
->   indexador real (nombres ofuscados, artículos que faltan en una cuenta y están en otra).
+>   indexador real con un artículo ausente en origen y recuperación mediante otra cuenta.
 
 > **«Subir» desde una URL directa (2026-12-15)** — **Implementado y simulado**. «Añadir enlace»
 > admite archivos accesibles por HTTPS sin cuenta de AllDebrid. Se leen el nombre y tamaño

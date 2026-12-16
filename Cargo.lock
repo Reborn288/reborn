@@ -2570,6 +2570,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -2772,6 +2773,7 @@ dependencies = [
  "reborn-media",
  "reborn-nntp",
  "reborn-nzb",
+ "reborn-par2",
  "reborn-protocol",
  "reborn-provider-alldebrid",
  "reborn-provider-telegram",

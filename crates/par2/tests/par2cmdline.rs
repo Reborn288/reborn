@@ -6,6 +6,8 @@
 //! identity with the original file.
 
 use bytes::Bytes;
+use reborn_par2::repair_files;
+use reborn_par2::repair_packets::read_recovery_sets;
 use reborn_par2::{Par2Config, StreamingPar2};
 use std::process::Command;
 
@@ -13,6 +15,60 @@ fn par2_bin() -> Option<&'static str> {
     ["par2", "par2cmdline"]
         .into_iter()
         .find(|&bin| Command::new(bin).arg("-V").output().is_ok())
+}
+
+#[test]
+fn repairs_a_multi_file_set_created_by_par2cmdline() {
+    let Some(par2) = par2_bin() else {
+        eprintln!("skipping par2cmdline interop test: `par2` not on PATH");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let names = ["Example.part01.rar", "Example.part02.rar"];
+    let originals: Vec<Vec<_>> = [33_187usize, 58_201]
+        .into_iter()
+        .enumerate()
+        .map(|(i, size)| (0..size).map(|p| ((p * (i + 11)) % 251) as u8).collect())
+        .collect();
+    for (name, data) in names.iter().zip(&originals) {
+        std::fs::write(dir.path().join(name), data).unwrap();
+    }
+    let created = Command::new(par2)
+        .current_dir(dir.path())
+        .args(["create", "-q", "-s4096", "-c4", "Example.par2"])
+        .args(names)
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+
+    let parity: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "par2"))
+        .collect();
+    let sets = read_recovery_sets(&parity).unwrap();
+    assert_eq!(sets.len(), 1);
+    let set = &sets[0];
+    assert_eq!(set.files.len(), 2);
+    let paths: Vec<_> = set
+        .files
+        .iter()
+        .map(|file| dir.path().join(&file.name))
+        .collect();
+    for (i, (name, data)) in names.iter().zip(&originals).enumerate() {
+        let mut damaged = data.clone();
+        let at = if i == 0 { 9000 } else { data.len() - 13 };
+        damaged[at..at + 13].fill(0);
+        std::fs::write(dir.path().join(name), damaged).unwrap();
+    }
+    repair_files(set, &paths, || false).unwrap();
+    for (name, original) in names.iter().zip(originals) {
+        assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), original);
+    }
 }
 
 #[test]
