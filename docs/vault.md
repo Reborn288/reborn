@@ -40,8 +40,10 @@ del NZB, comprobará sus segmentos y contrastará el hash del fichero cuando exi
 una referencia fiable. Los originales incompletos o corruptos quedarán marcados
 para revisión o reintento. El worker cifrará el flujo, generará PAR2 y publicará
 el lote. Solo se incorporarán al manifiesto los lotes cuya disponibilidad haya
-sido comprobada en Newshosting. La publicación del manifiesto raíz será el punto
-de confirmación de cada generación.
+sido comprobada en Newshosting. La generación se dará por confirmada cuando
+se publique el manifiesto raíz y el kit de recuperación pueda localizar una
+copia externa completa y verificada. La copia anterior seguirá disponible
+durante la actualización.
 
 Usar las concesiones de trabajo del coordinador para autorizar transiciones de
 estado y evitar que un worker con una concesión caducada confirme un lote.
@@ -241,3 +243,57 @@ implementación de HPKE, y comprobar las dependencias con `cargo deny check`.
 Registrar cada fase según la evidencia obtenida en
 [`docs/progress.md`](progress.md). Las pruebas locales y simuladas preceden a
 cualquier publicación real.
+
+### Formato mínimo para empezar en disco
+
+Preparar un conjunto sintético reproducible con un volumen pequeño y un
+segundo volumen para el caso de un fichero repartido. Fijar en el vector
+el tamaño exacto de los trozos cifrados, los artículos y los slices PAR2,
+así como el espacio para etiquetas y cabeceras, el relleno reproducible y
+el índice mínimo para localizar los bloques de un fichero. Incluir los
+SHA-256 esperados del fichero y de los cuerpos binarios de los artículos.
+Usar [`par2cmdline` como referencia](../crates/par2/tests/par2cmdline.rs)
+para la primera reparación sobre los slices cifrados, una vez abiertos
+los bloques de paridad con su subclave.
+
+### Reparación y restauración evaluadas por separado
+
+- **Reparación.** El worker recibe solo la subclave de paridad del conjunto.
+  Con el entorno del propietario apagado, reconstruye los cuerpos cifrados
+  byte a byte y coincide con los SHA-256 de referencia. Probar pérdidas
+  de datos y de paridad, primero dentro del presupuesto y después con
+  suficientes pérdidas para que el conjunto sea irrecuperable. En ese
+  segundo caso, el lote pasa a degradado y la reparación no se confirma.
+- **Restauración.** Desde una máquina limpia, usar solo el kit y la frase
+  para abrir el índice de la última generación confirmada y recuperar
+  el fichero original. Comprobar el SHA-256 con el coordinador y el
+  servicio de reparación apagados. Repetir con un hueco deliberado en el
+  historial y pérdidas de datos y paridad dentro del presupuesto.
+
+### Confirmación ante cortes con servidores simulados
+
+Inyectar un corte después de que el servidor de publicación acepte los
+artículos pero antes de recibir la respuesta, otro tras publicar el
+manifiesto raíz pero antes de guardar la copia externa y otro tras guardar
+esa copia pero antes de registrar la confirmación en el coordinador.
+Incluir un caso en el que el destino todavía no pueda leer los artículos.
+
+Al reanudar, verificar que una aceptación de subida por sí sola no
+confirma el lote. Conciliar los artículos ya presentes y confirmar cada
+lote una sola vez en el progreso de grupo. La generación anterior debe
+poder restaurarse mientras se completa la nueva. Si la nueva copia externa
+ya era válida antes del corte, la reanudación debe reconocerla y dejarla
+disponible sin duplicar la confirmación.
+
+### Criterio para ampliar el piloto real
+
+Antes del piloto de 10 GB, acordar por escrito el plazo máximo de
+propagación tras cada publicación y el límite de artículos de datos y de
+paridad que pueden seguir ausentes o corruptos al cerrarlo. Medir ambas
+cifras desde Newshosting y contrastarlas con el presupuesto de reparación
+de cada conjunto. Registrar aparte las pérdidas inducidas para la prueba.
+
+Avanzar a la siguiente fase solo si se cumplen los umbrales acordados y
+una máquina limpia restaura el **100 % de los ficheros de la muestra** con
+los SHA-256 esperados. Si queda un conjunto degradado o la restauración
+falla, registrar la causa y repetir la prueba afectada antes de ampliar.
