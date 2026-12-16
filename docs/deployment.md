@@ -105,7 +105,12 @@ docker run -d --name reborn-web -v reborn-worker:/data \
 
 Añade los montajes y variables `REBORN_*_FILE` de los perfiles del
 contenedor. Configura el proxy para conservar el `Host` público y enviar
-`X-Forwarded-Proto: https`. Para acceso por túnel SSH a un binario instalado
+`X-Forwarded-Proto: https`, y deja pasar WebSocket en `/api/ws/browser-source`
+(la pestaña Subir lee por ahí los archivos del equipo del navegador): Caddy lo
+hace sin más; nginx necesita `proxy_http_version 1.1`, las cabeceras
+`Upgrade`/`Connection` y un `proxy_read_timeout` largo. Para que Subir lea
+carpetas del servidor, monta una en solo lectura y apúntala con
+`-e REBORN_UPLOAD_DIRS=/data/subir`. Para acceso por túnel SSH a un binario instalado
 en el host, basta con el bind predeterminado. Consulta la
 [guía de la CLI](cli-guide.md#interfaz-web) para systemd y el asistente.
 

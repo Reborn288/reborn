@@ -24,6 +24,10 @@ services:
       REBORN_WEB_PASSWORD_FILE: /run/secrets/web-password
       # El asistente web guarda Usenet en el perfil `destino`; la CLI, en `main`.
       REBORN_USENET_DESTINO_PASSWORD_FILE: /run/secrets/usenet
+      # Carpeta del servidor que la pestaña «Subir» puede leer.
+      REBORN_UPLOAD_DIRS: /data/subir
+    volumes:
+      - ./subir:/data/subir:ro
     secrets:
       - web-password
 

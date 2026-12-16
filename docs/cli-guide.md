@@ -249,6 +249,73 @@ pnpm --filter @reborn/desktop build
 cargo build -p reborn-cli --features web
 ```
 
+### Subir desde la interfaz web
+
+La pestaña **Subir** de la web tiene los mismos orígenes que la app, más dos
+pensados para un servidor:
+
+- **Archivos de este equipo / Carpeta de este equipo**: eliges archivos del
+  ordenador desde el que abres la web y el servidor los sube leyéndolos a
+  través de la pestaña, sin guardarlos en su disco. La velocidad es la de
+  subida de tu conexión. No cierres la pestaña hasta que terminen; si se
+  cierra (o el equipo se duerme), la subida espera: al volver a abrir la web
+  aparece qué archivos faltan y, al elegirlos otra vez, sigue donde estaba.
+- **Del servidor**: archivos de las carpetas de subida del servidor. Por
+  seguridad la web solo ve esas carpetas:
+
+  ```sh
+  REBORN_UPLOAD_DIRS=/srv/subir reborn web
+  ```
+
+  (o `"upload_dirs": ["/srv/subir"]` en `worker.json`; varias carpetas se
+  separan con `:`, o `;` en Windows). Sin carpetas de subida este botón dice
+  cómo configurarlas, y el resto de orígenes funcionan igual.
+
+Si prefieres que suba el servidor con tu equipo apagado, copia antes los
+archivos a una carpeta de subida (`-P` permite reanudar la copia):
+
+```sh
+rsync -P --partial-dir=.rsync-partial Pelicula.2024.mkv mi-vps:/srv/subir/
+```
+
+Detrás de un proxy inverso, la web necesita WebSocket en
+`/api/ws/browser-source` (Caddy lo pasa sin configurar nada; en nginx añade
+`proxy_http_version 1.1`, `proxy_set_header Upgrade $http_upgrade`,
+`proxy_set_header Connection "upgrade"` y un `proxy_read_timeout` largo, por
+ejemplo `3600s`).
+
+### Subir desde la terminal
+
+`reborn upload` añade lo que le pases, lo identifica con TMDB/TheTVDB, lo sube
+y escribe el NZB, todo en una orden:
+
+```sh
+reborn upload ~/Pelis/Alien.1979.1080p.mkv
+reborn upload /srv/subir/Series/ --mode tv
+reborn upload https://ejemplo.com/archivo.mkv
+reborn upload copia.nzb
+```
+
+- `--dry-run` solo muestra cómo se identifica cada elemento.
+- `--match 348` elige la ficha de TMDB cuando hay un único elemento dudoso
+  (con `--season` y `--episode` para series); `--language spa` fija el idioma
+  si el archivo no lo dice.
+- `--account <perfil>` elige la cuenta de Usenet; `--nzb-dir` dónde guardar
+  los NZB (por defecto, la carpeta de salida configurada).
+- `--archive-password-file` para RAR/ZIP con contraseña.
+
+Ejecutada en tu ordenador sube desde tu conexión; en una VPS, desde la suya.
+
+Telegram (necesitas tu `api_id` y `api_hash` de https://my.telegram.org):
+
+```sh
+reborn telegram set-api 1234567 --api-hash-file ~/tg-api-hash
+reborn telegram login            # QR en la terminal; --phone para usar el teléfono
+reborn telegram search "alien 1979"
+reborn upload --telegram "alien 1979" --pick 1,3
+reborn telegram logout
+```
+
 ## 6. Límites, descansos y horarios
 
 Velocidad y memoria, al momento:

@@ -5,6 +5,22 @@
 Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real**
 (probado con servicios reales) · **Pendiente** · **Bloqueado**.
 
+> **«Subir» en la interfaz web y en la CLI (D45, 2026-12-16)** — **Simulado**:
+> la pestaña Subir aparece en `reborn web`. Puede subir archivos del servidor
+> (solo dentro de las carpetas de subida, `upload_dirs` o `REBORN_UPLOAD_DIRS`,
+> con un explorador propio), NZB enviados desde el navegador, enlaces,
+> Telegram y **archivos del equipo del navegador**: el servidor los lee por un
+> WebSocket mientras sube, sin guardarlos; si se cierra la pestaña la subida
+> espera a que se vuelvan a elegir y sigue. En la CLI, `reborn upload` (añade,
+> identifica, sube y escribe el NZB) y `reborn telegram` (vincular por QR en
+> la terminal o teléfono, buscar). Crate nuevo `reborn-renamer` con la lógica
+> que antes estaba en la app Tauri. Probado con mocks (`reborn-renamer`,
+> `reborn-cli`: rutas fuera de las carpetas rechazadas, WebSocket con sesión y
+> CSRF, lectura por el navegador y espera al cerrar la pestaña, `reborn upload`
+> de punta a punta con NNTP y metadatos simulados) y la UI con
+> `VITE_MOCK=1 ?web=1`. **Pendiente** probarlo en una VPS real con una subida
+> desde otro equipo y detrás de un proxy HTTPS.
+>
 > **«Subir» desde Telegram (D44, 2026-12-16)** — **Simulado**: en
 > **Ajustes → Telegram** se guardan el `api_id`/`api_hash` del usuario y se
 > vincula su cuenta por QR o por teléfono + código (+ contraseña de dos

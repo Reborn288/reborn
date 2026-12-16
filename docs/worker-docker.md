@@ -120,6 +120,13 @@ comprobar». El alta en el coordinador se sigue haciendo con el paso 4.
 Para volver al modo sin web, borra la línea `COMPOSE_FILE` de `.env` y haz
 `docker compose up -d`.
 
+**Subir desde la web**: la pestaña Subir puede leer archivos de tu ordenador
+a través del navegador (no se copian al servidor) o de la carpeta `subir/`
+de esta carpeta, que el contenedor ve, solo para leer, como `/data/subir`.
+Para que el servidor suba con tu equipo apagado, copia antes ahí los
+archivos, por ejemplo con `rsync -P archivo.mkv usuario@ip-del-servidor:ruta/subir/`.
+Más detalles en la [guía de la CLI](cli-guide.md#subir-desde-la-interfaz-web).
+
 ## Mantenimiento
 
 | Para | Comando |
