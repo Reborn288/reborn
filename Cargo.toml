@@ -16,6 +16,7 @@ members = [
     "crates/transfer",
     "crates/provider-alldebrid",
     "crates/provider-telegram",
+    "crates/renamer",
     "crates/worker",
     "crates/cli",
     "crates/protocol",
@@ -41,6 +42,7 @@ reborn-nntp = { path = "crates/nntp" }
 reborn-providers = { path = "crates/providers" }
 reborn-provider-alldebrid = { path = "crates/provider-alldebrid" }
 reborn-provider-telegram = { path = "crates/provider-telegram" }
+reborn-renamer = { path = "crates/renamer" }
 reborn-transfer = { path = "crates/transfer" }
 reborn-testkit = { path = "crates/testkit" }
 

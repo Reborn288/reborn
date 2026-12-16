@@ -3546,6 +3546,7 @@ dependencies = [
  "reborn-protocol",
  "reborn-provider-telegram",
  "reborn-providers",
+ "reborn-renamer",
  "reborn-testkit",
  "reborn-transfer",
  "reborn-updater",
@@ -3698,6 +3699,29 @@ dependencies = [
  "reborn-providers",
  "sha2",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "reborn-renamer"
+version = "0.1.36"
+dependencies = [
+ "libc",
+ "libloading",
+ "quick-xml",
+ "reborn-core",
+ "reborn-media",
+ "reborn-protocol",
+ "reborn-provider-telegram",
+ "reborn-providers",
+ "reborn-worker",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
