@@ -21,6 +21,7 @@ use reborn_media::probe::{self, StreamProbe};
 use reborn_nntp::NntpConfig;
 use reborn_nzb::Nzb;
 use reborn_provider_alldebrid::AllDebridProvider;
+use reborn_provider_telegram::{TelegramByteSource, TgFileRef};
 use reborn_providers::{
     ByteSource, HttpByteSource, LocalFileSource, ResolvedLink, SourceError, SourceProvider,
 };
@@ -74,6 +75,9 @@ pub enum RemoteOrigin {
     /// Archives (volume sets) under a folder of this computer. Their files
     /// are referenced by folders and name relative to `root`.
     Disk { root: PathBuf },
+    /// Files of messages of the linked Telegram account, chosen from a
+    /// search. `RemoteFileRef::index` points into `files`.
+    Telegram { files: Vec<TgFileRef> },
 }
 
 impl RemoteOrigin {
@@ -100,6 +104,12 @@ impl RemoteOrigin {
             Self::Direct { digest } => format!("direct:{digest}"),
             Self::Nzb { sha256, .. } => format!("nzb:{sha256}"),
             Self::Disk { root } => format!("disk:{}", root.display()),
+            Self::Telegram { files } => {
+                let mut keys: Vec<_> = files.iter().map(TgFileRef::key).collect();
+                keys.sort();
+                keys.dedup();
+                format!("telegram:{}", keys.join(","))
+            }
         }
     }
 
@@ -110,6 +120,7 @@ impl RemoteOrigin {
             Self::Direct { .. } => "direct",
             Self::Nzb { .. } => "nzb",
             Self::Disk { .. } => "disk",
+            Self::Telegram { .. } => "telegram",
         }
     }
 
@@ -1477,6 +1488,92 @@ impl WorkerContext {
         Ok(listing)
     }
 
+    /// Lists the videos and subtitles of Telegram files chosen in a search
+    /// and reads their container headers in streaming. Volumes of one set
+    /// are grouped by chat; `password` opens encrypted archives. 7z
+    /// archives are left out (they need a full download).
+    pub async fn list_remote_telegram(
+        &self,
+        files: Vec<TgFileRef>,
+        password: Option<&str>,
+    ) -> Result<RemoteListing, WorkerError> {
+        if files.is_empty() {
+            return Err(WorkerError::Other("telegram_nothing_selected".into()));
+        }
+        if files.len() > MAX_REMOTE_FILES {
+            return Err(WorkerError::Other("too_many_links".into()));
+        }
+        let mut files = files;
+        let mut seen = BTreeSet::new();
+        files.retain(|f| seen.insert(f.key()));
+        let api = self.telegram_api().await?;
+        let mut listing = RemoteListing {
+            origin: RemoteOrigin::Telegram {
+                files: files.clone(),
+            },
+            files: Vec::new(),
+            archives: 0,
+            locked: 0,
+            skipped: Vec::new(),
+            incomplete: Vec::new(),
+        };
+        let mut by_chat: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
+        for (i, f) in files.iter().enumerate() {
+            if !clean_name(&f.name) || f.size == 0 {
+                continue;
+            }
+            let class = classify(&f.name);
+            match class {
+                FileClass::Archive if is_seven_zip_name(&f.name) => {
+                    listing.archives += 1;
+                    continue;
+                }
+                FileClass::Archive => {
+                    by_chat
+                        .entry(f.peer.key())
+                        .or_default()
+                        .push((i, f.name.clone()));
+                    continue;
+                }
+                FileClass::Other => {
+                    listing.skip(&f.name);
+                    continue;
+                }
+                _ => {}
+            }
+            let (sniffed_ext, media) = if matches!(class, FileClass::Video | FileClass::Unknown) {
+                let source = TelegramByteSource::new(api.clone(), f.clone());
+                probe_source(&source, f.size, &f.name).await
+            } else {
+                (None, None)
+            };
+            if class == FileClass::Unknown && sniffed_ext.is_none() {
+                listing.skip(&f.name);
+                continue;
+            }
+            listing.files.push(RemoteListedFile {
+                file: telegram_ref(i, f),
+                sniffed_ext,
+                media,
+            });
+        }
+        for candidates in by_chat.values() {
+            let (files, api) = (&files, &api);
+            let open: OpenVolume<'_> = Box::new(move |i| {
+                Box::pin(async move {
+                    let f = files
+                        .get(i)
+                        .ok_or_else(|| WorkerError::Other("remote_file_missing".into()))?;
+                    let source = TelegramByteSource::new(api.clone(), f.clone());
+                    Ok((Volume::new(Arc::new(source), f.size), telegram_ref(i, f)))
+                })
+            });
+            self.list_sets(&mut listing, candidates, open, password, true, VOLUME_OPENS)
+                .await;
+        }
+        Ok(listing)
+    }
+
     /// Lists the videos and subtitles inside the archives (volume sets)
     /// under `paths` (files or folders on this computer): one listing per
     /// path that holds archives.
@@ -1857,6 +1954,37 @@ impl WorkerContext {
                     files,
                 })
             }
+            RemoteOrigin::Telegram { files: chosen } => {
+                let api = self.telegram_api().await?;
+                let open_file = |f: &RemoteFileRef| -> Result<Volume, WorkerError> {
+                    let t = chosen.get(f.index).ok_or_else(missing)?;
+                    if t.name != f.name || t.size != f.size {
+                        return Err(missing());
+                    }
+                    let source = TelegramByteSource::new(api.clone(), t.clone());
+                    Ok(Volume::new(Arc::new(source), t.size))
+                };
+                let mut files = Vec::with_capacity(wanted.len());
+                for w in wanted {
+                    let Some(archive) = &w.archive else {
+                        files.push(Slot::Ready(open_file(w)?.source));
+                        continue;
+                    };
+                    let volumes = archive
+                        .volumes
+                        .iter()
+                        .map(open_file)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let password = self.set_password(origin, &archive.volumes[0].name, None);
+                    files.push(Slot::Ready(
+                        open_member(archive, volumes, password.as_deref(), w).await?,
+                    ));
+                }
+                Ok(RemoteSources {
+                    alldebrid: None,
+                    files,
+                })
+            }
             RemoteOrigin::Disk { root } => {
                 let open_file = |f: &RemoteFileRef| -> Result<Volume, WorkerError> {
                     let path = disk_path(root, f)?;
@@ -1888,6 +2016,18 @@ impl WorkerContext {
                 })
             }
         }
+    }
+}
+
+/// The listing entry of Telegram file `i`.
+fn telegram_ref(i: usize, f: &TgFileRef) -> RemoteFileRef {
+    RemoteFileRef {
+        index: i,
+        name: f.name.clone(),
+        path: Vec::new(),
+        size: f.size,
+        source_file_id: Some(f.key()),
+        archive: None,
     }
 }
 

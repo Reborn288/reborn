@@ -53,6 +53,7 @@ async fn env(schedule: schedule::SchedulePolicy) -> Env {
     let mut ctx = WorkerContext::open(Paths::under(dir.path()), cfg, secrets).unwrap();
     ctx.overrides = Overrides {
         alldebrid_base_url: Some(ad.base_url()),
+        telegram: None,
         ip_check_url: None,
         policy: NetPolicy::LOCAL_TESTING,
         retry_base: Duration::from_millis(10),
@@ -1909,4 +1910,135 @@ async fn archives_on_disk_are_uploaded_as_single_files() {
         .await
         .unwrap_err();
     assert_eq!(err.to_string(), "remote_file_missing");
+}
+
+#[tokio::test]
+async fn telegram_files_are_listed_and_uploaded() {
+    use reborn_provider_telegram::TgPeer;
+    use reborn_provider_telegram::mock::MockTelegram;
+    use reborn_worker::local_remote::{ArchiveKind, RemoteOrigin};
+    use reborn_worker::local_upload::{LocalFile, LocalJob};
+    use reborn_worker::runner::TelegramDouble;
+    use std::sync::atomic::Ordering;
+
+    let mut e = env(Default::default()).await;
+    let tg = Arc::new(MockTelegram::default());
+    let group = TgPeer::Channel {
+        id: 10,
+        access_hash: 1,
+    };
+    let other = TgPeer::User {
+        id: 20,
+        access_hash: 2,
+    };
+    // bigger than one Telegram part, so several reads are stitched
+    let movie = synthetic::bytes(21, 0, 1_300_000);
+    let show = synthetic::bytes(22, 0, 70_000);
+    tg.add(group.clone(), "Cine", "La.Pelicula.2024.1080p.mkv", movie);
+    tg.add(
+        group.clone(),
+        "Cine",
+        "La.Pelicula.2024.nfo",
+        b"notes".to_vec(),
+    );
+    for (i, c) in show.chunks(30_000).enumerate() {
+        tg.add(
+            other.clone(),
+            "Amigo",
+            &format!("La.Pelicula.Serie.S01E01.mkv.{:03}", i + 1),
+            c.to_vec(),
+        );
+    }
+    tg.add(
+        other.clone(),
+        "Amigo",
+        "La.Pelicula.extras.7z",
+        b"7z".to_vec(),
+    );
+    e.ctx.overrides.telegram = Some(TelegramDouble(tg.clone()));
+
+    // search: paged (two results per page in the mock)
+    let mut found = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = e
+            .ctx
+            .telegram_search("la.pelicula", cursor.as_deref())
+            .await
+            .unwrap();
+        found.extend(page.results);
+        match page.next {
+            Some(c) => cursor = Some(c),
+            None => break,
+        }
+    }
+    assert_eq!(found.len(), 6);
+
+    let listing = e
+        .ctx
+        .list_remote_telegram(found.iter().map(|f| f.file.clone()).collect(), None)
+        .await
+        .unwrap();
+    assert!(matches!(listing.origin, RemoteOrigin::Telegram { .. }));
+    assert_eq!(listing.archives, 1, "the .7z is left out");
+    assert_eq!(listing.skipped, ["La.Pelicula.2024.nfo"]);
+    let mut files: Vec<_> = listing.files.iter().map(|f| f.file.clone()).collect();
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].name, "La.Pelicula.2024.1080p.mkv");
+    assert_eq!(files[0].archive_kind(), None);
+    assert_eq!(files[1].name, "La.Pelicula.Serie.S01E01.mkv");
+    assert_eq!(files[1].archive_kind(), Some(ArchiveKind::Split));
+
+    // a short flood wait in the middle is waited out
+    tg.flood_next.store(1, Ordering::SeqCst);
+    for (f, seed, size) in [(&files[0], 21, 1_300_000u64), (&files[1], 22, 70_000)] {
+        let job = LocalJob {
+            title: f.name.clone(),
+            files: vec![LocalFile {
+                path: Default::default(),
+                name: f.name.clone(),
+                folder: vec![],
+                remote: Some(f.clone()),
+                media_info: None,
+            }],
+            account: None,
+            metadata: None,
+            fresh: None,
+            remote: Some(listing.origin.clone()),
+        };
+        let done = e
+            .ctx
+            .run_local(&job, &TransferControl::new(), None, 3)
+            .await
+            .unwrap();
+        let manifest: reborn_transfer::naming::Manifest =
+            serde_json::from_slice(&std::fs::read(&done.manifest_path).unwrap()).unwrap();
+        assert_eq!(manifest.files[0].sha256, synthetic::sha256_hex(seed, size));
+    }
+    assert!(tg.reads.load(Ordering::SeqCst) >= 3);
+
+    // a file that is not the one listed any more is refused
+    let mut changed = files[0].clone();
+    changed.size += 1;
+    let job = LocalJob {
+        title: "x".into(),
+        files: vec![LocalFile {
+            path: Default::default(),
+            name: changed.name.clone(),
+            folder: vec![],
+            remote: Some(changed),
+            media_info: None,
+        }],
+        account: None,
+        metadata: None,
+        fresh: None,
+        remote: Some(listing.origin.clone()),
+    };
+    assert!(
+        e.ctx
+            .run_local(&job, &TransferControl::new(), None, 1)
+            .await
+            .is_err()
+    );
 }

@@ -50,6 +50,8 @@ impl PendingPassword {
 pub enum LoginStep {
     Done(TgUser),
     Password(PendingPassword),
+    /// The password was wrong: try again with this one.
+    WrongPassword(PendingPassword),
 }
 
 pub enum QrStep {
@@ -154,6 +156,9 @@ impl TelegramClient {
         {
             Err(_) => Err(TgError::Network("timeout".into())),
             Ok(Ok(_)) => Ok(LoginStep::Done(self.me().await?)),
+            Ok(Err(SignInError::InvalidPassword(t))) => {
+                Ok(LoginStep::WrongPassword(PendingPassword(t)))
+            }
             Ok(Err(e)) => Err(sign_in_error(e)),
         }
     }

@@ -2259,6 +2259,7 @@ mod tests {
         let mut ctx = WorkerContext::open(Paths::under(dir.path()), cfg, secrets).unwrap();
         ctx.overrides = Overrides {
             alldebrid_base_url: Some(ad.base_url()),
+            telegram: None,
             policy: NetPolicy::LOCAL_TESTING,
             ..Default::default()
         };

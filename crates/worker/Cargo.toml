@@ -13,6 +13,7 @@ reborn-nzb = { workspace = true }
 reborn-yenc = { workspace = true }
 reborn-providers = { workspace = true }
 reborn-provider-alldebrid = { workspace = true }
+reborn-provider-telegram = { workspace = true }
 reborn-transfer = { workspace = true }
 reborn-media = { workspace = true }
 reborn-rar = { workspace = true }

@@ -95,10 +95,22 @@ impl WorkerError {
     }
 }
 
+/// A Telegram account double for tests.
+#[derive(Clone)]
+pub struct TelegramDouble(pub Arc<dyn reborn_provider_telegram::TelegramApi>);
+
+impl std::fmt::Debug for TelegramDouble {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TelegramDouble")
+    }
+}
+
 /// Test hooks: point AllDebrid at a mock and relax the network policy.
 #[derive(Debug, Clone)]
 pub struct Overrides {
     pub alldebrid_base_url: Option<String>,
+    /// Telegram account double (tests).
+    pub telegram: Option<TelegramDouble>,
     pub ip_check_url: Option<String>,
     pub policy: NetPolicy,
     pub retry_base: Duration,
@@ -109,6 +121,7 @@ impl Default for Overrides {
     fn default() -> Self {
         Self {
             alldebrid_base_url: None,
+            telegram: None,
             ip_check_url: None,
             policy: NetPolicy::STRICT,
             retry_base: Duration::from_secs(15),
@@ -227,6 +240,8 @@ pub struct WorkerContext {
     upload_gate: std::sync::Mutex<Option<(usize, Arc<tokio::sync::Semaphore>)>>,
     /// Cached AllDebrid client (reuses HTTP/TLS keep-alive pool across jobs).
     alldebrid_cache: std::sync::Mutex<Option<CachedAllDebrid>>,
+    /// Linked Telegram account (shared across reloads).
+    pub telegram: Arc<crate::telegram::TelegramHub>,
 }
 
 /// Live view of a running job (UI, coordinator heartbeats).
@@ -325,6 +340,7 @@ impl WorkerContext {
             network,
             upload_gate: std::sync::Mutex::new(None),
             alldebrid_cache: std::sync::Mutex::new(None),
+            telegram: Arc::default(),
         })
     }
 

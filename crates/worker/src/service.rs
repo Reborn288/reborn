@@ -303,6 +303,80 @@ impl LocalService {
         ctx.list_remote_nzb(path).await.map_err(err)
     }
 
+    /// Telegram files chosen in a search, for «Subir».
+    pub async fn list_remote_telegram(
+        &self,
+        files: Vec<reborn_provider_telegram::TgFileRef>,
+        password: Option<&str>,
+    ) -> Res<RemoteListing> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.list_remote_telegram(files, password).await.map_err(err)
+    }
+
+    pub async fn telegram_status(&self) -> Res<crate::telegram::TelegramStatus> {
+        let ctx = self.ctx.read().await.clone();
+        Ok(ctx.telegram_status().await)
+    }
+
+    /// Saves the `api_id`/`api_hash` of my.telegram.org (Ajustes).
+    pub async fn telegram_set_api(&self, api_id: i32, api_hash: String) -> Res<()> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.telegram_set_api(api_id, &api_hash).await.map_err(err)
+    }
+
+    /// Unlinks the account and forgets the API values.
+    pub async fn telegram_forget(&self) -> Res<()> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.telegram_forget_api().await.map_err(err)
+    }
+
+    /// Starts or continues (poll it) the QR login.
+    pub async fn telegram_login_qr(&self) -> Res<crate::telegram::TelegramLogin> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.telegram_login_qr().await.map_err(err)
+    }
+
+    pub async fn telegram_login_phone(&self, phone: String) -> Res<crate::telegram::TelegramLogin> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.telegram_login_phone(&phone).await.map_err(err)
+    }
+
+    pub async fn telegram_login_code(&self, code: String) -> Res<crate::telegram::TelegramLogin> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.telegram_login_code(&code).await.map_err(err)
+    }
+
+    pub async fn telegram_login_password(
+        &self,
+        password: String,
+    ) -> Res<crate::telegram::TelegramLogin> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.telegram_login_password(&password).await.map_err(err)
+    }
+
+    pub async fn telegram_login_cancel(&self) -> Res<()> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.telegram_login_cancel().await;
+        Ok(())
+    }
+
+    /// Closes the session on Telegram and forgets it (keeps the API values).
+    pub async fn telegram_logout(&self) -> Res<()> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.telegram_logout().await.map_err(err)
+    }
+
+    pub async fn telegram_search(
+        &self,
+        query: String,
+        cursor: Option<String>,
+    ) -> Res<crate::telegram::TelegramSearchPage> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.telegram_search(&query, cursor.as_deref())
+            .await
+            .map_err(err)
+    }
+
     pub fn local_upload_nzb(&self, id: &str) -> Option<String> {
         self.local_uploads.nzb(id)
     }
@@ -423,6 +497,7 @@ impl LocalService {
         ctx.job_slots = Arc::clone(&old.job_slots); // takes effect on restart
         ctx.replica = Arc::clone(&old.replica);
         ctx.status = Arc::clone(&old.status);
+        ctx.telegram = Arc::clone(&old.telegram);
         ctx.scheduler.lock().await.policy = ctx.config.schedule.clone();
         // a new nick is shared with the coordinator on the next contact
         ctx.status.want_nick(ctx.config.nick.clone());

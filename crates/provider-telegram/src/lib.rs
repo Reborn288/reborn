@@ -12,6 +12,7 @@
 //! it with `grammers`, tests implement it with an in-memory mock.
 
 mod client;
+pub mod mock;
 mod session;
 mod source;
 mod types;
@@ -20,7 +21,7 @@ pub use client::{LoginStep, PendingPassword, PhoneLogin, QrStep, TelegramClient}
 pub use session::{decode_session, encode_session};
 pub use source::{CHUNK, TelegramByteSource};
 pub use types::{
-    SearchCursor, SearchPage, TgError, TgFileRef, TgFound, TgPeer, TgUser, guess_name,
+    Offset, SearchCursor, SearchPage, TgError, TgFileRef, TgFound, TgPeer, TgUser, guess_name,
 };
 
 use async_trait::async_trait;
