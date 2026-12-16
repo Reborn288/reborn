@@ -11,6 +11,7 @@ import { ScheduleForm, browserZone, scheduleDraft, schedulePolicy, type Schedule
 import { accountsFrom, accountsProblem, profilesFrom, UsenetAccounts, type AccountDraft } from "../components/UsenetAccounts";
 import { draftFrom } from "../components/UsenetForm";
 import { Button, Field, Input, More, Notice, PasswordInput, Section, Sheet } from "../components/ui";
+import TelegramSettings from "../components/TelegramSettings";
 import { explain, type FixTarget } from "../lib/errors";
 import { ipc, isWeb, normalizeNick, roleDownloads, roleUploads, type Overview, type ProxyCheck, type ProxyProvider, type WorkerConfig } from "../lib/ipc";
 
@@ -48,7 +49,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   const headless = isWeb() && !ov.keyring_available;
   const usenetRef = useRef<HTMLDivElement>(null);
   const networkRef = useRef<HTMLDivElement>(null);
-  const refs = { alldebrid: useRef<HTMLDivElement>(null), source: usenetRef, destination: usenetRef, token: useRef<HTMLDivElement>(null), metadata: useRef<HTMLDivElement>(null), checker: useRef<HTMLDivElement>(null) };
+  const refs = { alldebrid: useRef<HTMLDivElement>(null), source: usenetRef, destination: usenetRef, token: useRef<HTMLDivElement>(null), metadata: useRef<HTMLDivElement>(null), checker: useRef<HTMLDivElement>(null), telegram: useRef<HTMLDivElement>(null) };
 
   useEffect(() => {
     if (!open) {
@@ -437,6 +438,10 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
             {headless ? <EnvSecretHelp name="REBORN_ALLDEBRID_API_KEY_FILE" onRecheck={onRecheck} /> :
               <Field label={t("settings.apikey")}><PasswordInput value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder={ov.alldebrid_configured ? t("settings.apikeyKept") : ""} /></Field>}
           </Section>
+        </div>
+
+        <div ref={refs.telegram}>
+          <TelegramSettings onChange={onRecheck} />
         </div>
 
         <div ref={networkRef}>

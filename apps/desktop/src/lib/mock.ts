@@ -60,6 +60,7 @@ export function installMocks() {
       return (a.scope === "upload" ? mrUpload : mr)(cmd, a);
     }
     if (cmd.startsWith("up_")) return uploadsMock(cmd, (args ?? {}) as Record<string, unknown>);
+    if (cmd.startsWith("tg_")) return telegramMock(cmd, (args ?? {}) as Record<string, unknown>);
     if (cmd.startsWith("rq_")) return requestsMock(cmd, (args ?? {}) as Record<string, unknown>, () => joined, q.get("requests"));
     const el = (Date.now() - t0) / 1000;
     const now = Math.floor(Date.now() / 1000);
@@ -405,6 +406,13 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
       }
       // like the real NZBs with a password: RAR volumes opened with it
       // one named "COMPLETE" is a full disc: only an .iso inside
+      // Telegram files chosen in a search (see telegramMock)
+      case "up_add_telegram": {
+        const files = a.files as { name: string }[];
+        if (!files.length) throw "telegram_nothing_selected";
+        const split = files.some((f) => /\.\d{3}$/.test(f.name));
+        return new Promise((ok) => setTimeout(() => ok(mr("mock_add_remote", { origin: "telegram", archive: split ? "split" : undefined, archives: files.filter((f) => f.name.endsWith(".7z")).length })), 700));
+      }
       case "up_add_nzb": {
         const disc = (a.paths as string[]).some((p) => p.includes("COMPLETE"));
         if (disc) return new Promise((ok) => setTimeout(() => ok({ ...(mr("mock_add_remote", { origin: "nzb", archives: 0, none: true }) as object), skipped: ["Movie.2026.COMPLETE.UHD.BLURAY.iso"] }), 900));
@@ -421,6 +429,63 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
       default: return null;
     }
   };
+}
+
+/** Telegram: `?telegram=linked` starts linked, `?telegram=none` without
+ * app values. The QR is scanned after two polls; phone code 12345 links,
+ * 00000 asks for the password «pw». */
+const telegramState = (() => {
+  const q = new URLSearchParams(typeof location === "undefined" ? "" : location.search);
+  const mode = q.get("telegram");
+  return { api: mode !== "none", linked: mode === "linked", polls: 0, step: null as string | null };
+})();
+function telegramMock(cmd: string, a: Record<string, unknown>) {
+  const st = telegramState;
+  const account = { id: "777000", name: "Demo Reborn", username: "demo_reborn" };
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 21" width="200" height="200"><rect width="21" height="21" fill="#fff"/><path d="M1 1h7v7H1zM13 1h7v7h-7zM1 13h7v7H1zM10 10h2v2h-2zM14 14h3v3h-3z" fill="#000"/></svg>';
+  const wait = <T,>(v: T, ms = 500) => new Promise<T>((ok) => setTimeout(() => ok(v), ms));
+  const fail = (code: string, ms = 500) => new Promise((_, no) => setTimeout(() => no(code), ms));
+  const files = [
+    ["Dune.Part.Two.2024.1080p.WEB-DL.mkv", 7.9e9, "Cine HD"],
+    ["Dune.Part.Two.2024.2160p.mkv.001", 4e9, "Cine 4K"],
+    ["Dune.Part.Two.2024.2160p.mkv.002", 3.2e9, "Cine 4K"],
+    ["Dune.1984.1080p.BluRay.mkv", 9.1e9, "Clásicos"],
+    ["Dune.extras.7z", 1.2e9, "Cine HD"],
+  ] as const;
+  switch (cmd) {
+    case "tg_status": return wait({ api_configured: st.api, api_id: st.api ? 1234567 : null, linked: st.linked, account: st.linked ? account : null }, 150);
+    case "tg_set_api": st.api = true; return wait(null);
+    case "tg_forget": st.api = false; st.linked = false; return wait(null);
+    case "tg_logout": st.linked = false; return wait(null);
+    case "tg_login_cancel": st.step = null; st.polls = 0; return null;
+    case "tg_login_qr": {
+      st.step = "qr";
+      if (++st.polls > 2) { st.linked = true; st.polls = 0; st.step = null; return wait({ step: "done", account }); }
+      return wait({ step: "qr", url: "tg://login?token=demo", svg, expires: Math.floor(Date.now() / 1000) + 30 });
+    }
+    case "tg_login_phone": return String(a.phone).replace(/\D/g, "").length < 6 ? fail("telegram_phone_invalid") : wait({ step: "code" });
+    case "tg_login_code": {
+      const code = String(a.code).trim();
+      if (code === "12345") { st.linked = true; return wait({ step: "done", account }); }
+      if (code === "00000") return wait({ step: "password", hint: "mascota", wrong: false });
+      return fail("telegram_code_invalid");
+    }
+    case "tg_login_password":
+      if (a.password === "pw") { st.linked = true; return wait({ step: "done", account }); }
+      return wait({ step: "password", hint: "mascota", wrong: true });
+    case "tg_search": {
+      if (!st.linked) return fail("telegram_not_linked");
+      const q = String(a.query).toLowerCase().replace(/[\s.]+/g, ".");
+      const all = files.filter(([n]) => n.toLowerCase().includes(q)).map(([name, size, chat], i) => ({
+        file: { peer: { kind: "channel", id: String(100 + i), access_hash: "9007199254740993" }, msg_id: 10 + i, doc_id: String(5000 + i), access_hash: "18014398509481985", file_reference: "ab", dc_id: 4, size, name },
+        chat, date: Math.floor(Date.now() / 1000) - i * 86400 * 3, mime: "video/x-matroska", caption: null,
+      }));
+      const from = a.cursor ? Number(a.cursor) : 0;
+      const page = all.slice(from, from + 3);
+      return wait({ results: page, next: from + 3 < all.length ? String(from + 3) : null }, 700);
+    }
+    default: return null;
+  }
 }
 
 /** «Peticiones»: a few requests; `?requests=unauthorized` acts as an unknown worker. */

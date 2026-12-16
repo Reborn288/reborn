@@ -13,6 +13,7 @@
 
 mod media_renamer;
 mod requests;
+mod telegram;
 mod upload;
 
 use reborn_worker::WorkerConfig;
@@ -284,6 +285,17 @@ pub fn run() {
             upload::up_cancel_direct_download,
             upload::up_add_nzb,
             upload::up_add_archives,
+            upload::up_add_telegram,
+            telegram::tg_status,
+            telegram::tg_set_api,
+            telegram::tg_forget,
+            telegram::tg_login_qr,
+            telegram::tg_login_phone,
+            telegram::tg_login_code,
+            telegram::tg_login_password,
+            telegram::tg_login_cancel,
+            telegram::tg_logout,
+            telegram::tg_search,
             upload::up_nzb,
             requests::rq_me,
             requests::rq_list,

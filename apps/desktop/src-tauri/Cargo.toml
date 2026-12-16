@@ -39,6 +39,7 @@ regex = "1.13"
 libloading = "0.9"
 quick-xml = "0.42"
 reborn-providers = { path = "../../../crates/providers" }
+reborn-provider-telegram = { path = "../../../crates/provider-telegram" }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 
 [target.'cfg(unix)'.dependencies]

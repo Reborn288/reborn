@@ -5,9 +5,22 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TgPeer {
-    User { id: i64, access_hash: i64 },
-    Chat { id: i64 },
-    Channel { id: i64, access_hash: i64 },
+    User {
+        #[serde(with = "i64_text")]
+        id: i64,
+        #[serde(with = "i64_text")]
+        access_hash: i64,
+    },
+    Chat {
+        #[serde(with = "i64_text")]
+        id: i64,
+    },
+    Channel {
+        #[serde(with = "i64_text")]
+        id: i64,
+        #[serde(with = "i64_text")]
+        access_hash: i64,
+    },
 }
 
 impl TgPeer {
@@ -26,7 +39,10 @@ impl TgPeer {
 pub struct TgFileRef {
     pub peer: TgPeer,
     pub msg_id: i32,
+    /// 64-bit ids travel as text: JavaScript numbers would round them.
+    #[serde(with = "i64_text")]
     pub doc_id: i64,
+    #[serde(with = "i64_text")]
     pub access_hash: i64,
     /// Opaque, expires; refreshed by asking for the message again.
     #[serde(with = "hex_bytes")]
@@ -94,6 +110,7 @@ pub struct SearchPage {
 /// The linked account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TgUser {
+    #[serde(with = "i64_text")]
     pub id: i64,
     pub name: String,
     pub username: Option<String>,
@@ -223,6 +240,29 @@ fn sanitize(name: &str) -> String {
     }
 }
 
+/// `i64` as a JSON string (read from a string or a number).
+mod i64_text {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &i64, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&v.to_string())
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Either {
+        Text(String),
+        Number(i64),
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+        match Either::deserialize(d)? {
+            Either::Number(n) => Ok(n),
+            Either::Text(t) => t.trim().parse().map_err(serde::de::Error::custom),
+        }
+    }
+}
+
 mod hex_bytes {
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -299,7 +339,17 @@ mod tests {
         };
         let json = serde_json::to_string(&f).unwrap();
         assert!(json.contains("\"ab01\""));
+        assert!(json.contains("\"access_hash\":\"5\""), "{json}");
         assert_eq!(serde_json::from_str::<TgFileRef>(&json).unwrap(), f);
         assert_eq!(f.key(), "u1:3");
+        // ids beyond 2^53 survive; numbers are accepted too
+        let big = TgPeer::Channel {
+            id: 1,
+            access_hash: -8_765_432_109_876_543_210,
+        };
+        let text = serde_json::to_string(&big).unwrap();
+        assert_eq!(serde_json::from_str::<TgPeer>(&text).unwrap(), big);
+        let num: TgPeer = serde_json::from_str(r#"{"kind":"chat","id":42}"#).unwrap();
+        assert_eq!(num, TgPeer::Chat { id: 42 });
     }
 }

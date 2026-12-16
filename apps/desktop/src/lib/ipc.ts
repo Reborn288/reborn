@@ -378,7 +378,7 @@ export interface FileMove {
 }
 /** Where a «Subir» item is streamed from (absent = files on this computer;
  * `disk` = read from inside archives on this computer). */
-export type RemoteOrigin = "alldebrid" | "direct" | "nzb" | "disk";
+export type RemoteOrigin = "alldebrid" | "direct" | "nzb" | "disk" | "telegram";
 /** A file read from inside a `.rar` set (`rar`) or joined from `.001`… pieces (`split`). */
 export type ArchiveKind = "rar" | "split" | "zip";
 export interface RenameItem {
@@ -538,6 +538,40 @@ export const uploads = {
   addNzb: (paths: string[], mode: ScanMode) => call<RemoteAddReport>("up_add_nzb", { paths, mode }),
   /** Adds the videos inside archives (.rar sets, .001 splits) under files or folders, read without extracting. */
   addArchives: (paths: string[], mode: ScanMode, password?: string) => call<RemoteAddReport>("up_add_archives", { paths, mode, password: password ?? null }),
+  /** Adds Telegram files chosen in a search, read from Telegram while uploading. */
+  addTelegram: (files: TgFileRef[], mode: ScanMode, password?: string) => call<RemoteAddReport>("up_add_telegram", { files, mode, password: password ?? null }),
+};
+
+// ---------------------------------------------------------------------------
+// Telegram (src-tauri/src/telegram.rs): the user's own account, linked in
+// Ajustes with their api_id/api_hash; searched from «Subir».
+
+/** 64-bit ids are strings (JavaScript numbers would round them). */
+export type TgPeer = { kind: "user"; id: string; access_hash: string } | { kind: "chat"; id: string } | { kind: "channel"; id: string; access_hash: string };
+/** A file of a Telegram message (opaque to the UI except name and size). */
+export interface TgFileRef { peer: TgPeer; msg_id: number; doc_id: string; access_hash: string; file_reference: string; dc_id: number; size: number; name: string }
+export interface TgFound { file: TgFileRef; chat: string; date: number; mime: string; caption: string | null }
+export interface TgUser { id: string; name: string; username: string | null }
+export interface TelegramStatus { api_configured: boolean; api_id: number | null; linked: boolean; account: TgUser | null }
+export type TelegramLogin =
+  | { step: "qr"; url: string; svg: string; expires: number }
+  | { step: "code" }
+  | { step: "password"; hint: string | null; wrong: boolean }
+  | { step: "done"; account: TgUser };
+export interface TelegramSearchPage { results: TgFound[]; next: string | null }
+
+export const telegram = {
+  status: () => call<TelegramStatus>("tg_status"),
+  setApi: (apiId: number, apiHash: string) => call<null>("tg_set_api", { apiId, apiHash }),
+  forget: () => call<null>("tg_forget"),
+  /** Starts or continues the QR login: call it every few seconds while shown. */
+  loginQr: () => call<TelegramLogin>("tg_login_qr"),
+  loginPhone: (phone: string) => call<TelegramLogin>("tg_login_phone", { phone }),
+  loginCode: (code: string) => call<TelegramLogin>("tg_login_code", { code }),
+  loginPassword: (password: string) => call<TelegramLogin>("tg_login_password", { password }),
+  loginCancel: () => call<null>("tg_login_cancel"),
+  logout: () => call<null>("tg_logout"),
+  search: (query: string, cursor?: string | null) => call<TelegramSearchPage>("tg_search", { query, cursor: cursor ?? null }),
 };
 
 // ---------------------------------------------------------------------------

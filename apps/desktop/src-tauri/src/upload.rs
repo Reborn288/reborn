@@ -299,6 +299,23 @@ pub async fn up_add_nzb(
     added.report(&st).await
 }
 
+/// Adds Telegram files chosen in a search to the «Subir» list. They are
+/// read from Telegram while uploading: nothing is downloaded to disk.
+#[tauri::command]
+pub async fn up_add_telegram(
+    app: State<'_, Arc<LocalService>>,
+    st: State<'_, RenamerState>,
+    files: Vec<reborn_provider_telegram::TgFileRef>,
+    mode: ScanMode,
+    password: Option<String>,
+) -> Res<AddReport> {
+    let password = password_of(password);
+    let mut added = Added::default();
+    let listing = app.list_remote_telegram(files, password.as_deref()).await?;
+    add_listing(&st, listing, mode, &mut added).await?;
+    added.report(&st).await
+}
+
 /// Adds the videos inside the archives (`.rar` volume sets, `.001` splits)
 /// under files or folders of this computer to the «Subir» list. They are
 /// read from the volumes while uploading: nothing is extracted to disk.

@@ -6,13 +6,14 @@
 // When joined, supported metadata is shared after duplicate checking.
 // Items may also come from a direct link, AllDebrid or an NZB. Their files are
 // streamed to Usenet while uploading, never downloaded to disk.
-import { AlertTriangle, Archive, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, Hand, KeyRound, Link2, Newspaper, Pause, Play, RotateCcw, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
+import { AlertTriangle, Archive, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, Hand, KeyRound, Link2, Newspaper, Pause, Send, Play, RotateCcw, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Notice, ProgressBar, Section } from "../components/ui";
 import type { FixTarget } from "../lib/errors";
-import { answersRequest, formatBytes, formatSpeed, ipc, onFileDrop, pickPaths, requests, roleUploads, uploadRenamer as api, uploads, type LocalUpload, type LocalUploadState, type Overview, type ArchiveKind, type DirectDownloadProgress, type RemoteAddReport, type RemoteOrigin, type RenameItem, type RenamerState, type RequestItem, type ScanMode, type UsenetProfile } from "../lib/ipc";
+import { answersRequest, formatBytes, formatSpeed, ipc, onFileDrop, pickPaths, requests, roleUploads, uploadRenamer as api, uploads, type LocalUpload, type LocalUploadState, type Overview, type ArchiveKind, type DirectDownloadProgress, type RemoteAddReport, type RemoteOrigin, type RenameItem, type RenamerState, type RequestItem, type ScanMode, type TgFileRef, type UsenetProfile } from "../lib/ipc";
 import { cx, errorText, ItemSheet, matchLine, StatusBadge, techLine, useProblem } from "./MediaRenamer";
+import TelegramSearch from "../components/TelegramSearch";
 
 const ACCOUNT_KEY = "reborn.upload.account";
 
@@ -39,7 +40,7 @@ function OriginBadge({ origin }: { origin: RemoteOrigin }) {
   if (origin === "disk") return null;
   return (
     <span title={t(`upload.remote.originTitle.${origin}`)} className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700 ring-1 ring-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:ring-sky-900/60">
-      {origin === "nzb" ? <Newspaper size={11} /> : <Link2 size={11} />}
+      {origin === "nzb" ? <Newspaper size={11} /> : origin === "telegram" ? <Send size={11} /> : <Link2 size={11} />}
       {t(`upload.remote.origin.${origin}`)}
     </span>
   );
@@ -95,6 +96,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   // encrypted archives waiting for their password
   const [locked, setLocked] = useState<Locked | null>(null);
   const [password, setPassword] = useState("");
+  const [telegramOpen, setTelegramOpen] = useState(false);
 
   useEffect(() => {
     ipc.getConfig().then((c) => setAccounts(uploadAccounts(c))).catch(() => {});
@@ -287,6 +289,10 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         opts.onDownloadRequired(raw === "archive_7z_download_required");
         return false;
       }
+      if (raw.startsWith("telegram_")) {
+        setMessage({ tone: "bad", text: t(`telegram.err.${raw}`, { defaultValue: t("telegram.err.telegram_error") }) });
+        return false;
+      }
       const known = problem(raw);
       setMessage({ tone: "bad", text: !known || known === t("renamer.problem.generic") ? `${t("renamer.problem.generic")} ${raw}` : known });
       return false;
@@ -358,6 +364,12 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
       setLink("");
       setLinkOpen(false);
     }
+  }
+
+  async function addTelegramFiles(files: TgFileRef[]) {
+    await addRemote("telegram", () => uploads.addTelegram(files, mode), {
+      retry: (pw) => uploads.addTelegram(files, mode, pw),
+    });
   }
 
   async function addNzbFiles() {
@@ -483,6 +495,9 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
             {t("upload.remote.addNzb")}
           </Button>
         )}
+        <Button variant="secondary" icon={<Send size={16} />} loading={busy === "telegram"} disabled={!!busy} onClick={() => setTelegramOpen(true)}>
+          {t("telegram.search.button")}
+        </Button>
         <label className="flex items-center gap-2 text-[13px] text-muted">
           {t("renamer.mode.label")}
           <select
@@ -701,6 +716,13 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
       )}
 
       <Uploads list={list} onChange={refreshList} collaborating={ov.worker_running && !ov.usage.manual_pause} />
+
+      <TelegramSearch
+        open={telegramOpen}
+        onClose={() => setTelegramOpen(false)}
+        onAdd={addTelegramFiles}
+        onSettings={() => onSettings("telegram")}
+      />
 
       <ItemSheet
         item={open}
