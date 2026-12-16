@@ -1490,6 +1490,17 @@ async fn run_rescue(ctx: &WorkerContext, args: RescueArgs) -> Result<(), String>
     if from_profile.same_account(to_profile) {
         return Err("`--from` and `--to` point to the same Usenet account".into());
     }
+    if !ctx
+        .config
+        .download_profiles()
+        .iter()
+        .any(|p| p.name == from_profile.name)
+    {
+        return Err(format!(
+            "`--from` must be an enabled download account: '{}' is not one, and upload accounts never download",
+            from_profile.name
+        ));
+    }
     let e2s = |e: reborn_worker::WorkerError| e.to_string();
     let source_nntp = ctx.nntp_config(from_profile).map_err(e2s)?;
     let target_nntp = ctx.nntp_config(to_profile).map_err(e2s)?;

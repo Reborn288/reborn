@@ -1076,12 +1076,21 @@ impl WorkerContext {
     /// Usenet account NZB articles are read from, plus the other download
     /// accounts asked for articles it lacks.
     pub(crate) fn download_nntp(&self) -> Result<(NntpConfig, Vec<NntpConfig>), WorkerError> {
-        let nntp = self.nntp_config(self.source_profile()?)?;
-        let fallbacks = self
-            .config
-            .download_profiles()
-            .into_iter()
-            .skip(1)
+        let profiles = self.config.download_profiles();
+        let Some(main) = profiles.first() else {
+            return Err(WorkerError::NotConfigured(
+                "Usenet download account (upload accounts never download)".into(),
+            ));
+        };
+        tracing::info!(
+            account = %main.name,
+            host = %main.host,
+            fallbacks = ?profiles[1..].iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            "reading NZB articles with download accounts"
+        );
+        let nntp = self.nntp_config(main)?;
+        let fallbacks = profiles[1..]
+            .iter()
             .map(|p| self.nntp_config(p))
             .collect::<Result<Vec<_>, _>>()?;
         Ok((nntp, fallbacks))

@@ -525,9 +525,20 @@ impl WorkerConfig {
     }
 
     /// Profiles that read for NZB sources, the preferred one
-    /// (`source_usenet_profile`) first.
+    /// (`source_usenet_profile`) first. A Usenet account that is also
+    /// configured as upload-only (same server and user under another
+    /// profile name) never downloads, and accounts that also upload (role
+    /// Both) come after every download-only account.
     pub fn download_profiles(&self) -> Vec<&UsenetProfile> {
-        self.with_role(UsenetRole::downloads, self.source_usenet_profile.as_deref())
+        let upload_only: Vec<&UsenetProfile> = self
+            .usenet_profiles
+            .iter()
+            .filter(|p| self.role_of(p) == Some(UsenetRole::Upload))
+            .collect();
+        let mut v = self.with_role(UsenetRole::downloads, self.source_usenet_profile.as_deref());
+        v.retain(|p| !upload_only.iter().any(|u| u.same_account(p)));
+        v.sort_by_key(|p| self.role_of(p) != Some(UsenetRole::Download));
+        v
     }
 
     pub(crate) fn checker_profiles(&self) -> impl Iterator<Item = &UsenetProfile> {
@@ -570,13 +581,11 @@ impl WorkerConfig {
         self.upload_profiles().into_iter().next()
     }
 
-    /// Main profile NZB articles are read from: the first download profile
-    /// or, without one, the main upload profile (as before roles existed).
+    /// Main profile NZB articles are read from: the first download profile.
+    /// Never an upload-only account: without a download account (role
+    /// Download or Both) the worker downloads nothing from Usenet.
     pub fn source_profile(&self) -> Option<&UsenetProfile> {
-        self.download_profiles()
-            .into_iter()
-            .next()
-            .or_else(|| self.active_profile())
+        self.download_profiles().into_iter().next()
     }
 
     /// Takes jobs that are hoster links (AllDebrid).
@@ -642,7 +651,8 @@ mod tests {
                 .is_none()
         );
         assert!(old.accepts_hoster_links() && old.accepts_nzb_links());
-        assert_eq!(old.source_profile().unwrap().name, "main");
+        // The only account uploads, so it never downloads NZB articles.
+        assert!(old.source_profile().is_none());
         assert!(old.usenet_profiles[0].enabled);
         assert!(old.checker.is_none());
     }
@@ -846,17 +856,63 @@ mod tests {
     }
 
     #[test]
+    fn upload_accounts_never_download() {
+        let mut c = WorkerConfig::default();
+        let mut upload = profile();
+        upload.name = "viper".into();
+        upload.role = Some(UsenetRole::Upload);
+        c.usenet_profiles.push(upload.clone());
+        // The same account added again as a download account.
+        let mut copy = upload.clone();
+        copy.name = "viper-copy".into();
+        copy.role = Some(UsenetRole::Download);
+        c.usenet_profiles.push(copy);
+        assert!(c.download_profiles().is_empty());
+        assert!(c.source_profile().is_none());
+        let mut reader = profile();
+        reader.name = "reader".into();
+        reader.host = "news.reader.example".into();
+        reader.role = Some(UsenetRole::Download);
+        c.usenet_profiles.push(reader);
+        // Even when the upload account is chosen as the source.
+        c.source_usenet_profile = Some("viper".into());
+        let names: Vec<_> = c
+            .download_profiles()
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(names, ["reader"]);
+        assert_eq!(c.source_profile().unwrap().name, "reader");
+
+        // An account that also uploads is only asked after download-only ones,
+        // even when it is the preferred source.
+        let mut both = profile();
+        both.name = "both".into();
+        both.host = "news.both.example".into();
+        both.role = Some(UsenetRole::Both);
+        c.usenet_profiles.insert(0, both);
+        c.source_usenet_profile = Some("both".into());
+        let names: Vec<_> = c
+            .download_profiles()
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(names, ["reader", "both"]);
+    }
+
+    #[test]
     fn roles_of_configs_from_before_roles_are_inferred() {
         let mut c = WorkerConfig::default();
         c.usenet_profiles.push(profile());
         c.active_usenet_profile = Some("main".into());
-        // A single account only uploads (no check) but still reads NZBs.
+        // A single account only uploads: it never reads NZBs.
         assert_eq!(c.role_of(&c.usenet_profiles[0]), Some(UsenetRole::Upload));
         assert!(c.download_profiles().is_empty());
-        assert_eq!(c.source_profile().unwrap().name, "main");
+        assert!(c.source_profile().is_none());
         c.source_usenet_profile = Some("main".into());
         assert_eq!(c.role_of(&c.usenet_profiles[0]), Some(UsenetRole::Upload));
         assert!(c.download_profiles().is_empty());
+        assert!(c.source_profile().is_none());
         let mut src = profile();
         src.name = "src".into();
         src.host = "news.src.example".into();
@@ -882,6 +938,7 @@ mod tests {
         {
             let mut p = profile();
             p.name = format!("a{i}");
+            p.host = format!("news{i}.example");
             p.role = Some(role);
             if role == UsenetRole::Download {
                 p.newsgroups.clear(); // never posts: no group needed
@@ -939,7 +996,8 @@ mod tests {
 
         assert_eq!(c.upload_profiles().len(), MAX_USENET_PROFILES);
         assert!(c.download_profiles().is_empty());
-        assert_eq!(c.source_profile().unwrap().name, "upload-0");
+        // Neither the upload accounts nor the checker download NZBs.
+        assert!(c.source_profile().is_none());
         assert_eq!(c.checker_profiles().next(), Some(&checker));
 
         checker.name = "second-checker".into();
