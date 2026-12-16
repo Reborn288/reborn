@@ -43,6 +43,9 @@ const FIRST_PROBE_WINDOW: u64 = 1024 * 1024;
 const MP4_HEAD_BYTES: usize = 1024 * 1024;
 /// End of an MP4 read when its `moov` box is not at the start.
 const MP4_TAIL_BYTES: u64 = 8 * 1024 * 1024;
+/// Largest `moov` read when it comes after the media data (long films with
+/// big sample tables go past 8 MiB).
+const MAX_MOOV_BYTES: u64 = 64 * 1024 * 1024;
 /// Time allowed to read the headers of one file.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Files listed from one link or NZB.
@@ -329,9 +332,13 @@ pub async fn probe_source(
     size: u64,
     name: &str,
 ) -> (Option<String>, Option<MediaProbeInfo>) {
-    tokio::time::timeout(PROBE_TIMEOUT, probe_inner(source, size, name))
-        .await
-        .unwrap_or((None, None))
+    match tokio::time::timeout(PROBE_TIMEOUT, probe_inner(source, size, name)).await {
+        Ok(r) => r,
+        Err(_) => {
+            tracing::warn!(timeout_s = PROBE_TIMEOUT.as_secs(), "probe: timed out");
+            (None, None)
+        }
+    }
 }
 
 async fn probe_inner(
@@ -349,14 +356,25 @@ async fn probe_inner(
     let mut window = FIRST_PROBE_WINDOW;
     while read < cap && !probe.is_done() {
         let end = (read + window).min(cap);
-        let Ok(opened) = source.open_range(read, end).await else {
-            break;
+        let opened = match source.open_range(read, end).await {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::warn!(offset = read, error = %e, "probe: could not open the source");
+                break;
+            }
         };
         if opened.start_offset != read {
             break;
         }
         let mut stream = opened.stream;
-        while let Some(Ok(chunk)) = stream.next().await {
+        while let Some(next) = stream.next().await {
+            let chunk = match next {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!(offset = read, error = %e, "probe: read failed");
+                    break;
+                }
+            };
             let take = (end - read).min(chunk.len() as u64) as usize;
             let chunk = &chunk[..take];
             if head.len() < MP4_HEAD_BYTES {
@@ -378,25 +396,45 @@ async fn probe_inner(
     let sniffed = probe::sniff_video_ext_bytes(&head[..head.len().min(64)]).map(str::to_string);
     let done = probe.is_done();
     let info = probe.finish();
+    tracing::debug!(
+        read,
+        size,
+        done,
+        sniffed = sniffed.as_deref().unwrap_or("-"),
+        magic = %head.iter().take(12).map(|b| format!("{b:02x}")).collect::<String>(),
+        parsed = info.is_some(),
+        ext = name.rsplit('.').next().unwrap_or(""),
+        "probe: header read"
+    );
     if info.is_some() || done || sniffed.as_deref() != Some("mp4") || size <= read {
         return (sniffed, info);
     }
-    // MP4 with `moov` after `mdat`: read the end of the file and parse the
-    // boxes over the two pieces.
-    let tail_start = size.saturating_sub(MP4_TAIL_BYTES).max(head.len() as u64);
+    // MP4 with `moov` after `mdat`: find where it starts by walking the
+    // top-level boxes, read it (or, if that fails, the end of the file) and
+    // parse the boxes over the two pieces.
+    let tail_start = match find_top_box(source, &head, size, b"moov").await {
+        Some(start) if size - start <= MAX_MOOV_BYTES => start.max(head.len() as u64),
+        Some(start) => {
+            tracing::warn!(moov_bytes = size - start, "probe: mp4 moov too large");
+            start.max(head.len() as u64)
+        }
+        None => size.saturating_sub(MP4_TAIL_BYTES).max(head.len() as u64),
+    };
+    let tail_end = size.min(tail_start + MAX_MOOV_BYTES);
     let mut tail = Vec::new();
-    if let Ok(opened) = source.open_range(tail_start, size).await
+    if let Ok(opened) = source.open_range(tail_start, tail_end).await
         && opened.start_offset == tail_start
     {
         let mut stream = opened.stream;
         while let Some(Ok(chunk)) = stream.next().await {
             tail.extend_from_slice(&chunk);
-            if tail.len() as u64 >= size - tail_start {
+            if tail.len() as u64 >= tail_end - tail_start {
                 break;
             }
         }
     }
-    tail.truncate((size - tail_start) as usize);
+    tail.truncate((tail_end - tail_start) as usize);
+    tracing::debug!(tail = tail.len(), tail_start, "probe: mp4 tail read");
     let mut reader = Sparse {
         head,
         tail_start,
@@ -410,6 +448,59 @@ async fn probe_inner(
         info
     });
     (sniffed, info)
+}
+
+/// Offset of the top-level MP4 box `kind`, walking box headers from the
+/// start (`head` holds the first bytes; the rest are fetched 16 at a time).
+async fn find_top_box(
+    source: &dyn ByteSource,
+    head: &[u8],
+    size: u64,
+    kind: &[u8; 4],
+) -> Option<u64> {
+    let mut pos = 0u64;
+    for _ in 0..64 {
+        if pos + 8 > size {
+            return None;
+        }
+        let header: Vec<u8> = if pos + 16 <= head.len() as u64 {
+            head[pos as usize..pos as usize + 16].to_vec()
+        } else {
+            let end = (pos + 16).min(size);
+            let opened = source.open_range(pos, end).await.ok()?;
+            if opened.start_offset != pos {
+                return None;
+            }
+            let mut buf = Vec::new();
+            let mut stream = opened.stream;
+            while let Some(Ok(chunk)) = stream.next().await {
+                buf.extend_from_slice(&chunk);
+                if buf.len() as u64 >= end - pos {
+                    break;
+                }
+            }
+            buf.truncate((end - pos) as usize);
+            buf
+        };
+        if header.len() < 8 {
+            return None;
+        }
+        let small = u64::from(u32::from_be_bytes(header[0..4].try_into().ok()?));
+        let box_size = match small {
+            0 => size - pos,
+            1 if header.len() >= 16 => u64::from_be_bytes(header[8..16].try_into().ok()?),
+            1 => return None,
+            n => n,
+        };
+        if &header[4..8] == kind {
+            return Some(pos);
+        }
+        if box_size < 8 {
+            return None;
+        }
+        pos = pos.checked_add(box_size)?;
+    }
+    None
 }
 
 /// The start and the end of a file, readable as one; reading the gap fails.
@@ -2318,6 +2409,49 @@ mod tests {
         assert_eq!(ext.as_deref(), Some("mp4"));
         let info = info.expect("headers from the tail");
         assert_eq!((info.width, info.height), (1920, 1080));
+        assert_eq!(info.duration_secs, Some(5400));
+    }
+
+    /// A long film: `moov` (with big sample tables) larger than the 8 MiB
+    /// read from the end, after an `mdat` with a 64-bit size.
+    #[tokio::test]
+    async fn probes_mp4_with_a_large_moov_after_a_64_bit_mdat() {
+        let mut mvhd = vec![0u8; 24];
+        mvhd[12..16].copy_from_slice(&1000u32.to_be_bytes());
+        mvhd[16..20].copy_from_slice(&5_400_000u32.to_be_bytes());
+        let mut vse = vec![0u8; 78];
+        vse[24..26].copy_from_slice(&3840u16.to_be_bytes());
+        vse[26..28].copy_from_slice(&2160u16.to_be_bytes());
+        let vstsd = [vec![0u8; 8], mbox(b"avc1", &vse)].concat();
+        let stbl = [
+            mbox(b"stsd", &vstsd),
+            // sample sizes of a long film: 12 MiB
+            mbox(b"stsz", &vec![0u8; 12 * 1024 * 1024]),
+        ]
+        .concat();
+        let vtrak = mbox(
+            b"trak",
+            &mbox(
+                b"mdia",
+                &[
+                    mbox(b"hdlr", &[0, 0, 0, 0, 0, 0, 0, 0, b'v', b'i', b'd', b'e']),
+                    mbox(b"minf", &mbox(b"stbl", &stbl)),
+                ]
+                .concat(),
+            ),
+        );
+        let moov = mbox(b"moov", &[mbox(b"mvhd", &mvhd), vtrak].concat());
+        let body = vec![0u8; MAX_PROBE_BYTES as usize + 1024 * 1024];
+        let mut mdat = 1u32.to_be_bytes().to_vec();
+        mdat.extend_from_slice(b"mdat");
+        mdat.extend_from_slice(&((body.len() + 16) as u64).to_be_bytes());
+        mdat.extend_from_slice(&body);
+        let mp4 = [mbox(b"ftyp", b"isom"), mdat, moov].concat();
+        let size = mp4.len() as u64;
+        let (ext, info) = probe_source(&Mem(mp4), size, "movie.mp4").await;
+        assert_eq!(ext.as_deref(), Some("mp4"));
+        let info = info.expect("headers from a large moov");
+        assert_eq!((info.width, info.height), (3840, 2160));
         assert_eq!(info.duration_secs, Some(5400));
     }
 

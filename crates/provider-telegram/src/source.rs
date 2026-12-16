@@ -78,6 +78,13 @@ async fn read_with_retries(
             Ok(b) => {
                 let expected = CHUNK.min(file.size - off) as usize;
                 if b.len() != expected {
+                    tracing::warn!(
+                        offset = off,
+                        got = b.len(),
+                        expected,
+                        dc = file.dc_id,
+                        "telegram read: unexpected chunk size"
+                    );
                     return Err(SourceError::Changed);
                 }
                 return Ok(b);
@@ -88,7 +95,10 @@ async fn read_with_retries(
             Err(TgError::Network(_)) if attempt < ATTEMPTS => {
                 tokio::time::sleep(Duration::from_millis(500 * u64::from(attempt))).await;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                tracing::warn!(offset = off, dc = file.dc_id, attempt, error = ?e, "telegram read failed");
+                return Err(e.into());
+            }
         }
     }
 }

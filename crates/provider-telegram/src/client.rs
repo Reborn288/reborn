@@ -402,7 +402,10 @@ impl TelegramApi for TelegramClient {
                 let fresh = self.refresh_reference(file).await?;
                 timeout(self.download(file, fresh, off)).await
             }
-            Ok(Err(e)) => Err(map_error(e)),
+            Ok(Err(e)) => {
+                tracing::debug!(dc = file.dc_id, offset = off, error = %e, "telegram getFile");
+                Err(map_error(e))
+            }
         }
     }
 }
