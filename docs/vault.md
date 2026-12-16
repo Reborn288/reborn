@@ -87,6 +87,13 @@ de los workers y las métricas de grupo.
   de sus tareas durante el procesado. Si el requisito es que tampoco vean
   esos originales ni manejen claves temporales, el cifrado tendrá que
   ejecutarse en un equipo controlado por el propietario.
+- Para permitir la reparación automática, el worker protegerá también la
+  subclave de paridad con un segundo sobre HPKE, dirigido a un servicio de
+  reparación con su propio par de claves. Vincular el sobre con la identidad
+  y generación del conjunto. Ese sobre solo permite abrir la paridad y los
+  metadatos PAR2 del conjunto. La clave del volumen sigue en el sobre del
+  propietario, que permite recuperar también la paridad desde el kit aunque
+  el servicio de reparación ya no esté disponible.
 - Argon2id protegerá la clave privada en el kit a partir de una frase de al
   menos ocho palabras elegidas al azar y, si se configura, un fichero de
   clave. Usar una sal aleatoria de 128 bits. Elegir memoria, pases y
@@ -123,11 +130,13 @@ de los workers y las métricas de grupo.
   Encapsular un slice de datos por artículo y cifrar y autenticar cada bloque de
   recuperación por separado. Elegir un tamaño de slice que permita encajar el
   bloque de recuperación con su cabecera y etiqueta en un solo artículo.
-  Completar los cuerpos binarios con relleno de transporte fuera de los slices.
-  La pérdida de un artículo debe costar como máximo un slice de datos o de
-  recuperación. Replicar o proteger los metadatos PAR2 para evitar que dependan
-  de un solo artículo. Recuperar un artículo perdido puede requerir otros
-  artículos del mismo conjunto de paridad.
+  Completar los cuerpos binarios con relleno de transporte reproducible
+  fuera de los slices, de modo que se pueda reconstruir el cuerpo byte a
+  byte a partir del slice recuperado y su posición. La pérdida de un artículo
+  debe costar como máximo un slice de datos o de recuperación. Los metadatos
+  PAR2 usarán identificadores opacos para los volúmenes cifrados. Replicarlos
+  o protegerlos para evitar que dependan de un solo artículo. Recuperar un
+  artículo perdido puede requerir otros artículos del mismo conjunto.
 - Asignar IDs opacos con aleatoriedad criptográfica y guardar en el inventario
   la correspondencia con el tipo de artículo, generación, volumen y posición.
   Usar un dominio válido común de la aplicación para los `Message-ID`.
@@ -169,17 +178,38 @@ Repartir los `STAT` en barridos rotativos y verificar muestras contra las
 huellas de los cuerpos cifrados. El propietario podrá además descifrar
 muestras y verificar la autenticidad y los hashes del contenido original.
 Incluso a 1.000 consultas por segundo, el barrido completo tardaría 18–19 días.
-Distinguir retrasos de propagación, fallos
-transitorios, ausencias confirmadas y cuerpos corruptos. Intentar recuperar los
-bytes cifrados exactos desde el material de reintento. Los workers podrán
-republicar esa copia cifrada. La reconstrucción con la paridad cifrada se
-hará en el entorno del propietario, que podrá entregar el cuerpo reparado
-ya cifrado para que un worker lo publique.
-Republicar con el mismo ID solo si la ruta admite ese rescate, y comprobar en
-Newshosting el cuerpo restaurado. Si la ruta rechaza el ID, publicar el
-reemplazo con IDs nuevos y actualizar el manifiesto de forma atómica.
+Distinguir retrasos de propagación, fallos transitorios, ausencias confirmadas
+y cuerpos corruptos. El coordinador asignará trabajos de reparación de
+ausencias confirmadas y mostrará su estado en **Backup Usenet**.
+
+1. El worker reutilizará cualquier copia cifrada local que coincida con la
+   huella registrada. Si falta, descargará los artículos sanos y la paridad
+   necesaria del mismo conjunto. El servicio de reparación comprobará la
+   concesión vigente del worker y el conjunto asignado antes de entregarle
+   la subclave de paridad. El worker la manejará en memoria durante la tarea
+   y la descartará al terminar. La clave privada del servicio permanece en
+   el servicio.
+2. El worker comprobará los cuerpos de datos y de paridad recibidos contra
+   el inventario autenticado. Abrirá la paridad y ejecutará PAR2 sobre el
+   contenido cifrado. Reconstruirá el cuerpo binario original y comprobará
+   su SHA-256 contra el mismo inventario antes de publicarlo. Si la paridad
+   disponible es insuficiente o la huella no coincide, el lote quedará
+   marcado como degradado. Si el original sigue disponible, el coordinador
+   podrá asignar una nueva copia del lote.
+3. Republicar con el mismo `Message-ID` solo si el cuerpo es idéntico y la
+   ruta admite ese rescate. Si la ruta rechaza el ID, publicar el cuerpo
+   reparado con uno nuevo. Para regenerar paridad ausente sin una copia
+   cifrada exacta, usar un nonce y un ID nuevos. Verificar los cuerpos en
+   Newshosting y confirmar el cambio de inventario en una nueva revisión del
+   manifiesto antes de dar el trabajo por cerrado.
+
+La reparación habitual podrá ejecutarse con el entorno del propietario
+apagado. La subclave de paridad y los cuerpos reconstruidos no permiten abrir
+los datos ni las páginas privadas. Un worker autorizado para la reparación
+puede conocer qué artículos pertenecen al mismo conjunto.
+
 Programar simulacros periódicos desde una máquina limpia con el kit y la frase,
-con el coordinador apagado.
+con el coordinador y el servicio de reparación apagados.
 [RFC 3977 sobre NNTP](https://www.rfc-editor.org/rfc/rfc3977.html)
 
 ## Integración propuesta
@@ -202,9 +232,9 @@ implementación de HPKE, y comprobar las dependencias con `cargo deny check`.
 | Fase | Criterios de aceptación |
 | --- | --- |
 | 1. Especificación y vectores | Fijar formato, límites, sobres HPKE, nonces, AAD, IDs, empaquetado PAR2 y confirmación de generaciones. Obtener vectores reproducibles para claves, IDs, trozos, paridad y manifiestos. |
-| 2. Ida y vuelta local sin red | Cifrar con la clave pública y restaurar únicamente con la clave privada correspondiente. Rechazar la sustitución de la clave pública y los bloques alterados. Verificar los hashes y el acceso parcial a ficheros vacíos, pequeños o repartidos. Recuperar dentro del presupuesto de paridad con pérdidas dispersas, consecutivas y mixtas. Medir RAM, disco temporal y velocidad. |
-| 3. Integración con mocks | Probar con `MockNntp` y `coordinator_mock` que los workers completan la copia con la clave pública y que el coordinador confirma lotes con páginas cifradas. Simular retrasos, respuestas perdidas, IDs duplicados, huecos del historial y reasignaciones. Verificar los reintentos con bytes e IDs idénticos y la publicación de un reemplazo si el proveedor rechaza el ID anterior. Revisar la pestaña con `VITE_MOCK=1`, incluida la velocidad agregada y el progreso sin doble conteo. |
-| 4. Piloto real de unos 10 GB | Requiere autorización expresa. Usar datos sintéticos, la cuenta dedicada de ViperNews y Newshosting para lectura. Medir caudal, cobertura, latencia de propagación, conservación de IDs y disponibilidad al cabo de varias semanas. Restaurar desde una máquina limpia, con el coordinador apagado, un hueco en el historial y pérdidas de datos y paridad inducidas desde el cliente de prueba. |
+| 2. Ida y vuelta local sin red | Cifrar con la clave pública y restaurar únicamente con la clave privada correspondiente. Rechazar la sustitución de la clave pública y los bloques alterados. Verificar los hashes y el acceso parcial a ficheros vacíos, pequeños o repartidos. Reparar cuerpos cifrados byte a byte con la subclave de paridad ante pérdidas dispersas, consecutivas y mixtas. Comprobar que esa subclave no abre datos ni páginas privadas. Medir RAM, disco temporal y velocidad. |
+| 3. Integración con mocks | Probar con `MockNntp` y `coordinator_mock` que los workers completan la copia con la clave pública y que el coordinador confirma lotes con páginas cifradas. Simular retrasos, respuestas perdidas, IDs duplicados, huecos del historial y reasignaciones. Verificar los reintentos con bytes e IDs idénticos y la publicación de un reemplazo si el proveedor rechaza el ID anterior. Reparar con el entorno del propietario apagado y rechazar la entrega de la subclave si la concesión ha caducado o pertenece a otro conjunto. Revisar la pestaña con `VITE_MOCK=1`, incluida la velocidad agregada y el progreso sin doble conteo. |
+| 4. Piloto real de unos 10 GB | Requiere autorización expresa. Usar datos sintéticos, la cuenta dedicada de ViperNews y Newshosting para lectura. Medir caudal, cobertura, latencia de propagación, conservación de IDs y disponibilidad al cabo de varias semanas. Restaurar desde una máquina limpia, con el coordinador y el servicio de reparación apagados, un hueco en el historial y pérdidas de datos y paridad inducidas desde el cliente de prueba. |
 | 5. Carga inicial e incremental | Requiere autorización expresa para las publicaciones y resultados aceptables del piloto. Priorizar datos irremplazables y lotes cuya fuente esté en riesgo. Ampliar por etapas según caudal y pérdidas observadas. Probar reanudación, prevención de trabajos duplicados, plazos de cierre incremental y restauraciones parciales antes de aumentar el volumen. |
 | 6. Operación programada | Medir cobertura y retraso del barrido, proporción de reparación exitosa y tiempo real de restauración. Repetir simulacros periódicos y verificar la copia externa del catálogo, el manifiesto y el kit de recuperación. |
 
