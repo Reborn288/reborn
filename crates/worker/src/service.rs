@@ -170,8 +170,14 @@ impl LocalService {
             lifecycle.updater_started = true;
             let loop_running = Arc::clone(&self.worker_loop_running);
             let parked = Arc::clone(&self.worker_parked);
+            let local_uploads = Arc::clone(&self.local_uploads);
+            // Restart only when neither the coordinator jobs nor the uploads
+            // of «Subir» have work in progress, so nobody loses progress.
             self.updater.spawn_auto_loop(
-                move || !loop_running.load(Ordering::Acquire) || parked.load(Ordering::Acquire),
+                move || {
+                    (!loop_running.load(Ordering::Acquire) || parked.load(Ordering::Acquire))
+                        && local_uploads.is_idle()
+                },
                 self.updater_stop.clone(),
             );
         }

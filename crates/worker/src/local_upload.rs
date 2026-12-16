@@ -1203,6 +1203,17 @@ impl LocalUploads {
         }
     }
 
+    /// No upload of «Subir» is running, waiting for its turn or paused: an
+    /// automatic update may restart the app without losing progress.
+    pub fn is_idle(&self) -> bool {
+        !self
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.active() || e.task_running)
+    }
+
     pub async fn wait_idle(&self, timeout: Duration) -> bool {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
@@ -1429,6 +1440,36 @@ mod persistence_tests {
             created_at: 1,
             finished_at: None,
         }
+    }
+
+    #[test]
+    fn updates_wait_for_uploads_in_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("movie.mkv");
+        let job = queued_job(&path);
+        let uploads = LocalUploads::default();
+        assert!(uploads.is_idle());
+        for state in [LocalUploadState::Queued, LocalUploadState::Running] {
+            uploads
+                .entries
+                .lock()
+                .unwrap()
+                .push(LocalUploads::entry_from(
+                    job.clone(),
+                    view(&job, state),
+                    None,
+                ));
+            assert!(!uploads.is_idle(), "{state:?} upload must hold the update");
+            uploads.entries.lock().unwrap().clear();
+        }
+        // A finished entry whose task has not settled yet still holds it.
+        let mut settling =
+            LocalUploads::entry_from(job.clone(), view(&job, LocalUploadState::Done), None);
+        settling.task_running = true;
+        uploads.entries.lock().unwrap().push(settling);
+        assert!(!uploads.is_idle());
+        uploads.entries.lock().unwrap()[0].task_running = false;
+        assert!(uploads.is_idle());
     }
 
     #[test]
