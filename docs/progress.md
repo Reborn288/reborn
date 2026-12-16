@@ -49,6 +49,14 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > `reborn-cli --test rescue`); **pendiente** validarlo contra proveedores
 > Usenet reales.
 
+> **La auto‑actualización espera a las subidas de «Subir» (2026-12-17)** —
+> **Implementado**: el reinicio automático tras una actualización ya esperaba
+> a que el bucle del coordinador terminara su trabajo; ahora también espera a
+> que no quede ninguna subida de «Subir» en cola, en marcha o en pausa (antes
+> se reiniciaba a media subida si el bucle del coordinador no estaba activo).
+> La actualización pedida a mano con el botón sigue reiniciando al momento.
+> Probado con pruebas unitarias; **pendiente** verlo en una actualización real.
+
 > **Las cuentas de subida nunca descargan (2026-12-17)** — **Implementado**:
 > los artículos de un NZB («Subir» desde NZB, trabajos NZB del coordinador y
 > `reborn rescue --from`) solo se leen con cuentas activas de rol Descarga o
