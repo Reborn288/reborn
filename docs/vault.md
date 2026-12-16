@@ -34,7 +34,8 @@ admitidos antes de escalar.
 ## Coordinador y workers
 
 El coordinador asignará lotes a workers de confianza con capacidad de bóveda
-anunciada y llevará el estado de cada lote. El worker descargará los artículos
+anunciada y llevará el estado de cada lote. Los colaboradores podrán ofrecer
+capacidad de backup desde la herramienta. El worker descargará los artículos
 del NZB, comprobará sus segmentos y contrastará el hash del fichero cuando exista
 una referencia fiable. Los originales incompletos o corruptos quedarán marcados
 para revisión o reintento. El worker cifrará el flujo, generará PAR2 y publicará
@@ -50,31 +51,59 @@ los IDs. Si necesita regenerarlos, asigna una generación nueva con claves e IDs
 nuevos. El coordinador debe poder recuperarse de una caída entre publicación y
 confirmación, y seguir admitiendo workers sin soporte para la bóveda.
 
+## Pestaña Backup Usenet
+
+Añadir una pestaña **Backup Usenet** en la herramienta de subida. Reutilizar el
+flujo de la subida colaborativa para el reparto de trabajos, la cola, el estado
+de los workers y las métricas de grupo.
+
+- Mostrar el estado general, los bytes de origen cubiertos por lotes
+  confirmados en Newshosting frente al total previsto y los lotes pendientes,
+  activos, en espera de propagación, verificados o con errores.
+- Mostrar el caudal agregado de descarga y de subida por separado, los workers
+  activos y la fase de cada trabajo. Calcular el caudal de grupo con informes
+  recientes de los workers y contar cada lote una sola vez en el progreso de
+  la copia, aunque se reintente.
+- El propietario podrá iniciar y pausar la cola de backup. Cada colaborador
+  podrá consultar y pausar su aportación. La vista operativa usa identificadores,
+  fases, métricas y errores redactados. El índice con rutas y hashes de los
+  ficheros se abre desde el entorno de restauración del propietario.
+
 ## Claves y material de recuperación
 
-- Generar una clave maestra aleatoria. Argon2id deriva la clave que la protege a
-  partir de una frase de al menos ocho palabras elegidas al azar y, si se
-  configura, un fichero de clave. Usar una sal aleatoria de 128 bits. Elegir
-  memoria, pases y paralelismo al crear la bóveda según el hardware previsto
-  para recuperar, y guardar dichos parámetros con la versión del formato.
-  Cambiar la frase o el coste de Argon2id implica volver a proteger la clave
-  maestra, sin recifrar los datos.
-- Derivar claves con HKDF y contextos separados para datos, paridad, localización,
-  manifiestos y deduplicación. Entregar a cada worker autorizado solo las subclaves
-  de su lote mediante un canal autenticado y cifrado. El coordinador conserva
-  referencias y estado. Para automatizar la asignación, un proceso de confianza
-  separado autorizará y entregará las subclaves y escribirá el manifiesto.
-  Mantener la frase y la clave maestra fuera de los workers y del coordinador.
-  Usar `reborn_core::Secret` y `reborn_core::redact` para impedir que las claves o
-  credenciales lleguen a logs o diagnósticos.
+- Generar el par de claves de la bóveda en el entorno de recuperación del
+  propietario. La **clave privada** quedará bajo su custodia. La herramienta
+  de subida, los workers y el coordinador recibirán únicamente la **clave
+  pública** de la bóveda. Verificar su huella al configurar cada worker para
+  impedir que un cambio en el servidor sustituya el destinatario. Autorizar
+  expresamente cualquier rotación de clave y conservar las claves privadas
+  que correspondan a volúmenes aún vigentes.
+- Cada worker generará una clave simétrica aleatoria por volumen y generación,
+  derivará con HKDF subclaves para datos, paridad y páginas del índice, y
+  protegerá la clave del volumen para la clave pública del propietario
+  mediante HPKE. El worker manejará la clave temporal en memoria y la
+  descartará tras sellar el volumen. Para reanudar, conservará los bytes
+  cifrados y el sobre de la clave. Los workers ven en claro los originales
+  de sus tareas durante el procesado. Si el requisito es que tampoco vean
+  esos originales ni manejen claves temporales, el cifrado tendrá que
+  ejecutarse en un equipo controlado por el propietario.
+- Argon2id protegerá la clave privada en el kit a partir de una frase de al
+  menos ocho palabras elegidas al azar y, si se configura, un fichero de
+  clave. Usar una sal aleatoria de 128 bits. Elegir memoria, pases y
+  paralelismo según el hardware previsto para recuperar y guardar dichos
+  parámetros con la versión del formato. Para cambiar la frase o el coste
+  de Argon2id, volver a proteger la clave privada. Usar
+  `reborn_core::Secret` y `reborn_core::redact` para evitar que las claves
+  temporales o credenciales lleguen a logs o diagnósticos.
 - El kit incluirá el ID de bóveda, versión del formato, sal, parámetros de
-  Argon2id, clave maestra protegida e instrucciones y ubicación para recuperar el
+  Argon2id, clave privada protegida e instrucciones y ubicación para recuperar el
   último manifiesto confirmado. Si se usa fichero de clave, incluir su copia en
   el plan de custodia. Guardar la frase en dos sitios físicos separados. La
   custodia 2 de 3 con Shamir es opcional y debe probarse si se adopta. La
   restauración depende de conservar todo el material requerido.
 
-[RFC 9106 sobre Argon2id](https://www.rfc-editor.org/rfc/rfc9106.html)
+[RFC 9106 sobre Argon2id](https://www.rfc-editor.org/rfc/rfc9106.html) ·
+[RFC 9180 sobre HPKE](https://www.rfc-editor.org/rfc/rfc9180.html)
 
 ## Formato y publicación
 
@@ -85,8 +114,8 @@ confirmación, y seguir admitiendo workers sin soporte para la bóveda.
   unos 700 kB, con relleno en el último artículo cuando haga falta. El tamaño
   transmitido puede variar por el escapado de yEnc y las cabeceras.
 - Cifrar los datos con XChaCha20-Poly1305 en trozos autenticados de hasta
-  64 KiB. Derivar una clave por volumen y generación. Usar un contador único
-  por trozo bajo esa clave. Incluir en los datos autenticados adicionales la
+  64 KiB con la subclave de datos del volumen. Usar un contador único por
+  trozo bajo esa clave. Incluir en los datos autenticados adicionales la
   versión del formato, la identidad y generación del volumen, la posición y
   la longitud del trozo. Empaquetar trozos completos en los artículos para
   leer solo los que cubran el fichero solicitado cuando los datos estén íntegros.
@@ -99,11 +128,12 @@ confirmación, y seguir admitiendo workers sin soporte para la bóveda.
   recuperación. Replicar o proteger los metadatos PAR2 para evitar que dependan
   de un solo artículo. Recuperar un artículo perdido puede requerir otros
   artículos del mismo conjunto de paridad.
-- Derivar la parte izquierda del `Message-ID` mediante HMAC con el tipo de
-  artículo, la generación, el ID de volumen y la posición. Usar un dominio
-  válido común de la aplicación. Mantener nombres y asuntos opacos y aplicar
-  límites de envío a los grupos acordados. El cifrado protege el contenido y
-  el índice. Los proveedores siguen viendo metadatos de publicación, tiempos
+- Asignar IDs opacos con aleatoriedad criptográfica y guardar en el inventario
+  la correspondencia con el tipo de artículo, generación, volumen y posición.
+  Usar un dominio válido común de la aplicación para los `Message-ID`.
+  Mantener nombres y asuntos opacos y aplicar límites de envío a los grupos
+  acordados. El cifrado protege el contenido y el índice. Los proveedores
+  siguen viendo metadatos de publicación, tiempos
   y volúmenes de tráfico. Comprobar en el piloto que el ID publicado permite
   localizar y autenticar el cuerpo en Newshosting.
 
@@ -112,22 +142,39 @@ confirmación, y seguir admitiendo workers sin soporte para la bóveda.
 
 ## Índice, verificación y reparación
 
-El manifiesto será versionado, paginado, comprimido y autenticado mediante cifrado.
-Guardará rutas, tamaños, hashes e intervalos por fichero, junto con las
-referencias necesarias para localizar datos y paridad. La deduplicación usará
-HMAC del hash del contenido en los registros de coincidencias. Publicar las
-páginas y comprobar su disponibilidad antes de confirmar el manifiesto raíz.
+El manifiesto será versionado y paginado. Cada worker entregará páginas
+comprimidas y cifradas para el propietario con las rutas, tamaños, hashes e
+intervalos de su lote. El coordinador gestionará un inventario operativo con
+IDs de artículos, tamaños y huellas de los cuerpos cifrados. Inicialmente
+evitará duplicar trabajos por identidad de catálogo o NZB. La deduplicación
+por contenido entre lotes requerirá una decisión posterior sobre dónde
+calcular las coincidencias.
+
+El coordinador comprobará la disponibilidad de las páginas antes de confirmar
+un manifiesto raíz con las referencias y huellas de las páginas, los sobres
+de claves y la ubicación de un inventario paginado de artículos. Los
+intervalos del índice cifrado se resolverán contra ese inventario, sin
+depender de la base de datos viva del coordinador. Autenticar las entregas de
+los workers con sus credenciales operativas y firmar el manifiesto raíz con
+una clave operativa del coordinador. La firma de publicación y la clave privada
+de restauración cubren funciones distintas. Incluir en el kit la referencia de confianza
+para verificar esa firma y comprobar la generación desde la copia externa.
 Guardar la referencia a la última generación confirmada, el manifiesto raíz y
 sus páginas en el homeserver y en una copia independiente de recuperación fuera
 de Usenet. En Usenet, usar tres réplicas como objetivo inicial. Una búsqueda de
 generaciones por saltos y con margen queda como recurso auxiliar y debe indicar
 la generación hallada y que su actualidad es incierta.
 
-Repartir los `STAT` en barridos rotativos y descargar muestras con verificación
-criptográfica del cuerpo. Incluso a 1.000 consultas por segundo, el barrido
-completo tardaría 18–19 días. Distinguir retrasos de propagación, fallos
+Repartir los `STAT` en barridos rotativos y verificar muestras contra las
+huellas de los cuerpos cifrados. El propietario podrá además descifrar
+muestras y verificar la autenticidad y los hashes del contenido original.
+Incluso a 1.000 consultas por segundo, el barrido completo tardaría 18–19 días.
+Distinguir retrasos de propagación, fallos
 transitorios, ausencias confirmadas y cuerpos corruptos. Intentar recuperar los
-bytes cifrados exactos desde el material de reintento o mediante PAR2.
+bytes cifrados exactos desde el material de reintento. Los workers podrán
+republicar esa copia cifrada. La reconstrucción con la paridad cifrada se
+hará en el entorno del propietario, que podrá entregar el cuerpo reparado
+ya cifrado para que un worker lo publique.
 Republicar con el mismo ID solo si la ruta admite ese rescate, y comprobar en
 Newshosting el cuerpo restaurado. Si la ruta rechaza el ID, publicar el
 reemplazo con IDs nuevos y actualizar el manifiesto de forma atómica.
@@ -145,19 +192,20 @@ probar la interoperabilidad con conjuntos estándar. Reutilizar de
 apliquen. La republicación con el ID original sigue pendiente de validación
 real. Coordinar con [el repositorio del coordinador](https://github.com/Reborn288/reborn-coordinator)
 los cambios compatibles de protocolo. Los comandos propuestos son
-`reborn vault init | sync | ls | verify | repair | restore`. Evaluar
-`chacha20poly1305`, `argon2`, `hkdf` y `hmac` y comprobar las dependencias con
-`cargo deny check`.
+`reborn vault init | sync | ls | verify | repair | restore`. Las operaciones
+que abren el material privado se ejecutarán en el entorno de recuperación
+del propietario. Evaluar `chacha20poly1305`, `argon2`, `hkdf` y una
+implementación de HPKE, y comprobar las dependencias con `cargo deny check`.
 
 ## Fases de prueba y criterios de aceptación
 
 | Fase | Criterios de aceptación |
 | --- | --- |
-| 1. Especificación y vectores | Fijar formato, límites, gestión de claves, nonces, AAD, IDs, empaquetado PAR2 y confirmación de generaciones. Obtener vectores reproducibles para claves, IDs, trozos, paridad y manifiestos. |
-| 2. Ida y vuelta local sin red | Cifrar, empaquetar y restaurar ficheros vacíos, pequeños y repartidos entre volúmenes. Verificar los hashes y el acceso parcial. Rechazar claves erróneas y bloques movidos o alterados. Recuperar dentro del presupuesto de paridad con pérdidas dispersas, consecutivas y mixtas de datos y paridad. Medir RAM, disco temporal y velocidad. |
-| 3. Integración con mocks | Usar `MockNntp` y `coordinator_mock` para simular los dos proveedores, propagación tardía, IDs duplicados, publicación aceptada con respuesta perdida y caída o reasignación de workers. Comprobar que los reintentos conservan bytes e IDs, que se publica el reemplazo si falla el rescate con el mismo ID y que un hueco antiguo del manifiesto no impide restaurar la generación confirmada. |
+| 1. Especificación y vectores | Fijar formato, límites, sobres HPKE, nonces, AAD, IDs, empaquetado PAR2 y confirmación de generaciones. Obtener vectores reproducibles para claves, IDs, trozos, paridad y manifiestos. |
+| 2. Ida y vuelta local sin red | Cifrar con la clave pública y restaurar únicamente con la clave privada correspondiente. Rechazar la sustitución de la clave pública y los bloques alterados. Verificar los hashes y el acceso parcial a ficheros vacíos, pequeños o repartidos. Recuperar dentro del presupuesto de paridad con pérdidas dispersas, consecutivas y mixtas. Medir RAM, disco temporal y velocidad. |
+| 3. Integración con mocks | Probar con `MockNntp` y `coordinator_mock` que los workers completan la copia con la clave pública y que el coordinador confirma lotes con páginas cifradas. Simular retrasos, respuestas perdidas, IDs duplicados, huecos del historial y reasignaciones. Verificar los reintentos con bytes e IDs idénticos y la publicación de un reemplazo si el proveedor rechaza el ID anterior. Revisar la pestaña con `VITE_MOCK=1`, incluida la velocidad agregada y el progreso sin doble conteo. |
 | 4. Piloto real de unos 10 GB | Requiere autorización expresa. Usar datos sintéticos, la cuenta dedicada de ViperNews y Newshosting para lectura. Medir caudal, cobertura, latencia de propagación, conservación de IDs y disponibilidad al cabo de varias semanas. Restaurar desde una máquina limpia, con el coordinador apagado, un hueco en el historial y pérdidas de datos y paridad inducidas desde el cliente de prueba. |
-| 5. Carga inicial e incremental | Requiere autorización expresa para las publicaciones y resultados aceptables del piloto. Priorizar datos irremplazables y lotes cuya fuente esté en riesgo. Ampliar por etapas según caudal y pérdidas observadas. Probar reanudación, deduplicación, plazos de cierre incremental y restauraciones parciales antes de aumentar el volumen. |
+| 5. Carga inicial e incremental | Requiere autorización expresa para las publicaciones y resultados aceptables del piloto. Priorizar datos irremplazables y lotes cuya fuente esté en riesgo. Ampliar por etapas según caudal y pérdidas observadas. Probar reanudación, prevención de trabajos duplicados, plazos de cierre incremental y restauraciones parciales antes de aumentar el volumen. |
 | 6. Operación programada | Medir cobertura y retraso del barrido, proporción de reparación exitosa y tiempo real de restauración. Repetir simulacros periódicos y verificar la copia externa del catálogo, el manifiesto y el kit de recuperación. |
 
 Registrar cada fase según la evidencia obtenida en
