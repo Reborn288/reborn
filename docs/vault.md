@@ -1,6 +1,7 @@
 # Bóveda cifrada de Reborn
 
-**Estado:** propuesta de diseño. Implementación, pruebas y piloto pendientes.
+**Estado:** propuesta de diseño con un prototipo local probado en disco.
+La implementación en Reborn y el piloto en Usenet siguen pendientes.
 
 ## Alcance e hipótesis
 
@@ -319,6 +320,27 @@ implementación de HPKE. Comprobar la compatibilidad con las versiones de
 Registrar cada fase según la evidencia obtenida en
 [`docs/progress.md`](progress.md). Las pruebas locales y simuladas preceden a
 cualquier publicación real.
+
+### Resultado de la primera prueba local
+
+El 16 de diciembre de 2026 se ejecutó un prototipo temporal con datos
+sintéticos. El lote contenía cuatro ficheros de **25.167.000 bytes** en total,
+incluido un fichero vacío y otro repartido entre dos volúmenes. Se cifró con
+XChaCha20-Poly1305 y se protegieron las claves de volumen y de paridad con
+sobres HPKE separados. El codificador PAR2 de Reborn generó seis bloques de
+paridad para cuarenta bloques de datos. Se usó `par2cmdline` 0.8.1 como
+decodificador de referencia.
+
+| Comprobación local | Resultado |
+| --- | --- |
+| Dos bloques de datos y uno de paridad ausentes en el primer volumen | Los dos bloques de datos se reconstruyeron byte a byte con los dos bloques de paridad restantes. |
+| Dos bloques de datos consecutivos ausentes en el segundo volumen | Ambos bloques de datos se reconstruyeron byte a byte. |
+| Acceso del proceso de reparación | Solo recibió la subclave de paridad de cada conjunto. Se rechazó el intento de abrir los datos y el índice privado con esa subclave. |
+| Cuatro bloques de datos ausentes con tres de paridad | El conjunto se clasificó como degradado. |
+| Restauración con el kit protegido por Argon2id y la frase de prueba | Los cuatro ficheros coincidieron con los originales byte a byte y por SHA-256. |
+
+El ensayo se ejecutó íntegramente en disco. La evidencia corresponde al
+prototipo y al decodificador de referencia, dentro del alcance de la fase 2.
 
 ### Formato mínimo para empezar en disco
 
