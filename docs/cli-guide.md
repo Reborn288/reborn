@@ -36,9 +36,11 @@ Opciones útiles de `setup usenet`:
 |---|---|---|
 | `--port` | `563` | Puerto (TLS) |
 | `--group` | `alt.binaries.flowed` | Grupo en el que puedes publicar |
-| `--connections` | `8` | Conexiones que permite tu cuenta |
-| `--usage-percent` | `75` | Parte de esas conexiones que usará reborn |
+| `--connections` | `8` | Límite de conexiones que usará Reborn para esta cuenta |
 | `--name` | `main` | Nombre del perfil (puedes tener varios) |
+
+Desde v0.1.36, Reborn aplica la cifra de `--connections` también a los perfiles
+guardados con el ajuste anterior de porcentaje.
 
 `reborn check` comprueba AllDebrid y Usenet **sin publicar nada** e indica si
 el servidor permite publicar.

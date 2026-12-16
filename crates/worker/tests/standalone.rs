@@ -34,7 +34,6 @@ async fn env(schedule: schedule::SchedulePolicy) -> Env {
         tls: false,
         username: Some("user".into()),
         max_connections: 3,
-        usage_percent: 100,
         newsgroups: vec!["alt.binaries.test".into()],
         segment_size: ByteSize(100_000),
         ca_pem: None,

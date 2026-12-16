@@ -160,7 +160,6 @@ async fn cli_joins_with_existing_environment_worker_token_and_runs_without_worke
             tls: false,
             username: None,
             max_connections: 1,
-            usage_percent: 100,
             newsgroups: vec!["alt.binaries.test".into()],
             segment_size: ByteSize(700_000),
             ca_pem: None,

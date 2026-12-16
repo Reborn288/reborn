@@ -38,10 +38,10 @@ export function installMocks() {
   const cfg: WorkerConfig = {
     version: 1, language: "es",
     usenet_profiles: joined
-      ? [{ name: "destino", host: "news.vipernews.com", port: 563, tls: true, username: "demo", max_connections: 40, usage_percent: 75, newsgroups: ["alt.binaries.flowed"], segment_size: 716800, ca_pem: null, role: "upload" },
-         { name: "subida2", host: "news.newshosting.com", port: 563, tls: true, username: "demo3", max_connections: 30, usage_percent: 50, newsgroups: ["alt.binaries.flowed"], segment_size: 716800, ca_pem: null, role: "both" },
-         { name: "origen", host: "news.usenetexpress.com", port: 563, tls: true, username: "demo4", max_connections: 20, usage_percent: 50, newsgroups: [], segment_size: 716800, ca_pem: null, role: "download" },
-         { name: "comprobador", host: "news.eweka.nl", port: 563, tls: true, username: "demo2", max_connections: 20, usage_percent: 50, newsgroups: [], segment_size: 716800, ca_pem: null, role: "checker" }]
+      ? [{ name: "destino", host: "news.vipernews.com", port: 563, tls: true, username: "demo", max_connections: 40, newsgroups: ["alt.binaries.flowed"], segment_size: 716800, ca_pem: null, role: "upload" },
+         { name: "subida2", host: "news.newshosting.com", port: 563, tls: true, username: "demo3", max_connections: 30, newsgroups: ["alt.binaries.flowed"], segment_size: 716800, ca_pem: null, role: "both" },
+         { name: "origen", host: "news.usenetexpress.com", port: 563, tls: true, username: "demo4", max_connections: 20, newsgroups: [], segment_size: 716800, ca_pem: null, role: "download" },
+         { name: "comprobador", host: "news.eweka.nl", port: 563, tls: true, username: "demo2", max_connections: 20, newsgroups: [], segment_size: 716800, ca_pem: null, role: "checker" }]
       : [],
     active_usenet_profile: joined ? "destino" : null,
     limits: { download: 0, upload: 0, buffer_budget: 67108864, max_concurrent_jobs: 1 },
@@ -74,7 +74,8 @@ export function installMocks() {
         const active = running && destination && !paused && (!forced || (forced === "cap" && sinceReset === 0));
         // per-account split of what is posted (by connections, with drift)
         const posters = enabled.filter((p) => roleUploads(p.role));
-        const conns = (p: (typeof profiles)[number]) => Math.max(1, Math.floor((p.max_connections * p.usage_percent) / 100));
+        const conns = (p: (typeof profiles)[number]) => p.max_connections;
+        const postingConnections = posters.reduce((total, account) => total + conns(account), 0);
         if (active) {
           const step = 38e6 * 2 + Math.sin(el) * 3e6;
           const weights = posters.map((p, i) => conns(p) * (1 + 0.25 * Math.sin(el / 3 + i * 2)));
@@ -89,13 +90,13 @@ export function installMocks() {
           upload_from_link: sourceOk, upload_from_nzb: destination,
           keyring_available: true, coordinator_url: joined ? coordUrl : null, default_coordinator_url: "https://coord.example",
           worker_running: running && destination, worker_error: forced === "problem" ? "worker: usenet: authentication failed (481): Authentication failed" : null,
-          worker_job: active ? { total_bytes: total, total_segments: 6556, bytes_downloaded: 0, bytes_uploaded: 0, bytes_confirmed: Math.min(total, 1.9e9 + el * 76e6), segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: 30 } : null,
+          worker_job: active ? { total_bytes: total, total_segments: 6556, bytes_downloaded: 0, bytes_uploaded: 0, bytes_confirmed: Math.min(total, 1.9e9 + el * 76e6), segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: postingConnections } : null,
           current_file: active ? "Sintel.2010.2160p.mkv" : null,
           availability: availability(),
           usage: { downloaded_today: 31.2e9, uploaded_today: 32.9e9 + up, active_secs_today: 3600, break_until: null, manual_pause: paused, uploaded_since_reset: sinceReset + up },
           language: cfg.language, setup_complete: joined && sourceOk && destination,
           bytes_down_total: down, bytes_up_total: up,
-          connections_open: active ? 30 : 0, connections_max: 30,
+          connections_open: active ? postingConnections : 0, connections_max: postingConnections,
           app_version: "0.1.35", update_available: null, update_required_version: null,
           checker_profile: checkerProfile?.name ?? null,
           usenet_accounts: profiles.map((p) => ({

@@ -331,9 +331,9 @@ enum Setup {
         /// Connections your account allows.
         #[arg(long, default_value_t = 8)]
         connections: usize,
-        /// Share of those connections reborn may use, in percent.
-        #[arg(long, default_value_t = reborn_worker::config::DEFAULT_USAGE_PERCENT)]
-        usage_percent: u8,
+        /// Accepted for compatibility with existing scripts.
+        #[arg(long, hide = true)]
+        _usage_percent: Option<u8>,
         #[arg(long, default_value = "700 KiB")]
         segment_size: ByteSize,
         /// Account use. A checker only verifies replicas on Omicron.
@@ -503,7 +503,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     user,
                     group,
                     connections,
-                    usage_percent,
+                    _usage_percent: _,
                     segment_size,
                     role,
                 },
@@ -518,7 +518,6 @@ async fn run(cli: Cli) -> Result<(), String> {
                 tls: !no_tls,
                 username: user.clone(),
                 max_connections: connections,
-                usage_percent,
                 newsgroups: if checker { vec![] } else { vec![group] },
                 segment_size,
                 ca_pem: None,

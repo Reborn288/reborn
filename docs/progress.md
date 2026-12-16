@@ -429,6 +429,12 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > LZMA2 simula ambas clases de enlaces y verifica el SHA-256 tras la subida a MockNntp.
 > UI comprobada con `VITE_MOCK=1`. Falta validar con servicios reales y añadir la vía NZB.
 
+> **Conexiones Usenet configuradas (2026-12-16)** — **Implementado y simulado**.
+> La app y la CLI aplican el número de conexiones de cada cuenta de subida o
+> descarga. Al cargar perfiles anteriores se aplica ese mismo número aunque
+> incluyan `usage_percent`. Se mantiene el reparto del tope entre trabajos que
+> comparten una cuenta.
+
 > **«Subir» desde RAR en volúmenes y archivos partidos (2026-12-15)** — **Implementado y
 > simulado; sin validar con servicios reales**: los `.partNN.rar`, `.rar`+`.rNN` y `.001`…
 > de un NZB, de un enlace de AllDebrid o del disco (al añadir archivos o carpetas) se abren

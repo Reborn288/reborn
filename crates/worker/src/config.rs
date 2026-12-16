@@ -17,11 +17,6 @@ pub struct UsenetProfile {
     pub username: Option<String>,
     /// Connections the account allows (what the provider sells).
     pub max_connections: usize,
-    /// Share of `max_connections` this app may use, in percent (default 75):
-    /// leaves room for the user's own downloader and for sessions the
-    /// provider has not expired yet. Older configs without it use 100 %.
-    #[serde(default = "full_usage")]
-    pub usage_percent: u8,
     pub newsgroups: Vec<String>,
     pub segment_size: ByteSize,
     /// Private CA (PEM) for self-hosted servers; validation stays on.
@@ -46,10 +41,6 @@ fn default_enabled() -> bool {
 }
 fn is_enabled(enabled: &bool) -> bool {
     *enabled
-}
-
-fn full_usage() -> u8 {
-    100
 }
 
 /// What a Usenet account is used for.
@@ -78,14 +69,10 @@ impl UsenetRole {
 /// Transfer accounts a worker may configure, in addition to one checker.
 pub const MAX_USENET_PROFILES: usize = 5;
 
-/// Default share of an account's connections the app uses.
-pub const DEFAULT_USAGE_PERCENT: u8 = 75;
-
 impl UsenetProfile {
-    /// Connections the app actually opens: `max_connections × usage_percent`,
-    /// rounded down, at least 1.
+    /// Connections configured for the account.
     pub fn connections(&self) -> usize {
-        (self.max_connections * usize::from(self.usage_percent.min(100)) / 100).max(1)
+        self.max_connections
     }
 
     /// Same Usenet account (server and user), whatever the profile names.
@@ -468,12 +455,6 @@ impl WorkerConfig {
             if p.max_connections == 0 || p.max_connections > 100 {
                 return inv(format!("profile '{}': connections must be 1-100", p.name));
             }
-            if p.usage_percent == 0 || p.usage_percent > 100 {
-                return inv(format!(
-                    "profile '{}': the share of connections must be 1-100 %",
-                    p.name
-                ));
-            }
             // Read-only accounts never post: no newsgroup needed.
             let uploads = self.role_of(p).is_some_and(UsenetRole::uploads);
             if (uploads && p.newsgroups.is_empty())
@@ -616,7 +597,6 @@ mod tests {
             tls: true,
             username: Some("u".into()),
             max_connections: 8,
-            usage_percent: 100,
             newsgroups: vec!["alt.binaries.test".into()],
             segment_size: ByteSize(716_800),
             ca_pem: None,
@@ -626,15 +606,13 @@ mod tests {
     }
 
     #[test]
-    fn connections_use_the_configured_share_of_the_account() {
+    fn connections_use_the_full_configured_account_count() {
         let mut p = profile();
         p.max_connections = 40;
-        p.usage_percent = 75;
-        assert_eq!(p.connections(), 30);
+        assert_eq!(p.connections(), 40);
         p.max_connections = 1;
         assert_eq!(p.connections(), 1, "never zero");
         p.max_connections = 10;
-        p.usage_percent = 100;
         assert_eq!(p.connections(), 10);
     }
 
@@ -644,17 +622,19 @@ mod tests {
         c.usenet_profiles.push(profile());
         c.active_usenet_profile = Some("main".into());
         let mut json = serde_json::to_value(&c).unwrap();
-        json["usenet_profiles"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("usage_percent");
+        json["usenet_profiles"][0]["usage_percent"] = 25.into();
         json.as_object_mut().unwrap().remove("source");
         json.as_object_mut()
             .unwrap()
             .remove("source_usenet_profile");
         let old: WorkerConfig = serde_json::from_value(json).unwrap();
-        assert_eq!(old.usenet_profiles[0].usage_percent, 100);
         assert_eq!(old.usenet_profiles[0].connections(), 8);
+        let serialized = serde_json::to_value(&old).unwrap();
+        assert!(
+            serialized["usenet_profiles"][0]
+                .get("usage_percent")
+                .is_none()
+        );
         assert!(old.accepts_hoster_links() && old.accepts_nzb_links());
         assert_eq!(old.source_profile().unwrap().name, "main");
         assert!(old.usenet_profiles[0].enabled);

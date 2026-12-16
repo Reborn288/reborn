@@ -359,7 +359,6 @@ mod tests {
             tls: false,
             username: None,
             max_connections: 9,
-            usage_percent: 100,
             newsgroups: vec!["alt.binaries.test".into()],
             segment_size: ByteSize(100_000),
             ca_pem: None,

@@ -33,7 +33,6 @@ fn profile(name: &str, port: u16, role: UsenetRole) -> UsenetProfile {
         tls: false,
         username: Some("user".into()),
         max_connections: 4,
-        usage_percent: 100,
         newsgroups: vec!["alt.binaries.test".into()],
         segment_size: ByteSize(700 * 1024),
         ca_pem: None,

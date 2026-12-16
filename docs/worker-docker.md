@@ -48,8 +48,8 @@ docker compose run --rm worker check
 ```
 
 `check` comprueba AllDebrid y Usenet **sin publicar nada**. Las dos líneas
-deben salir con ✓ antes de seguir. Otras opciones de `setup usenet` (puerto,
-grupo, porcentaje de conexiones) están en la
+deben salir con ✓ antes de seguir. Las opciones de puerto, grupo y límite de
+conexiones de `setup usenet` están en la
 [guía de la CLI](cli-guide.md#2-configuración-inicial).
 
 ## 4. Darte de alta en el coordinador

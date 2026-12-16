@@ -239,10 +239,8 @@ export interface UsenetProfile {
   port: number;
   tls: boolean;
   username: string | null;
-  /** Connections the account allows. */
+  /** Maximum connections Reborn uses for this account's transfers. */
   max_connections: number;
-  /** Share of them the app may use (1–100). */
-  usage_percent: number;
   newsgroups: string[];
   segment_size: number;
   ca_pem?: string | null;
@@ -321,11 +319,9 @@ export const ipc = {
 export const PROFILE = { source: "origen", destination: "destino", checker: "comprobador" } as const;
 export const DEFAULT_GROUP = "alt.binaries.flowed";
 export const DEFAULT_SEGMENT = 716800;
-export const DEFAULT_PERCENT = 75;
-
-/** Connections the app opens for an account (same rule as the backend). */
-export function effectiveConnections(max: number, percent: number): number {
-  return Math.max(1, Math.floor((Math.max(0, max) * Math.min(100, Math.max(0, percent))) / 100));
+/** Normalize the form value to the range accepted by the worker. */
+export function effectiveConnections(max: number): number {
+  return Math.max(1, Math.min(100, Math.round(max || 1)));
 }
 
 /**

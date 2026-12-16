@@ -115,7 +115,7 @@ export function UsenetAccounts({
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">{accountName}</span>
                     <span className={`block text-xs ${missing ? "text-amber-600 dark:text-amber-400" : "text-muted"}`}>
-                      {!a.enabled ? t("accounts.disabled") : missing ? t("accounts.missing") : t("accounts.summary", { user: a.draft.user, n: Math.min(connectionLimit ?? Infinity, effectiveConnections(a.draft.conns, a.draft.percent)) })}
+                      {!a.enabled ? t("accounts.disabled") : missing ? t("accounts.missing") : t("accounts.summary", { user: a.draft.user, n: Math.min(connectionLimit ?? Infinity, effectiveConnections(a.draft.conns)) })}
                     </span>
                   </span>
                 </button>
@@ -140,7 +140,7 @@ export function UsenetAccounts({
             </div>
             {a.open && (
               <div className="fade-in space-y-3 border-t border-line p-3">
-                <UsenetForm value={a.draft} onChange={(draft) => set(a.name, { draft })} passKept={a.kept} showGroup={roleUploads(a.role)} hidePassword={headless} connectionLimit={connectionLimit} />
+                <UsenetForm value={a.draft} onChange={(draft) => set(a.name, { draft })} passKept={a.kept} showGroup={roleUploads(a.role)} hidePassword={headless} />
                 {headless && onRecheck && <EnvSecretHelp name={`REBORN_USENET_${a.name.replaceAll("-", "_").toUpperCase()}_PASSWORD_FILE`} onRecheck={onRecheck} />}
                 <div className="flex justify-end gap-2">
                   {(dedicated || transferCount > 1) && (

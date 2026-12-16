@@ -29,7 +29,6 @@ const es = {
   usenet: {
     host: "Servidor", hostPh: "news.proveedor.com", user: "Usuario", pass: "Contraseña", passKept: "Guardada · escribe para cambiarla",
     accountConns: "Conexiones de tu cuenta", accountConnsHint: "Las que incluye tu plan.",
-    usage: "Usar como mucho", usageResult: "{{n}} conexiones", usageHint: "Deja margen para otros programas y para que tu proveedor no te limite.",
     more: "Más opciones", port: "Puerto", tls: "Conexión cifrada (TLS)", tlsHint: "Recomendado. Sin TLS sólo se permite en tu propio equipo.",
     group: "Grupo donde publicar", segment: "Tamaño de cada parte (KB)",
   },
@@ -164,7 +163,7 @@ const es = {
     alldebridKey: "La clave de AllDebrid no es válida. Cópiala de nuevo desde alldebrid.com.",
     nickRequired: "Para colaborar necesitas un apodo. Ponlo en Ajustes.",
     alldebridPremium: "Tu cuenta de AllDebrid no es premium o ha caducado.",
-    tooManyConnections: "Tu proveedor dice que hay demasiadas conexiones abiertas. Baja el porcentaje o espera unos minutos.",
+    tooManyConnections: "Tu proveedor dice que hay demasiadas conexiones abiertas. Reduce el número de conexiones o espera unos minutos.",
     cannotPost: "Esta cuenta de Usenet no tiene permiso para publicar.",
     usenetLogin: "Usuario o contraseña de Usenet incorrectos.",
     token: "El token no es válido o ya no está activo. Pide uno nuevo.",
@@ -406,7 +405,6 @@ const en: typeof es = {
   usenet: {
     host: "Server", hostPh: "news.provider.com", user: "Username", pass: "Password", passKept: "Saved · type to change it",
     accountConns: "Connections in your plan", accountConnsHint: "As sold by your provider.",
-    usage: "Use at most", usageResult: "{{n}} connections", usageHint: "Leaves room for other apps and keeps your provider happy.",
     more: "More options", port: "Port", tls: "Encrypted connection (TLS)", tlsHint: "Recommended. Without TLS only your own computer is allowed.",
     group: "Newsgroup to post to", segment: "Part size (KB)",
   },
@@ -541,7 +539,7 @@ const en: typeof es = {
     alldebridKey: "The AllDebrid key is not valid. Copy it again from alldebrid.com.",
     nickRequired: "You need a nickname to collaborate. Set it in Settings.",
     alldebridPremium: "Your AllDebrid account is not premium or has expired.",
-    tooManyConnections: "Your provider says too many connections are open. Lower the percentage or wait a few minutes.",
+    tooManyConnections: "Your provider says too many connections are open. Lower the number of connections or wait a few minutes.",
     cannotPost: "This Usenet account is not allowed to post.",
     usenetLogin: "Wrong Usenet username or password.",
     token: "The token is not valid or no longer active. Ask for a new one.",
