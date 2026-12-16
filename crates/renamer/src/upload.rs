@@ -252,7 +252,7 @@ pub async fn add_link(
     let (active, control) = if let Some(download) = download.filter(|_| allow_download) {
         let (active, token) = active_download.begin(download.id)?;
         let on_progress = download.on_progress;
-        let control = DirectDownloadControl::new(token, move |progress| on_progress(progress));
+        let control = DirectDownloadControl::new(token, on_progress);
         (Some(active), control)
     } else {
         (None, DirectDownloadControl::default())

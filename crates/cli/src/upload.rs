@@ -726,24 +726,26 @@ mod tests {
             .session
             .set("media_renamer.tmdb_api_key", &Secret::new(MOCK_TMDB_KEY))
             .unwrap();
-        let mut config = WorkerConfig::default();
-        config.usenet_profiles = vec![UsenetProfile {
-            name: "destino".into(),
-            host: "127.0.0.1".into(),
-            port: nntp.addr.port(),
-            tls: false,
-            username: Some("user".into()),
-            max_connections: 2,
-            newsgroups: vec!["alt.binaries.test".into()],
-            segment_size: ByteSize(16_384),
-            ca_pem: None,
-            role: None,
-            enabled: true,
-        }];
-        config.active_usenet_profile = Some("destino".into());
+        let mut config = WorkerConfig {
+            usenet_profiles: vec![UsenetProfile {
+                name: "destino".into(),
+                host: "127.0.0.1".into(),
+                port: nntp.addr.port(),
+                tls: false,
+                username: Some("user".into()),
+                max_connections: 2,
+                newsgroups: vec!["alt.binaries.test".into()],
+                segment_size: ByteSize(16_384),
+                ca_pem: None,
+                role: None,
+                enabled: true,
+            }],
+            active_usenet_profile: Some("destino".into()),
+            output_dir: Some(temp.join("salida")),
+            ..WorkerConfig::default()
+        };
         config.limits.buffer_budget = ByteSize(4 * 1024 * 1024);
         config.limits.upload = ByteRate::UNLIMITED;
-        config.output_dir = Some(temp.join("salida"));
         config.coordinator.enabled = false;
         let mut ctx = WorkerContext::open(Paths::under(temp), config, secrets.clone()).unwrap();
         ctx.overrides.policy = NetPolicy::LOCAL_TESTING;

@@ -310,7 +310,7 @@ Telegram (necesitas tu `api_id` y `api_hash` de https://my.telegram.org):
 
 ```sh
 reborn telegram set-api 1234567 --api-hash-file ~/tg-api-hash
-reborn telegram login            # QR en la terminal; --phone para usar el teléfono
+reborn telegram login            # QR en la terminal; o --phone +34600000000
 reborn telegram search "alien 1979"
 reborn upload --telegram "alien 1979" --pick 1,3
 reborn telegram logout
