@@ -1,7 +1,8 @@
 # Bóveda cifrada de Reborn
 
-**Estado:** propuesta de diseño con un prototipo local probado en disco.
-La implementación en Reborn y el piloto en Usenet siguen pendientes.
+**Estado:** propuesta de diseño. El prototipo se probó en disco y con
+servidores simulados. La implementación en Reborn y el piloto en Usenet
+siguen pendientes.
 
 ## Alcance e hipótesis
 
@@ -363,6 +364,10 @@ paridad, primero dentro del presupuesto y después con suficientes
 pérdidas para que el conjunto sea irrecuperable. En ese segundo caso,
 el lote pasa a degradado y la reparación no se confirma.
 
+Para reconstruir un volumen, ordenar los slices por su posición numérica
+explícita. El orden de serialización de las entradas del inventario puede
+cambiar al cifrar, exportar o volver a leer sus páginas.
+
 ### Dos pruebas de restauración desde cero
 
 Ejecutar cada prueba en una máquina limpia, con el kit, la frase y acceso
@@ -401,6 +406,29 @@ lote una sola vez en el progreso de grupo. La generación anterior debe
 poder restaurarse mientras se completa la nueva. Si la referencia externa
 ya apuntaba a la nueva revisión antes del corte, la reanudación debe
 reconocerla sin duplicar la confirmación.
+
+### Resultado de la simulación con servidores locales
+
+El 16 de diciembre de 2026 se ejecutó el prototipo con dos instancias de
+`MockNntp`, una de publicación y otra de lectura, y `CoordinatorMock`.
+Se usaron los mismos cuatro ficheros sintéticos de la prueba local, con
+dos workers lógicos y dos lotes.
+
+| Comprobación simulada | Resultado |
+| --- | --- |
+| Reparto y reintento | Los workers reclamaron lotes distintos. Tras el corte, el prototipo reencoló explícitamente el lote interrumpido en el mock. La nueva asignación usó otra concesión y el coordinador rechazó la confirmación anterior. |
+| Publicación y propagación | Tras aceptar un artículo y perder la respuesta, el prototipo encontró el mismo ID y cuerpo en el servidor de publicación. Esperó a que el lector tuviera el artículo y sus metadatos. Los dos lotes se confirmaron una sola vez. |
+| Cortes al confirmar | Se interrumpió la preparación de la copia externa, la actualización de su referencia tras publicar la raíz y el registro en el coordinador. La revisión anterior se pudo restaurar antes de confirmar la nueva. La reanudación conservó el progreso sin duplicarlo. |
+| Restauración con copia externa | Un proceso nuevo abrió directamente el manifiesto externo con el coordinador apagado y las réplicas raíz retiradas del lector. Reconstruyó dos bloques de datos con PAR2 aunque faltaba un bloque de paridad, y restauró los cuatro archivos con los SHA-256 originales. |
+| Restauración de emergencia | Otro proceso usó el kit, la frase y el lector NNTP local. Encontró la revisión 43 por una réplica alternativa, pese al hueco de la 42 y a una 44 incompleta. Recuperó los mismos cuatro archivos y dio un error explícito al retirar todas las revisiones recuperables del intervalo. |
+
+El primer intento de restauración del prototipo detectó que un inventario
+serializado por orden de texto podía colocar la posición 10 antes de la 2.
+Tras ordenar por posición numérica, ambas rutas superaron las
+comprobaciones. Este ensayo usó Base64 para transportar los cuerpos por
+NNTP y ejecutó la restauración en procesos separados en el mismo equipo.
+La integración completa de los workers y la pestaña, la prueba en una
+máquina distinta y el piloto con proveedores reales siguen pendientes.
 
 ### Criterio para ampliar el piloto real
 
