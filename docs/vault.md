@@ -6,17 +6,20 @@
 
 La bóveda creará una copia cifrada adicional del contenido que hoy reside en
 Usenet, estimado en **1 PB decimal**. Los workers descargarán los originales
-desde Newshosting y publicarán los lotes cifrados en ViperNews con una cuenta
-dedicada. Newshosting será también el destino de verificación y lectura durante
-la restauración. Se guardarán el catálogo, los NZB y el material de recuperación
-fuera de Usenet. Los datos irremplazables tendrán prioridad y, si deben sobrevivir
-a una pérdida general de Usenet, necesitarán una copia en un destino independiente.
+desde Newshosting y publicarán los lotes cifrados en ViperNews con perfiles
+dedicados al backup. Newshosting será también el destino de verificación y
+lectura durante la restauración. Se guardarán el catálogo, los NZB y el kit
+de recuperación fuera de Usenet. Los datos irremplazables tendrán prioridad y,
+si deben sobrevivir a una pérdida general de Usenet, necesitarán una copia en
+un destino independiente.
 
 | Magnitud | Estimación inicial |
 | --- | ---: |
 | Descarga del origen | ~1 PB |
 | Subida con el 10–15 % de paridad | 1,10–1,15 PB |
 | Artículos de unos 700 kB, incluida la paridad | ~1.570–1.640 millones |
+| Inventario bruto por copia a 64–80 bytes por artículo | ~100–130 GB |
+| Disco temporal por volumen activo de 1 GiB | ~1,10–1,15 GiB de datos cifrados y paridad, más espacio de trabajo |
 | Subida a 1 Gbps efectivo sostenido | 102–106 días |
 | Subida a 250 Mbps efectivos sostenidos | 13–14 meses |
 | Restauración completa a 1 Gbps efectivo sostenido | ~93 días |
@@ -24,10 +27,14 @@ a una pérdida general de Usenet, necesitarán una copia en un destino independi
 Las estimaciones suponen descarga y subida en paralelo y excluyen la expansión
 de yEnc, el relleno, los metadatos, las verificaciones y los reintentos. El
 caudal efectivo y la propagación entre ambos proveedores se medirán en el
-piloto. Newshosting limita cada cuenta a una IP simultánea. Si hay workers en
-varias sedes, habrá que dimensionar una salida común o cuentas adecuadas.
-Confirmar con ViperNews el volumen previsto, el ritmo sostenible y los grupos
-admitidos antes de escalar.
+piloto. Newshosting limita cada cuenta a una IP simultánea. Antes del piloto,
+asignar los perfiles de lectura y publicación por sede y verificar las
+conexiones e IP simultáneas admitidas por cada cuenta. Usar cuentas adecuadas
+por sede o una salida común según esas condiciones. Para compartir una cuenta
+de ViperNews entre sedes, confirmar su uso simultáneo con el proveedor.
+Confirmar también el volumen previsto, el ritmo sostenible y los grupos
+admitidos antes de escalar. La cifra del inventario corresponde a una copia
+sin contar las réplicas ni las revisiones retenidas.
 [FAQ de ViperNews](https://www.vipernews.com/faq/) ·
 [Acceso desde varios dispositivos en Newshosting](https://support.newshosting.com/kb/article/107-can-i-log-in-from-multiple-computers-at-the-same-time/?section_id=173)
 
@@ -47,11 +54,22 @@ durante la actualización.
 
 Usar las concesiones de trabajo del coordinador para autorizar transiciones de
 estado y evitar que un worker con una concesión caducada confirme un lote.
-Persistir el inventario de IDs y el material cifrado necesario para reanudar una
-publicación interrumpida. Si un reemplazo puede servir los mismos bytes, conserva
-los IDs. Si necesita regenerarlos, asigna una generación nueva con claves e IDs
-nuevos. El coordinador debe poder recuperarse de una caída entre publicación y
+Guardar puntos de reanudación por volumen, con la identidad del NZB y el
+desplazamiento en el fichero de origen. Persistir el inventario de IDs y el
+material cifrado de los volúmenes en curso. Para un fichero de 50–100 GB,
+reanudar desde el último límite de volumen sellado y persistido con
+[`open(offset)` del origen NZB](../crates/worker/src/nzb_source.rs). Si un
+reemplazo puede servir los mismos bytes, conserva los IDs. Si necesita
+regenerarlos, asigna una generación nueva con claves e IDs nuevos. El
+coordinador debe poder recuperarse de una caída entre publicación y
 confirmación, y seguir admitiendo workers sin soporte para la bóveda.
+
+Reservar almacenamiento temporal para los volúmenes cifrados y la paridad
+en curso. Limitar la concurrencia según el espacio disponible, medir el
+pico de disco adicional de la reparación y liberar los temporales cuando
+el volumen pueda recuperarse con el material ya verificado. La subida
+colaborativa habitual conserva su ruta actual de transferencia sin
+este almacenamiento de bóveda.
 
 ## Pestaña Backup Usenet
 
@@ -66,6 +84,8 @@ de los workers y las métricas de grupo.
   activos y la fase de cada trabajo. Calcular el caudal de grupo con informes
   recientes de los workers y contar cada lote una sola vez en el progreso de
   la copia, aunque se reintente.
+- Mostrar el espacio temporal estimado y disponible en cada worker de backup.
+  Cuando no haya espacio suficiente, informar de por qué el trabajo está en espera.
 - El propietario podrá iniciar y pausar la cola de backup. Cada colaborador
   podrá consultar y pausar su aportación. La vista operativa usa identificadores,
   fases, métricas y errores redactados. El índice con rutas y hashes de los
@@ -75,8 +95,8 @@ de los workers y las métricas de grupo.
 
 - Generar el par de claves de la bóveda en el entorno de recuperación del
   propietario. La **clave privada** quedará bajo su custodia. La herramienta
-  de subida, los workers y el coordinador recibirán únicamente la **clave
-  pública** de la bóveda. Verificar su huella al configurar cada worker para
+  de subida, los workers y el coordinador recibirán la **clave pública** de
+  ese par. Verificar su huella al configurar cada worker para
   impedir que un cambio en el servidor sustituya el destinatario. Autorizar
   expresamente cualquier rotación de clave y conservar las claves privadas
   que correspondan a volúmenes aún vigentes.
@@ -96,6 +116,17 @@ de los workers y las métricas de grupo.
   metadatos PAR2 del conjunto. La clave del volumen sigue en el sobre del
   propietario, que permite recuperar también la paridad desde el kit aunque
   el servicio de reparación ya no esté disponible.
+- Alojar el servicio de reparación en un equipo de confianza bajo control
+  del propietario, con identidad y almacén de claves propios. Para el
+  piloto, usar un host separado del coordinador. El coordinador asignará
+  las reparaciones y el servicio comprobará la concesión vigente antes
+  de abrir el sobre del conjunto.
+- Generar dos claves operativas independientes para el coordinador y el
+  kit protegido del propietario. La clave de localización permite calcular
+  los IDs de las réplicas raíz. La clave de inventario permite cifrar y
+  abrir el manifiesto raíz y el inventario operativo. La clave privada del
+  propietario sigue siendo necesaria para abrir los archivos y el índice
+  privado. Los workers recibirán las referencias autenticadas de su tarea.
 - Argon2id protegerá la clave privada en el kit a partir de una frase de al
   menos ocho palabras elegidas al azar y, si se configura, un fichero de
   clave. Usar una sal aleatoria de 128 bits. Elegir memoria, pases y
@@ -105,9 +136,11 @@ de los workers y las métricas de grupo.
   `reborn_core::Secret` y `reborn_core::redact` para evitar que las claves
   temporales o credenciales lleguen a logs o diagnósticos.
 - El kit incluirá el ID de bóveda, versión del formato, sal, parámetros de
-  Argon2id, clave privada protegida e instrucciones y ubicación para recuperar el
-  último manifiesto confirmado. Si se usa fichero de clave, incluir su copia en
-  el plan de custodia. Guardar la frase en dos sitios físicos separados. La
+  Argon2id, clave privada y claves operativas protegidas, clave pública de
+  firma de confianza, ubicación externa y una revisión conocida para iniciar
+  la búsqueda de emergencia. Refrescar periódicamente la revisión conocida
+  en las copias del kit. Si se usa fichero de clave, incluir su copia en el
+  plan de custodia. Guardar la frase en dos sitios físicos separados. La
   custodia 2 de 3 con Shamir es opcional y debe probarse si se adopta. La
   restauración depende de conservar todo el material requerido.
 
@@ -133,23 +166,33 @@ de los workers y las métricas de grupo.
   recuperación por separado. Elegir un tamaño de slice que permita encajar el
   bloque de recuperación con su cabecera y etiqueta en un solo artículo.
   Completar los cuerpos binarios con relleno de transporte reproducible
-  fuera de los slices, de modo que se pueda reconstruir el cuerpo byte a
-  byte a partir del slice recuperado y su posición. La pérdida de un artículo
+  fuera de los slices. Generarlo con una función seudoaleatoria con una
+  clave derivada de la subclave de paridad para ese uso y con la identidad
+  del conjunto, el tipo de bloque y su posición. El relleno permanece
+  idéntico si cambia el `Message-ID`. La pérdida de un artículo
   debe costar como máximo un slice de datos o de recuperación. Los metadatos
-  PAR2 usarán identificadores opacos para los volúmenes cifrados. Replicarlos
-  o protegerlos para evitar que dependan de un solo artículo. Recuperar un
-  artículo perdido puede requerir otros artículos del mismo conjunto.
-- Asignar IDs opacos con aleatoriedad criptográfica y guardar en el inventario
-  la correspondencia con el tipo de artículo, generación, volumen y posición.
-  Usar un dominio válido común de la aplicación para los `Message-ID`.
-  Mantener nombres y asuntos opacos y aplicar límites de envío a los grupos
-  acordados. El cifrado protege el contenido y el índice. Los proveedores
-  siguen viendo metadatos de publicación, tiempos
-  y volúmenes de tráfico. Comprobar en el piloto que el ID publicado permite
-  localizar y autenticar el cuerpo en Newshosting.
+  PAR2 usarán identificadores opacos. Guardar los paquetes necesarios para
+  reconstruir el conjunto, incluidos Main, File Description e IFSC,
+  cifrados con la subclave de paridad y referenciados por la página de
+  inventario del volumen. Guardar una copia externa y réplicas cifradas
+  en Usenet. Recuperar un artículo perdido puede requerir otros del conjunto.
+- Asignar IDs opacos con aleatoriedad criptográfica a datos, paridad y
+  páginas del índice e inventario. Registrar los IDs en el inventario o en
+  la página superior del árbol. Para las tres réplicas del manifiesto raíz,
+  calcular la parte izquierda del `Message-ID` con HMAC-SHA-256 sobre el
+  ID de bóveda, la revisión y el número de réplica, usando la clave de
+  localización. Usar un dominio válido común de la aplicación y una
+  codificación inequívoca. Persistir cada revisión y los cuerpos de sus
+  réplicas antes de publicarla. Reusar sus IDs solo para repetir los mismos
+  cuerpos. Una revisión nueva recibe un número nuevo.
+- Mantener nombres y asuntos opacos y aplicar límites de envío a los
+  grupos acordados. Los proveedores siguen viendo metadatos de publicación,
+  tiempos y volúmenes de tráfico. Comprobar en el piloto que el ID
+  publicado permite localizar y autenticar el cuerpo en Newshosting.
 
 [Especificación PAR2](https://parchive.github.io/doc/Parity%20Volume%20Set%20Specification%20v2.0.html) ·
-[RFC 5536 sobre el formato de Netnews](https://www.rfc-editor.org/rfc/rfc5536.html)
+[RFC 5536 sobre el formato de Netnews](https://www.rfc-editor.org/rfc/rfc5536.html) ·
+[RFC 2104 sobre HMAC](https://www.rfc-editor.org/rfc/rfc2104.html)
 
 ## Índice, verificación y reparación
 
@@ -161,20 +204,51 @@ evitará duplicar trabajos por identidad de catálogo o NZB. La deduplicación
 por contenido entre lotes requerirá una decisión posterior sobre dónde
 calcular las coincidencias.
 
-El coordinador comprobará la disponibilidad de las páginas antes de confirmar
-un manifiesto raíz con las referencias y huellas de las páginas, los sobres
-de claves y la ubicación de un inventario paginado de artículos. Los
-intervalos del índice cifrado se resolverán contra ese inventario, sin
-depender de la base de datos viva del coordinador. Autenticar las entregas de
-los workers con sus credenciales operativas y firmar el manifiesto raíz con
-una clave operativa del coordinador. La firma de publicación y la clave privada
-de restauración cubren funciones distintas. Incluir en el kit la referencia de confianza
-para verificar esa firma y comprobar la generación desde la copia externa.
-Guardar la referencia a la última generación confirmada, el manifiesto raíz y
-sus páginas en el homeserver y en una copia independiente de recuperación fuera
-de Usenet. En Usenet, usar tres réplicas como objetivo inicial. Una búsqueda de
-generaciones por saltos y con margen queda como recurso auxiliar y debe indicar
-la generación hallada y que su actualidad es incierta.
+Usar un árbol con dos niveles bajo el manifiesto raíz. La raíz apunta a
+páginas de directorio y estas a páginas de lotes o volúmenes. Tomar como
+punto de partida unas mil referencias por nivel y una raíz de menos de
+100 kB. Guardar en la base de datos del coordinador solo el estado
+operativo a nivel de lote o volumen. Almacenar las páginas inmutables
+fuera de SQL y reutilizar las que sigan vigentes entre revisiones.
+Medir el tamaño, el coste de lectura y el volumen reescrito al añadir o
+reparar un lote con un inventario sintético representativo de 1 PB.
+
+Autenticar las entregas de los workers y firmar el manifiesto raíz con
+una clave operativa del coordinador. Aplicar cifrado autenticado con la
+clave de inventario a la raíz firmada, las páginas de directorio y las
+páginas de inventario, con nonces únicos e identidad de cada objeto
+autenticada. Las referencias incluyen las huellas de los objetos hijos
+y sus ubicaciones. Las páginas privadas conservan el cifrado para el
+propietario. Los intervalos de archivos se resolverán contra el
+inventario exportado.
+
+Guardar el manifiesto raíz, los directorios, las páginas del inventario,
+las páginas privadas y los sobres en el homeserver y en una copia
+independiente fuera de Usenet. Replicar en Usenet la raíz y todas las
+páginas necesarias para restaurar, con tres copias por objeto como
+objetivo inicial. Verificar la copia externa y la lectura de los objetos
+referenciados en Newshosting antes de publicar la raíz localizable.
+Actualizar de forma atómica la referencia externa a la última revisión
+confirmada tras verificar la publicación de la raíz. Conservar la revisión
+anterior y sus dependencias durante la transición.
+
+### Dos rutas de restauración
+
+- **Desde la copia externa.** Con el kit, la frase y la copia del
+  homeserver o la copia independiente, abrir directamente la revisión
+  confirmada. Verificar la firma y las huellas de las páginas. Leer
+  de Usenet los bloques de datos y de paridad necesarios.
+- **Emergencia con Usenet.** Con el kit, la frase y acceso de lectura,
+  calcular los IDs de las réplicas raíz a partir de la revisión conocida
+  y buscar en una ventana acotada por delante y por detrás. Probar las
+  demás réplicas cuando una falte o sea inválida. Continuar ante huecos y
+  elegir la revisión más alta de las consultadas con raíz válida y
+  dependencias recuperables para los archivos solicitados. Mostrar la
+  revisión elegida, el intervalo consultado y si se usó una anterior.
+  La búsqueda acotada puede dejar fuera revisiones más recientes.
+  Descargar las páginas referenciadas y los bloques necesarios desde Usenet.
+
+### Verificación y reparación
 
 Repartir los `STAT` en barridos rotativos y verificar muestras contra las
 huellas de los cuerpos cifrados. El propietario podrá además descifrar
@@ -211,7 +285,8 @@ los datos ni las páginas privadas. Un worker autorizado para la reparación
 puede conocer qué artículos pertenecen al mismo conjunto.
 
 Programar simulacros periódicos desde una máquina limpia con el kit y la frase,
-con el coordinador y el servicio de reparación apagados.
+alternando las dos rutas, con el coordinador y el servicio de reparación
+apagados.
 [RFC 3977 sobre NNTP](https://www.rfc-editor.org/rfc/rfc3977.html)
 
 ## Integración propuesta
@@ -226,17 +301,18 @@ real. Coordinar con [el repositorio del coordinador](https://github.com/Reborn28
 los cambios compatibles de protocolo. Los comandos propuestos son
 `reborn vault init | sync | ls | verify | repair | restore`. Las operaciones
 que abren el material privado se ejecutarán en el entorno de recuperación
-del propietario. Evaluar `chacha20poly1305`, `argon2`, `hkdf` y una
-implementación de HPKE, y comprobar las dependencias con `cargo deny check`.
+del propietario. Evaluar `chacha20poly1305`, `argon2`, `hkdf`, `hmac` y una
+implementación de HPKE. Comprobar la compatibilidad con las versiones de
+`sha2` y `digest` del workspace y ejecutar `cargo deny check`.
 
 ## Fases de prueba y criterios de aceptación
 
 | Fase | Criterios de aceptación |
 | --- | --- |
-| 1. Especificación y vectores | Fijar formato, límites, sobres HPKE, nonces, AAD, IDs, empaquetado PAR2 y confirmación de generaciones. Obtener vectores reproducibles para claves, IDs, trozos, paridad y manifiestos. |
+| 1. Especificación y vectores | Fijar formato, límites, sobres HPKE, nonces, AAD, IDs de raíces y artículos, empaquetado PAR2, árbol paginado y confirmación de revisiones. Obtener vectores reproducibles para claves, IDs, trozos, paridad y manifiestos. |
 | 2. Ida y vuelta local sin red | Cifrar con la clave pública y restaurar únicamente con la clave privada correspondiente. Rechazar la sustitución de la clave pública y los bloques alterados. Verificar los hashes y el acceso parcial a ficheros vacíos, pequeños o repartidos. Reparar cuerpos cifrados byte a byte con la subclave de paridad ante pérdidas dispersas, consecutivas y mixtas. Comprobar que esa subclave no abre datos ni páginas privadas. Medir RAM, disco temporal y velocidad. |
-| 3. Integración con mocks | Probar con `MockNntp` y `coordinator_mock` que los workers completan la copia con la clave pública y que el coordinador confirma lotes con páginas cifradas. Simular retrasos, respuestas perdidas, IDs duplicados, huecos del historial y reasignaciones. Verificar los reintentos con bytes e IDs idénticos y la publicación de un reemplazo si el proveedor rechaza el ID anterior. Reparar con el entorno del propietario apagado y rechazar la entrega de la subclave si la concesión ha caducado o pertenece a otro conjunto. Revisar la pestaña con `VITE_MOCK=1`, incluida la velocidad agregada y el progreso sin doble conteo. |
-| 4. Piloto real de unos 10 GB | Requiere autorización expresa. Usar datos sintéticos, la cuenta dedicada de ViperNews y Newshosting para lectura. Medir caudal, cobertura, latencia de propagación, conservación de IDs y disponibilidad al cabo de varias semanas. Restaurar desde una máquina limpia, con el coordinador y el servicio de reparación apagados, un hueco en el historial y pérdidas de datos y paridad inducidas desde el cliente de prueba. |
+| 3. Integración con mocks | Probar con `MockNntp` y `coordinator_mock` que los workers completan la copia con la clave pública y que el coordinador confirma lotes con páginas cifradas. Simular retrasos, respuestas perdidas, IDs duplicados, huecos del historial y reasignaciones. Verificar los reintentos con bytes e IDs idénticos y la publicación de un reemplazo si el proveedor rechaza el ID anterior. Cortar un fichero que abarque varios volúmenes y comprobar que la reanudación no relee los volúmenes ya sellados y persistidos. Probar ambas rutas de restauración. Reparar con el entorno del propietario apagado y rechazar la entrega de la subclave si la concesión ha caducado o pertenece a otro conjunto. Revisar la pestaña con `VITE_MOCK=1`, incluida la velocidad agregada y el progreso sin doble conteo. |
+| 4. Piloto real de unos 10 GB | Requiere autorización expresa. Usar datos sintéticos y los perfiles dedicados de ViperNews y Newshosting. Medir caudal, cobertura, latencia de propagación, conservación de IDs y disponibilidad al cabo de varias semanas. Ejecutar las dos pruebas de restauración desde una máquina limpia con pérdidas inducidas desde el cliente de prueba. |
 | 5. Carga inicial e incremental | Requiere autorización expresa para las publicaciones y resultados aceptables del piloto. Priorizar datos irremplazables y lotes cuya fuente esté en riesgo. Ampliar por etapas según caudal y pérdidas observadas. Probar reanudación, prevención de trabajos duplicados, plazos de cierre incremental y restauraciones parciales antes de aumentar el volumen. |
 | 6. Operación programada | Medir cobertura y retraso del barrido, proporción de reparación exitosa y tiempo real de restauración. Repetir simulacros periódicos y verificar la copia externa del catálogo, el manifiesto y el kit de recuperación. |
 
@@ -256,44 +332,70 @@ Usar [`par2cmdline` como referencia](../crates/par2/tests/par2cmdline.rs)
 para la primera reparación sobre los slices cifrados, una vez abiertos
 los bloques de paridad con su subclave.
 
-### Reparación y restauración evaluadas por separado
+### Prueba de reparación delegada
 
-- **Reparación.** El worker recibe solo la subclave de paridad del conjunto.
-  Con el entorno del propietario apagado, reconstruye los cuerpos cifrados
-  byte a byte y coincide con los SHA-256 de referencia. Probar pérdidas
-  de datos y de paridad, primero dentro del presupuesto y después con
-  suficientes pérdidas para que el conjunto sea irrecuperable. En ese
-  segundo caso, el lote pasa a degradado y la reparación no se confirma.
-- **Restauración.** Desde una máquina limpia, usar solo el kit y la frase
-  para abrir el índice de la última generación confirmada y recuperar
-  el fichero original. Comprobar el SHA-256 con el coordinador y el
-  servicio de reparación apagados. Repetir con un hueco deliberado en el
-  historial y pérdidas de datos y paridad dentro del presupuesto.
+El worker recibe solo la subclave de paridad del conjunto. Con el entorno
+del propietario apagado, reconstruye los cuerpos cifrados byte a byte y
+coincide con los SHA-256 de referencia. Probar pérdidas de datos y de
+paridad, primero dentro del presupuesto y después con suficientes
+pérdidas para que el conjunto sea irrecuperable. En ese segundo caso,
+el lote pasa a degradado y la reparación no se confirma.
+
+### Dos pruebas de restauración desde cero
+
+Ejecutar cada prueba en una máquina limpia, con el kit, la frase y acceso
+de lectura a Usenet, y con el coordinador y el servicio de reparación
+apagados. Repetir con un fichero repartido entre dos volúmenes y pérdidas
+inducidas de datos y paridad dentro del presupuesto. Aceptar cada prueba
+cuando todos los ficheros restaurados coincidan con los SHA-256 originales.
+
+1. **Con copia externa.** Dar acceso a la copia independiente y apagar
+   también el homeserver. Ocultar las réplicas raíz de Usenet. El proceso
+   debe abrir directamente la revisión confirmada, validar su firma y sus
+   páginas y recuperar los datos desde Usenet.
+2. **Solo con Usenet.** Mantener apagado el homeserver y retirar el acceso
+   a la copia independiente. Dar al kit una revisión anterior conocida.
+   Ocultar todas las réplicas de una revisión intermedia, dañar o retirar
+   una réplica de la revisión objetivo y dejar una referencia más reciente
+   incompleta. El proceso debe saltar el hueco, probar otra réplica,
+   descartar la referencia incompleta y recuperar desde Usenet las páginas
+   y los ficheros de la revisión válida. Debe informar del intervalo
+   consultado y la revisión usada. Probar también el aviso cuando ninguna
+   revisión del intervalo sea recuperable.
 
 ### Confirmación ante cortes con servidores simulados
 
 Inyectar un corte después de que el servidor de publicación acepte los
-artículos pero antes de recibir la respuesta, otro tras publicar el
-manifiesto raíz pero antes de guardar la copia externa y otro tras guardar
-esa copia pero antes de registrar la confirmación en el coordinador.
-Incluir un caso en el que el destino todavía no pueda leer los artículos.
+artículos pero antes de recibir la respuesta. Probar también un corte
+mientras se prepara la copia externa, otro tras publicar el manifiesto
+raíz pero antes de actualizar la referencia externa a la revisión
+confirmada y otro tras actualizar esa referencia pero antes de registrar
+la confirmación en el coordinador. Incluir un caso en el que el destino
+todavía no pueda leer los artículos.
 
 Al reanudar, verificar que una aceptación de subida por sí sola no
 confirma el lote. Conciliar los artículos ya presentes y confirmar cada
 lote una sola vez en el progreso de grupo. La generación anterior debe
-poder restaurarse mientras se completa la nueva. Si la nueva copia externa
-ya era válida antes del corte, la reanudación debe reconocerla y dejarla
-disponible sin duplicar la confirmación.
+poder restaurarse mientras se completa la nueva. Si la referencia externa
+ya apuntaba a la nueva revisión antes del corte, la reanudación debe
+reconocerla sin duplicar la confirmación.
 
 ### Criterio para ampliar el piloto real
 
-Antes del piloto de 10 GB, acordar por escrito el plazo máximo de
-propagación tras cada publicación y el límite de artículos de datos y de
-paridad que pueden seguir ausentes o corruptos al cerrarlo. Medir ambas
-cifras desde Newshosting y contrastarlas con el presupuesto de reparación
-de cada conjunto. Registrar aparte las pérdidas inducidas para la prueba.
+Antes del piloto de 10 GB, acordar por escrito los umbrales y cómo
+medirlos. Usar estos valores como punto de partida.
 
-Avanzar a la siguiente fase solo si se cumplen los umbrales acordados y
-una máquina limpia restaura el **100 % de los ficheros de la muestra** con
-los SHA-256 esperados. Si queda un conjunto degradado o la restauración
-falla, registrar la causa y repetir la prueba afectada antes de ampliar.
+| Métrica | Umbral inicial propuesto |
+| --- | --- |
+| Propagación ViperNews → Newshosting | Percentil 95 de hasta 15 min desde la aceptación de publicación. Marcar ausencia provisional tras 6 h y confirmar para reparación tras 24 h. Informar por separado los artículos que siguen pendientes. |
+| Pérdidas o corrupción iniciales | Hasta el 0,1 % por volumen, antes de reparar. |
+| Pérdidas acumuladas | Hasta el 0,5 % tras una ventana acordada de 2–4 semanas y cero conjuntos degradados al cierre. |
+| Estabilidad durante carga continua | Menos del 2 % de tráfico adicional de subida por reintentos y sin limitación sostenida de caudal. Registrar si un rescate conserva el ID original o requiere uno nuevo. |
+| Restauración | El 100 % de los ficheros de la muestra con los SHA-256 esperados en ambas rutas. |
+
+Medir la disponibilidad desde Newshosting. Registrar los porcentajes,
+el número de artículos de datos y de paridad afectados y los conjuntos
+correspondientes. Comparar las pérdidas de cada conjunto con su presupuesto
+de reparación y registrar aparte las inducidas. Ampliar cuando se cumplan
+los umbrales acordados y pasen ambas restauraciones. Si falla un criterio,
+registrar la causa y repetir la prueba afectada antes de ampliar.
