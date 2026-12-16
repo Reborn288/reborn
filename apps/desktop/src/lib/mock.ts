@@ -59,7 +59,7 @@ export function installMocks() {
       const a = (args ?? {}) as Record<string, unknown>;
       return (a.scope === "upload" ? mrUpload : mr)(cmd, a);
     }
-    if (cmd.startsWith("up_")) return uploadsMock(cmd, (args ?? {}) as Record<string, unknown>);
+    if (cmd.startsWith("up_") || cmd === "browser_status") return uploadsMock(cmd, (args ?? {}) as Record<string, unknown>);
     if (cmd === "fs_browse") return fsMock((args ?? {}) as Record<string, unknown>);
     if (cmd.startsWith("tg_")) return telegramMock(cmd, (args ?? {}) as Record<string, unknown>);
     if (cmd.startsWith("rq_")) return requestsMock(cmd, (args ?? {}) as Record<string, unknown>, () => joined, q.get("requests"));
@@ -272,6 +272,8 @@ function renamerMock(upload = false) {
           : [{ id, kind: "movie", origin, folder: "", original: "a8f3k2j1h9q7.mkv", proposed: "Perfect Days (2023) 1080p EAC3.mkv", moves: [{ from: "a8f3k2j1h9q7.mkv", to: "/b/p", from_name: "a8f3k2j1h9q7.mkv", to_name: "Perfect Days (2023) 1080p EAC3.mkv" }], title: "Perfect Days", year: 2023, season: -1, episodes: [], details: { ...det("1080p", "EAC3"), size: 7.9e9, container_title: "Perfect Days (2023)" }, match_source: "container_title", candidates: [cand("976893", "Perfect Days", 2023, 1)], chosen: cand("976893", "Perfect Days", 2023, 1), auto_chosen: true, status: "ready", problem: null }];
         const archives = a.archives as number;
         if (archive) for (const it of added) it.archive = archive;
+        const names = a.names as string[] | undefined;
+        if (names?.length) for (const it of added) it.original = names[0];
         if (a.needsLanguage) for (const it of added) Object.assign(it, { status: "error", problem: "no_language" });
         if (!a.none) items.push(...added);
         const added_ids = a.none ? [] : added.map((item) => item.id);
@@ -414,6 +416,13 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
         const split = files.some((f) => /\.\d{3}$/.test(f.name));
         return new Promise((ok) => setTimeout(() => ok(mr("mock_add_remote", { origin: "telegram", archive: split ? "split" : undefined, archives: files.filter((f) => f.name.endsWith(".7z")).length })), 700));
       }
+      // web interface: files of this computer read through the browser
+      case "up_add_browser": {
+        const files = a.files as { name: string }[];
+        return new Promise((ok) => setTimeout(() => ok(mr("mock_add_remote", { origin: "browser", names: files.map((f) => f.name) })), 600));
+      }
+      case "browser_status":
+        return { connected: 1, waiting: new URLSearchParams(location.search).has("waiting") ? [{ name: "Dune.Part.Two.2024.2160p.mkv", size: 18.4e9, fingerprint: "00112233445566778899aabbccddeeff" }] : [] };
       // web interface: an NZB sent from the browser
       case "up_add_nzb_upload":
         return new Promise((ok) => setTimeout(() => ok(mr("mock_add_remote", { origin: "nzb" })), 500));

@@ -386,7 +386,7 @@ export interface FileMove {
 }
 /** Where a «Subir» item is streamed from (absent = files on this computer;
  * `disk` = read from inside archives on this computer). */
-export type RemoteOrigin = "alldebrid" | "direct" | "nzb" | "disk" | "telegram";
+export type RemoteOrigin = "browser" | "alldebrid" | "direct" | "nzb" | "disk" | "telegram";
 /** A file read from inside a `.rar` set (`rar`) or joined from `.001`… pieces (`split`). */
 export type ArchiveKind = "rar" | "split" | "zip";
 export interface RenameItem {
@@ -548,6 +548,11 @@ export const uploads = {
   addArchives: (paths: string[], mode: ScanMode, password?: string) => call<RemoteAddReport>("up_add_archives", { paths, mode, password: password ?? null }),
   /** Adds Telegram files chosen in a search, read from Telegram while uploading. */
   addTelegram: (files: TgFileRef[], mode: ScanMode, password?: string) => call<RemoteAddReport>("up_add_telegram", { files, mode, password: password ?? null }),
+  /** Web interface: files of this computer, read through the browser while uploading. */
+  addBrowser: (files: { name: string; size: number; fingerprint: string }[], mode: ScanMode, password?: string) =>
+    call<RemoteAddReport>("up_add_browser", { files, mode, password: password ?? null }),
+  /** Web interface: browsers connected as an origin and files the server waits for. */
+  browserStatus: () => call<{ connected: number; waiting: { name: string; size: number; fingerprint: string }[] }>("browser_status"),
   /** Web interface: an NZB file chosen in the browser. */
   addNzbUpload: (file: File, mode: ScanMode) => addNzbUpload(file, mode),
 };

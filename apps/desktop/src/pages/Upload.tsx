@@ -6,7 +6,7 @@
 // When joined, supported metadata is shared after duplicate checking.
 // Items may also come from a direct link, AllDebrid or an NZB. Their files are
 // streamed to Usenet while uploading, never downloaded to disk.
-import { AlertTriangle, Archive, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, Hand, KeyRound, Link2, Newspaper, Pause, Send, Play, RotateCcw, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
+import { AlertTriangle, Archive, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, Hand, KeyRound, Laptop, Link2, Newspaper, Pause, Send, Play, RotateCcw, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Notice, ProgressBar, Section } from "../components/ui";
@@ -14,6 +14,7 @@ import type { FixTarget } from "../lib/errors";
 import { answersRequest, formatBytes, formatSpeed, ipc, onFileDrop, pickPaths, requests, webUi, roleUploads, uploadRenamer as api, uploads, type LocalUpload, type LocalUploadState, type Overview, type ArchiveKind, type DirectDownloadProgress, type RemoteAddReport, type RemoteOrigin, type RenameItem, type RenamerState, type RequestItem, type ScanMode, type TgFileRef, type UsenetProfile } from "../lib/ipc";
 import { cx, errorText, ItemSheet, matchLine, StatusBadge, techLine, useProblem } from "./MediaRenamer";
 import TelegramSearch from "../components/TelegramSearch";
+import { connect as connectBrowser, holdFiles } from "../lib/browserSource";
 
 const ACCOUNT_KEY = "reborn.upload.account";
 
@@ -40,7 +41,7 @@ function OriginBadge({ origin }: { origin: RemoteOrigin }) {
   if (origin === "disk") return null;
   return (
     <span title={t(`upload.remote.originTitle.${origin}`)} className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700 ring-1 ring-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:ring-sky-900/60">
-      {origin === "nzb" ? <Newspaper size={11} /> : origin === "telegram" ? <Send size={11} /> : <Link2 size={11} />}
+      {origin === "nzb" ? <Newspaper size={11} /> : origin === "telegram" ? <Send size={11} /> : origin === "browser" ? <Laptop size={11} /> : <Link2 size={11} />}
       {t(`upload.remote.origin.${origin}`)}
     </span>
   );
@@ -98,6 +99,53 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   const [password, setPassword] = useState("");
   const [telegramOpen, setTelegramOpen] = useState(false);
   const nzbInput = useRef<HTMLInputElement>(null);
+  // web interface: files of this computer, read by the server through this tab
+  const fileInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
+  const againInput = useRef<HTMLInputElement>(null);
+  const [waiting, setWaiting] = useState<{ name: string; size: number; fingerprint: string }[]>([]);
+  async function onLocalChosen(chosen: FileList | null) {
+    const picked = Array.from(chosen ?? []);
+    if (!picked.length) return;
+    setBusy("hashing");
+    try {
+      const refs = await holdFiles(picked);
+      await addRemote("browser", () => uploads.addBrowser(refs, mode), { retry: (pw) => uploads.addBrowser(refs, mode, pw) });
+    } finally {
+      setBusy(null);
+      if (fileInput.current) fileInput.current.value = "";
+      if (folderInput.current) folderInput.current.value = "";
+    }
+  }
+  async function onChosenAgain(chosen: FileList | null) {
+    const picked = Array.from(chosen ?? []);
+    if (againInput.current) againInput.current.value = "";
+    if (!picked.length) return;
+    setBusy("hashing");
+    try {
+      const refs = await holdFiles(picked);
+      const found = refs.some((r) => waiting.some((w) => w.fingerprint === r.fingerprint));
+      setMessage({ tone: found ? "good" : "bad", text: t(found ? "browserSource.resumed" : "browserSource.notTheSame") });
+    } finally {
+      setBusy(null);
+    }
+  }
+  // closing the tab stops the uploads read through it
+  const readingHere = webUi() && list.some((u) => u.origin === "browser" && (u.state === "queued" || u.state === "running"));
+  useEffect(() => {
+    if (!readingHere) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = t("browserSource.leave"); };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [readingHere, t]);
+  useEffect(() => {
+    if (!webUi()) return;
+    void connectBrowser();
+    const check = () => uploads.browserStatus().then((s) => setWaiting(s.waiting)).catch(() => {});
+    check();
+    const i = setInterval(check, 3000);
+    return () => clearInterval(i);
+  }, []);
   async function onNzbChosen(files: FileList | null) {
     for (const file of Array.from(files ?? [])) await addRemote("nzb", () => uploads.addNzbUpload(file, mode));
     if (nzbInput.current) nzbInput.current.value = "";
@@ -183,6 +231,8 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   );
 
   async function add(directory: boolean) {
+    // web interface: the computer of this browser (the server's folders have their own button)
+    if (webUi()) { (directory ? folderInput : fileInput).current?.click(); return; }
     const paths = await pickPaths(directory).catch(() => null);
     if (paths?.length) await addPaths(paths);
   }
@@ -484,13 +534,35 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         </Notice>
       )}
 
+      {webUi() && <p className="text-xs text-muted">{t("browserSource.note")}</p>}
+      {webUi() && waiting.length > 0 && (
+        <Notice tone="info" action={<Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => againInput.current?.click()}>{t("browserSource.choose")}</Button>}>
+          {t("browserSource.waiting", { names: waiting.map((w) => w.name).join(", ") })}
+        </Notice>
+      )}
+      {webUi() && (
+        <>
+          <input ref={fileInput} type="file" multiple hidden onChange={(e) => onLocalChosen(e.target.files)} />
+          <input ref={folderInput} type="file" multiple hidden {...{ webkitdirectory: "" }} onChange={(e) => onLocalChosen(e.target.files)} />
+          <input ref={againInput} type="file" multiple hidden onChange={(e) => onChosenAgain(e.target.files)} />
+        </>
+      )}
+
       <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-card p-3 shadow-card">
-        <Button variant="secondary" icon={<FilePlus2 size={16} />} loading={busy === "scan"} disabled={!!busy} onClick={() => add(false)}>
-          {t("renamer.addFiles")}
+        <Button variant="secondary" icon={webUi() ? <Laptop size={16} /> : <FilePlus2 size={16} />} loading={busy === "scan" || busy === "hashing"} disabled={!!busy} onClick={() => add(false)}>
+          {t(webUi() ? "browserSource.files" : "renamer.addFiles")}
         </Button>
         <Button variant="secondary" icon={<FolderPlus size={16} />} disabled={!!busy} onClick={() => add(true)}>
-          {t("renamer.addFolder")}
+          {t(webUi() ? "browserSource.folder" : "renamer.addFolder")}
         </Button>
+        {webUi() && (
+          <Button variant="secondary" icon={<Server size={16} />} disabled={!!busy} onClick={async () => {
+            const paths = await pickPaths(true).catch(() => null);
+            if (paths?.length) await addPaths(paths);
+          }}>
+            {t("browserSource.server")}
+          </Button>
+        )}
         <Button variant="secondary" icon={<Link2 size={16} />} loading={busy === "link"} disabled={!!busy} aria-expanded={linkOpen} onClick={() => {
           setLinkOpen(!linkOpen);
           setDirectDownload(null);

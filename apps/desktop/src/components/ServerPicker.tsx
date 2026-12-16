@@ -48,8 +48,9 @@ export default function ServerPicker() {
 
   if (!pick) return null;
   const ext = pick.extensions?.map((e) => `.${e.toLowerCase()}`);
+  // folders mode also takes files: everything under the upload folders is fair game
   const choosable = (dir: boolean, name: string) =>
-    pick.directory ? dir : !dir && (!ext || ext.some((e) => name.toLowerCase().endsWith(e)));
+    pick.directory ? true : !dir && (!ext || ext.some((e) => name.toLowerCase().endsWith(e)));
   function toggle(path: string) {
     setSelected((s) => (s.includes(path) ? s.filter((p) => p !== path) : pick!.multiple ? [...s, path] : [path]));
   }
