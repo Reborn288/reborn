@@ -666,6 +666,42 @@ async fn web_api_supports_proxy_config_and_check_network_proxy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_web_serves_requests_and_metadata_keys() {
+    use super::upload::WebState;
+    use reborn_renamer::roots::UploadRoots;
+
+    let temp = tempfile::tempdir().unwrap();
+    let ad = AllDebridMock::start().await;
+    let nntp = mock_nntp().await;
+    let (service, _secrets) = service(&temp, &ad, &nntp).await;
+    let auth = AuthState::new(None, false, false, [HOST.to_owned()]).unwrap();
+    let state = Arc::new(WebState::new(
+        Arc::clone(&service),
+        UploadRoots::new(Vec::<std::path::PathBuf>::new()),
+    ));
+    let mut client = Client::new(super::app_with(state, auth));
+    client.bootstrap().await;
+
+    // «Peticiones»: known commands (without a request site they fail, but
+    // never as an unknown command)
+    for (command, args) in [
+        ("rq_me", json!({})),
+        ("rq_list", json!({"query": {"tmdb": [], "offset": 0}})),
+        ("rq_set_status", json!({"id": 1, "status": "in_progress"})),
+    ] {
+        let (_, body) = client.command(command, args).await;
+        assert!(
+            !body.to_string().contains("unknown command"),
+            "{command}: {body}"
+        );
+    }
+    // TMDB/TheTVDB keys: whether each one is saved, for the settings
+    let (status, state) = client.command("mr_state", json!({"scope": "upload"})).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["keys"]["tmdb"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn upload_routes_keep_paths_inside_the_upload_folders() {
     use super::upload::WebState;
     use reborn_renamer::roots::UploadRoots;

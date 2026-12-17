@@ -522,11 +522,9 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
           </Section>
         </div>
 
-        {!isWeb() && (
-          <div ref={refs.metadata}>
-            <MetadataKeys open={open} />
-          </div>
-        )}
+        <div ref={refs.metadata}>
+          <MetadataKeys open={open} headless={headless} onRecheck={onRecheck} />
+        </div>
 
         <Section title={t("settings.schedule")} icon={<CalendarClock size={16} />}>
           <ScheduleForm value={schedule} onChange={setSchedule} timezone={cfg.schedule?.timezone ?? browserZone()} uploadedSinceReset={sinceReset} onResetCap={resetCap} busy={busy} />

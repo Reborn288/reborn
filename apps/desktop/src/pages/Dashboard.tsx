@@ -110,9 +110,8 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
   const Icon = style.icon;
   const why = useWhy(ov);
 
-  /** Live, unpaused «Subir» uploads (none in the web build). */
+  /** Live, unpaused «Subir» uploads. */
   async function activeLocalUploads(): Promise<string[]> {
-    if (isWeb()) return [];
     const list = await uploads.list().catch(() => []);
     return list.filter((u) => (u.state === "queued" || u.state === "running") && !u.paused).map((u) => u.id);
   }

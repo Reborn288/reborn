@@ -36,8 +36,8 @@ function Tabs({
 }) {
   const { t } = useTranslation();
   // the web interface has «Subir» (files from its upload folders, links, NZBs
-  // and Telegram); the renamer and «Peticiones» stay in the desktop app
-  const tabs: Tab[] = webUi() ? ["collaborate", "upload"] : ["collaborate", "upload", "requests", "renamer"];
+  // and Telegram) and «Peticiones»; the renamer stays in the desktop app
+  const tabs: Tab[] = webUi() ? ["collaborate", "upload", "requests"] : ["collaborate", "upload", "requests", "renamer"];
   return (
     <nav className="sticky top-0 z-30 border-b border-line bg-card/90 backdrop-blur">
       <div className="mx-auto flex w-full max-w-6xl items-center gap-1 px-4 py-1.5 sm:px-6" role="tablist">
@@ -190,7 +190,7 @@ export default function App() {
   let body;
   if (tab === "renamer" && !isWeb()) body = <MediaRenamer onSettings={openSettings} settingsVersion={settingsVersion} />;
   else if (tab === "upload") body = <Upload ov={ov} onSettings={openSettings} settingsVersion={settingsVersion} />;
-  else if (tab === "requests" && !isWeb()) body = <Requests />;
+  else if (tab === "requests") body = <Requests />;
   else if (setup)
     body = (
       <Setup
