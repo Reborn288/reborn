@@ -1,5 +1,6 @@
 //! [`TelegramApi`] over a real account, with `grammers`.
 
+use crate::media::{MediaConnections, media_can_fallback};
 use crate::session::{decode_session, encode_session};
 use crate::types::{Offset, guess_name};
 use crate::{
@@ -8,12 +9,19 @@ use crate::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use grammers_client::media::Downloadable;
-use grammers_client::sender::{ConnectionParams, SenderPoolFatHandle};
+use grammers_client::sender::{
+    AutoSleep, ConnectionParams, RetryContext, RetryPolicy, SenderPoolFatHandle,
+};
+use grammers_client::session::Session;
 use grammers_client::session::storages::MemorySession;
+use grammers_client::tl::Identifiable;
 use grammers_client::{Client, InvocationError, SenderPool, SignInError, tl};
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::time::Instant;
 
 /// Results asked for per kind of media and page.
 const PAGE: i32 = 50;
@@ -21,6 +29,34 @@ const PAGE: i32 = 50;
 const QR_MARGIN: i64 = 5;
 /// Longest wait for one request.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Deadline for a file part. Flood waits are handled separately by the stream.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20);
+/// Grammers caps its download iterator at 512 KiB. Fetch two adjacent parts
+/// when the media-only path is unavailable to preserve the 1 MiB source block.
+const FALLBACK_CHUNK: i32 = 512 * 1024;
+const MEDIA_CONFIG_RETRY: Duration = Duration::from_secs(30);
+const MEDIA_CONFIG_MAX_AGE: Duration = Duration::from_secs(30 * 60);
+
+struct TelegramRetryPolicy(AutoSleep);
+
+impl RetryPolicy for TelegramRetryPolicy {
+    fn should_retry(&self, ctx: &RetryContext) -> ControlFlow<(), Duration> {
+        if matches!(&ctx.error, InvocationError::Rpc(r)
+            if r.caused_by == Some(tl::functions::upload::GetFile::CONSTRUCTOR_ID)
+                && (r.is("FLOOD_WAIT") || r.is("FLOOD_PREMIUM_WAIT")))
+        {
+            return ControlFlow::Break(());
+        }
+        self.0.should_retry(ctx)
+    }
+}
+
+type FileReference = Arc<tokio::sync::Mutex<Vec<u8>>>;
+
+struct MediaConfig {
+    endpoints: HashMap<i32, SocketAddr>,
+    expires_at: Instant,
+}
 
 /// A connected (maybe not yet linked) account.
 pub struct TelegramClient {
@@ -30,7 +66,11 @@ pub struct TelegramClient {
     api_id: i32,
     api_hash: String,
     /// Fresh file references, by document id.
-    refs: Mutex<HashMap<i64, Vec<u8>>>,
+    refs: Mutex<HashMap<i64, FileReference>>,
+    media_config: tokio::sync::Mutex<Option<MediaConfig>>,
+    media: MediaConnections,
+    /// The last connection reset per datacenter, shared by concurrent reads.
+    download_resets: Mutex<HashMap<i32, Instant>>,
     /// The QR code being shown: URL and expiry (unix seconds).
     qr: Mutex<Option<(String, i64)>>,
 }
@@ -82,6 +122,7 @@ impl TelegramClient {
         let params = ConnectionParams {
             device_model: "Reborn".into(),
             app_version: env!("CARGO_PKG_VERSION").into(),
+            retry_policy: Box::new(TelegramRetryPolicy(AutoSleep::default())),
             ..Default::default()
         };
         let pool = SenderPool::with_configuration(Arc::clone(&session), api_id, params);
@@ -97,6 +138,9 @@ impl TelegramClient {
             api_id,
             api_hash: api_hash.trim().to_string(),
             refs: Mutex::new(HashMap::new()),
+            media_config: tokio::sync::Mutex::new(None),
+            media: MediaConnections::default(),
+            download_resets: Mutex::new(HashMap::new()),
             qr: Mutex::new(None),
         })
     }
@@ -186,7 +230,6 @@ impl TelegramClient {
         let token = match token {
             T::MigrateTo(m) => {
                 self.handle.disconnect_from_dc(self.home_dc());
-                use grammers_client::session::Session;
                 self.session
                     .set_home_dc_id(m.dc_id)
                     .await
@@ -232,7 +275,6 @@ impl TelegramClient {
     }
 
     fn home_dc(&self) -> i32 {
-        use grammers_client::session::Session;
         self.session.home_dc_id().unwrap_or(2)
     }
 
@@ -311,29 +353,124 @@ impl TelegramClient {
                 if doc.size as u64 != file.size {
                     return Err(TgError::Gone);
                 }
-                self.refs
-                    .lock()
-                    .map_err(|_| TgError::Other("lock".into()))?
-                    .insert(doc.id, doc.file_reference.clone());
                 return Ok(doc.file_reference.clone());
             }
         }
         Err(TgError::Gone)
     }
 
-    async fn download(
-        &self,
-        file: &TgFileRef,
-        reference: Vec<u8>,
-        off: u64,
-    ) -> Result<Bytes, InvocationError> {
-        let doc = Doc { file, reference };
+    async fn media_address(&self, dc: i32) -> Option<SocketAddr> {
+        let mut cached = self.media_config.lock().await;
+        if let Some(config) = cached.as_ref()
+            && Instant::now() < config.expires_at
+        {
+            return config.endpoints.get(&dc).copied();
+        }
+
+        let (endpoints, ttl) = match tokio::time::timeout(
+            DOWNLOAD_TIMEOUT,
+            self.client.invoke(&tl::functions::help::GetConfig {}),
+        )
+        .await
+        {
+            Ok(Ok(tl::enums::Config::Config(config))) if !config.test_mode => {
+                let age = i64::from(config.expires) - i64::from(config.date);
+                if age > 0 {
+                    (
+                        media_endpoints(config.dc_options),
+                        Duration::from_secs(age as u64).min(MEDIA_CONFIG_MAX_AGE),
+                    )
+                } else {
+                    (HashMap::new(), MEDIA_CONFIG_RETRY)
+                }
+            }
+            _ => (HashMap::new(), MEDIA_CONFIG_RETRY),
+        };
+        let address = endpoints.get(&dc).copied();
+        *cached = Some(MediaConfig {
+            endpoints,
+            expires_at: Instant::now() + ttl,
+        });
+        address
+    }
+
+    async fn download_chunk(&self, doc: &Doc<'_>, off: u64) -> Result<Bytes, TgError> {
+        let dc = doc.file.dc_id;
+        // The conventional path obtains/authorizes the key for a new DC. Media
+        // sessions only reuse a key belonging to the very same datacenter.
+        if let Some(auth_key) = self
+            .session
+            .dc_option(dc)
+            .ok()
+            .flatten()
+            .and_then(|option| option.auth_key)
+            && let Some(address) = self.media_address(dc).await
+        {
+            let request = tl::functions::upload::GetFile {
+                precise: false,
+                cdn_supported: false,
+                location: doc.location(),
+                offset: off as i64,
+                limit: CHUNK as i32,
+            };
+            match self
+                .media
+                .get_file(dc, address, auth_key, self.api_id, &request)
+                .await
+            {
+                Ok(bytes) => return Ok(bytes),
+                Err(error) if media_can_fallback(&error) => {
+                    tracing::debug!(dc, offset = off, %error, "telegram file read using RPC fallback");
+                }
+                Err(error) => return Err(map_error(error)),
+            }
+        }
+        self.download_with_timeout(dc, self.download(doc, off))
+            .await
+    }
+
+    async fn download(&self, doc: &Doc<'_>, off: u64) -> Result<Bytes, InvocationError> {
         let mut it = self
             .client
-            .iter_download(&doc)
-            .chunk_size(CHUNK as i32)
-            .skip_chunks((off / CHUNK) as i32);
-        Ok(it.next().await?.map(Bytes::from).unwrap_or_default())
+            .iter_download(doc)
+            .chunk_size(FALLBACK_CHUNK)
+            .skip_chunks(((off / CHUNK) * 2) as i32);
+        let Some(mut bytes) = it.next().await? else {
+            return Ok(Bytes::new());
+        };
+        let remaining = doc.file.size.saturating_sub(off);
+        if remaining > FALLBACK_CHUNK as u64
+            && bytes.len() == FALLBACK_CHUNK as usize
+            && let Some(tail) = it.next().await?
+        {
+            bytes.extend(tail);
+        }
+        Ok(Bytes::from(bytes))
+    }
+
+    async fn download_with_timeout(
+        &self,
+        dc: i32,
+        request: impl Future<Output = Result<Bytes, InvocationError>>,
+    ) -> Result<Bytes, TgError> {
+        let started = Instant::now();
+        match tokio::time::timeout(DOWNLOAD_TIMEOUT, request).await {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(InvocationError::Dropped(reason))) => Err(TgError::Network(reason.into())),
+            Ok(Err(err)) => Err(map_error(err)),
+            Err(_) => {
+                let mut resets = self
+                    .download_resets
+                    .lock()
+                    .map_err(|_| TgError::Other("lock".into()))?;
+                if resets.get(&dc).is_none_or(|last| *last < started) {
+                    self.handle.disconnect_from_dc(dc);
+                    resets.insert(dc, Instant::now());
+                    tracing::warn!(dc, "telegram file request timed out; reconnecting");
+                }
+                Err(TgError::Network("telegram download timed out".into()))
+            }
+        }
     }
 }
 
@@ -391,22 +528,29 @@ impl TelegramApi for TelegramClient {
         let cached = self
             .refs
             .lock()
-            .ok()
-            .and_then(|r| r.get(&file.doc_id).cloned());
-        let reference = cached.unwrap_or_else(|| file.file_reference.clone());
-        let first = tokio::time::timeout(CALL_TIMEOUT, self.download(file, reference, off)).await;
-        match first {
-            Err(_) => Err(TgError::Network("timeout".into())),
-            Ok(Ok(b)) => Ok(b),
-            Ok(Err(e)) if e.is("FILE_REFERENCE_*") => {
-                let fresh = self.refresh_reference(file).await?;
-                timeout(self.download(file, fresh, off)).await
-            }
-            Ok(Err(e)) => {
-                tracing::debug!(dc = file.dc_id, offset = off, error = %e, "telegram getFile");
-                Err(map_error(e))
-            }
+            .map_err(|_| TgError::Other("lock".into()))?
+            .entry(file.doc_id)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(file.file_reference.clone())))
+            .clone();
+        let reference = cached.lock().await.clone();
+        let mut doc = Doc { file, reference };
+        let first = self.download_chunk(&doc, off).await;
+        if let Err(TgError::Other(err)) = &first
+            && err.starts_with("FILE_REFERENCE_")
+        {
+            doc.reference = {
+                let mut current = cached.lock().await;
+                if *current == doc.reference {
+                    *current = self.refresh_reference(file).await?;
+                }
+                current.clone()
+            };
+            return self.download_chunk(&doc, off).await;
         }
+        if let Err(e) = &first {
+            tracing::debug!(dc = file.dc_id, offset = off, error = %e, "telegram getFile");
+        }
+        first
     }
 }
 
@@ -415,16 +559,22 @@ struct Doc<'a> {
     reference: Vec<u8>,
 }
 
-impl Downloadable for Doc<'_> {
-    fn to_raw_input_location(&self) -> Option<tl::enums::InputFileLocation> {
-        Some(tl::enums::InputFileLocation::InputDocumentFileLocation(
+impl Doc<'_> {
+    fn location(&self) -> tl::enums::InputFileLocation {
+        tl::enums::InputFileLocation::InputDocumentFileLocation(
             tl::types::InputDocumentFileLocation {
                 id: self.file.doc_id,
                 access_hash: self.file.access_hash,
                 file_reference: self.reference.clone(),
                 thumb_size: String::new(),
             },
-        ))
+        )
+    }
+}
+
+impl Downloadable for Doc<'_> {
+    fn to_raw_input_location(&self) -> Option<tl::enums::InputFileLocation> {
+        Some(self.location())
     }
     fn size(&self) -> Option<usize> {
         usize::try_from(self.file.size).ok()
@@ -432,6 +582,32 @@ impl Downloadable for Doc<'_> {
     fn dc_id(&self) -> Option<i32> {
         Some(self.file.dc_id)
     }
+}
+
+fn media_endpoints(options: Vec<tl::enums::DcOption>) -> HashMap<i32, SocketAddr> {
+    let mut endpoints = HashMap::<i32, SocketAddr>::new();
+    for tl::enums::DcOption::Option(option) in options {
+        if !option.media_only || option.cdn || option.tcpo_only || option.secret.is_some() {
+            continue;
+        }
+        let (Ok(ip), Ok(port)) = (
+            option.ip_address.parse::<IpAddr>(),
+            u16::try_from(option.port),
+        ) else {
+            continue;
+        };
+        if port == 0 || !reborn_providers::net_guard::is_public_ip(ip) {
+            continue;
+        }
+        // Match the default IPv4 preference of the conventional grammers connection.
+        if endpoints
+            .get(&option.id)
+            .is_none_or(|current| current.is_ipv6() && ip.is_ipv4())
+        {
+            endpoints.insert(option.id, SocketAddr::new(ip, port));
+        }
+    }
+    endpoints
 }
 
 async fn timeout<T>(f: impl Future<Output = Result<T, InvocationError>>) -> Result<T, TgError> {
@@ -632,4 +808,90 @@ fn parse_messages(res: tl::enums::messages::Messages) -> (Vec<TgFound>, Option<O
         _ => None,
     };
     (out, next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grammers_client::sender::RpcError;
+    use std::future::pending;
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn parallel_connections_only_use_public_media_endpoints() {
+        let option = |id, ip: &str, media_only, cdn, tcpo_only| tl::types::DcOption {
+            ipv6: ip.contains(':'),
+            media_only,
+            cdn,
+            tcpo_only,
+            r#static: false,
+            this_port_only: false,
+            id,
+            ip_address: ip.into(),
+            port: 443,
+            secret: None,
+        };
+        let options = [
+            option(1, "8.8.4.4", false, false, false),
+            option(2, "2001:4860:4860::8888", true, false, false),
+            option(2, "8.8.8.8", true, false, false),
+            option(3, "8.8.4.4", true, true, false),
+            option(4, "8.8.4.4", true, false, true),
+            option(5, "127.0.0.1", true, false, false),
+        ];
+        let endpoints = media_endpoints(
+            options
+                .into_iter()
+                .map(tl::enums::DcOption::Option)
+                .collect(),
+        );
+        assert_eq!(
+            endpoints,
+            HashMap::from([(2, "8.8.8.8:443".parse().unwrap())])
+        );
+    }
+
+    #[test]
+    fn file_rate_limit_is_handled_by_the_stream() {
+        let policy = TelegramRetryPolicy(AutoSleep::default());
+        let mut rpc = RpcError {
+            code: 420,
+            name: "FLOOD_PREMIUM_WAIT".into(),
+            value: Some(30),
+            caused_by: Some(tl::functions::upload::GetFile::CONSTRUCTOR_ID),
+        };
+        let mut context = RetryContext {
+            fail_count: NonZeroU32::MIN,
+            slept_so_far: Duration::ZERO,
+            error: InvocationError::Rpc(rpc.clone()),
+        };
+        assert_eq!(policy.should_retry(&context), ControlFlow::Break(()));
+        assert!(matches!(
+            map_error(InvocationError::Rpc(rpc.clone())),
+            TgError::Flood(30)
+        ));
+        rpc.caused_by = Some(tl::functions::messages::SearchGlobal::CONSTRUCTOR_ID);
+        context.error = InvocationError::Rpc(rpc);
+        assert_eq!(
+            policy.should_retry(&context),
+            ControlFlow::Continue(Duration::from_secs(30))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_timeouts_reset_a_datacenter_once() {
+        let client = TelegramClient::connect(1, &"0".repeat(32), None).unwrap();
+        let started = Instant::now();
+        let (first, second) = tokio::join!(client.download_with_timeout(2, pending()), async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            client.download_with_timeout(2, pending()).await
+        });
+        assert_eq!(started.elapsed(), DOWNLOAD_TIMEOUT + Duration::from_secs(1));
+        assert!(matches!(first, Err(TgError::Network(_))));
+        assert!(matches!(second, Err(TgError::Network(_))));
+        assert_eq!(
+            client.download_resets.lock().unwrap()[&2],
+            started + DOWNLOAD_TIMEOUT
+        );
+    }
 }

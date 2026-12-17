@@ -6,11 +6,10 @@ use reborn_providers::{ByteSource, NameHints, OpenedStream, SourceError, Validat
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Bytes asked for in each request: Telegram's largest part (512 KiB).
-/// Offsets are multiples of it, so a part never crosses a 1 MiB boundary.
-pub const CHUNK: u64 = 512 * 1024;
-/// Parts requested at once for one stream.
-const IN_FLIGHT: usize = 4;
+/// Bytes asked for in each request. Telegram accepts 1 MiB-aligned file reads.
+pub const CHUNK: u64 = 1024 * 1024;
+/// Keep up to 16 MiB in flight per stream to cover request latency.
+const IN_FLIGHT: usize = 16;
 /// Tries for one part before the stream fails.
 const ATTEMPTS: u32 = 4;
 /// Longest flood wait slept through inside a stream.
@@ -30,7 +29,7 @@ impl TelegramByteSource {
     fn stream(&self, start: u64, end: u64) -> OpenedStream {
         let end = end.min(self.file.size);
         let first = start - start % CHUNK;
-        let offsets: Vec<u64> = (first..end).step_by(CHUNK as usize).collect();
+        let offsets = (first..end).step_by(CHUNK as usize);
         let (api, file) = (self.api.clone(), self.file.clone());
         let parts = stream::iter(offsets)
             .map(move |off| {
@@ -127,6 +126,7 @@ mod tests {
     struct Mem {
         data: Vec<u8>,
         fail_first: Mutex<u32>,
+        delay: Duration,
     }
 
     #[async_trait]
@@ -143,6 +143,14 @@ mod tests {
                     return Err(TgError::Network("reset".into()));
                 }
             }
+            if !self.delay.is_zero() {
+                let delay = if (off / CHUNK).is_multiple_of(IN_FLIGHT as u64) {
+                    self.delay
+                } else {
+                    self.delay / 2
+                };
+                tokio::time::sleep(delay).await;
+            }
             let end = (off + CHUNK).min(self.data.len() as u64);
             Ok(Bytes::copy_from_slice(
                 &self.data[off as usize..end as usize],
@@ -150,7 +158,7 @@ mod tests {
         }
     }
 
-    fn source(len: usize, fail: u32) -> (TelegramByteSource, Vec<u8>) {
+    fn source(len: usize, fail: u32, delay: Duration) -> (TelegramByteSource, Vec<u8>) {
         let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
         let file = TgFileRef {
             peer: TgPeer::Chat { id: 1 },
@@ -166,6 +174,7 @@ mod tests {
         let api = Arc::new(Mem {
             data: data.clone(),
             fail_first: Mutex::new(fail),
+            delay,
         });
         (TelegramByteSource::new(api, file), data)
     }
@@ -180,7 +189,7 @@ mod tests {
     #[tokio::test]
     async fn ranges() {
         let len = 3 * CHUNK as usize + 1234;
-        let (s, data) = source(len, 0);
+        let (s, data) = source(len, 0, Duration::ZERO);
         assert_eq!(read(&s, 0, len as u64).await, data);
         let (a, b) = (CHUNK - 10, 2 * CHUNK + 77);
         assert_eq!(read(&s, a, b).await, &data[a as usize..b as usize]);
@@ -194,7 +203,17 @@ mod tests {
 
     #[tokio::test]
     async fn retries_network_errors() {
-        let (s, data) = source(CHUNK as usize * 2, 2);
+        let (s, data) = source(CHUNK as usize * 2, 2, Duration::ZERO);
         assert_eq!(read(&s, 0, data.len() as u64).await, data);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pipelines_delayed_parts_and_delivers_them_in_order() {
+        let len = 32 * CHUNK as usize;
+        let delay = Duration::from_millis(250);
+        let (s, data) = source(len, 0, delay);
+        let started = tokio::time::Instant::now();
+        assert_eq!(read(&s, 0, len as u64).await, data);
+        assert_eq!(started.elapsed(), 2 * delay);
     }
 }

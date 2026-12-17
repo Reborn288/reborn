@@ -12,6 +12,7 @@ reborn-providers = { workspace = true }
 grammers-client = { version = "0.12", default-features = false }
 grammers-session = { version = "0.12", default-features = false }
 grammers-mtsender = { version = "0.12", default-features = false }
+grammers-mtproto = { version = "0.12", default-features = false }
 qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }
 tokio = { workspace = true }
 async-trait = { workspace = true }
@@ -24,4 +25,4 @@ tracing = { workspace = true }
 data-encoding = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

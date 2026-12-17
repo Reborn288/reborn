@@ -12,6 +12,7 @@
 //! it with `grammers`, tests implement it with an in-memory mock.
 
 mod client;
+mod media;
 pub mod mock;
 mod session;
 mod source;

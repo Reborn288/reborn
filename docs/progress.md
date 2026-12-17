@@ -33,6 +33,34 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > trozos, espera por flood y archivo cambiado; `reborn-worker --test standalone
 > telegram`) y la UI con `VITE_MOCK=1`. **Pendiente** validarlo con una cuenta
 > real (vincular, buscar y subir una película pequeña) y en la app compilada.
+>
+> **Rendimiento de lectura de Telegram (2026-12-17)** — **Simulado**: el
+> lector solapa hasta 16 peticiones de 512 KiB por archivo y entrega los
+> bloques en orden. Si una petición no responde en 20 s, se reinicia la
+> conexión al centro de datos y se reintenta el bloque. Las esperas de
+> Telegram por límite de peticiones se tratan aparte. Probado con latencia y
+> silencios simulados. **Pendiente** medir el caudal y la recuperación con
+> una transferencia real.
+>
+> **Conexiones de descarga de Telegram** — **Simulado**: hasta cuatro
+> conexiones MTProto independientes en el centro de datos de archivos
+> anunciado por Telegram para ese documento. La sesión principal se usa
+> para búsquedas y vinculación. Si no hay un centro de datos de archivos
+> compatible o falla una conexión, la lectura puede continuar por la ruta
+> anterior. Se mantiene la entrega en orden y el tamaño de bloque de
+> 512 KiB. La prueba local comprueba que las cuatro conexiones TCP se abren
+> sin esperar la respuesta de las demás. **Pendiente** medir el caudal
+> real antes y después con el mismo archivo.
+
+**Ensayo de 8 conexiones y bloques de 1 MiB (2026-12-17)** — **Implementado** /
+**Simulado**: el transporte de archivos abre hasta ocho sesiones MTProto y pide
+partes alineadas de 1 MiB. El lector compartido mantiene la entrega ordenada;
+si usa el fallback de Grammers, combina dos partes de 512 KiB. Un parche local
+de `grammers-mtproto` amplía solo el límite de mensajes entrantes para admitir
+la respuesta TL de Telegram de 1 MiB; el límite saliente original queda intacto.
+Las pruebas locales cubren ocho conexiones, límites/alineación y el nuevo límite
+del parser. **Pendiente** medir velocidad y reanudación con una transferencia
+real en la app Mac.
 
 > **Rescate quirúrgico de segmentos NZB (`reborn rescue`, 2026-12-16)** —
 > **Implementado** / **Simulado** (no validado real): nuevo módulo

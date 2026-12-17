@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # The Tauri app is its own workspace (needs WebView system libraries).
-exclude = ["apps/desktop/src-tauri"]
+exclude = ["apps/desktop/src-tauri", "vendor/grammers-mtproto"]
 members = [
     "crates/core",
     "crates/rar",
@@ -23,6 +23,9 @@ members = [
     "crates/indexers",
     "crates/updater",
 ]
+
+[patch.crates-io]
+grammers-mtproto = { path = "vendor/grammers-mtproto" }
 
 [workspace.package]
 version = "0.1.38"
