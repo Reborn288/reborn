@@ -80,6 +80,7 @@ struct CatalogVersions {
     offset: u32,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PublicationStatus {
     job_ids: Vec<String>,
 }

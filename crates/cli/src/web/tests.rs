@@ -340,6 +340,15 @@ async fn session_protects_routes_and_api_commands_use_simulated_services() {
         StatusCode::FORBIDDEN
     );
 
+    let (status, catalog) = client
+        .command("up_catalog_versions", json!({"queries": [], "offset": 0}))
+        .await;
+    assert_eq!((status, catalog), (StatusCode::OK, Value::Null));
+    let (status, publications) = client
+        .command("up_publication_status", json!({"jobIds": ["web-job"]}))
+        .await;
+    assert_eq!((status, publications), (StatusCode::OK, Value::Null));
+
     let (status, overview) = client.command("overview", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{overview}");
     assert_eq!(overview["keyring_available"], false);
