@@ -108,6 +108,26 @@ pub async fn up_list(app: State<'_, Arc<LocalService>>) -> Res<Vec<LocalUploadVi
 }
 
 #[tauri::command]
+pub async fn up_catalog_versions(
+    app: State<'_, Arc<LocalService>>,
+    queries: Vec<reborn_protocol::CatalogIdentity>,
+    offset: u32,
+) -> Res<Option<reborn_protocol::CatalogVersionsResponse>> {
+    app.uploader_catalog_versions(reborn_protocol::CatalogVersionsRequest { queries, offset })
+        .await
+}
+
+#[tauri::command]
+pub async fn up_publication_status(
+    app: State<'_, Arc<LocalService>>,
+    job_ids: Vec<String>,
+) -> Res<Option<reborn_protocol::LocalPublicationStatusResponse>> {
+    app.uploader_publication_status(reborn_protocol::LocalPublicationStatusRequest { job_ids })
+        .await
+}
+
+/// Pauses or resumes one «Subir» upload (its own pause, not «Colaborar»'s).
+#[tauri::command]
 pub async fn up_pause(app: State<'_, Arc<LocalService>>, id: String, paused: bool) -> Res<bool> {
     upload::pause(&app, id, paused).await
 }

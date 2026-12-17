@@ -82,19 +82,23 @@ impl LocalService {
     /// `reborn upload` and `reborn telegram`: like the web interface, with a
     /// queue file of its own (a web interface may be running at the same time).
     pub fn cli() -> Res<Self> {
-        let (ctx, secrets) = Self::context()?;
+        let (ctx, secrets) = Self::context(true)?;
         Self::from_context_with_queue(ctx, secrets, true, "local_uploads-cli.json")
     }
 
     fn open(web: bool) -> Res<Self> {
-        let (ctx, secrets) = Self::context()?;
+        let (ctx, secrets) = Self::context(web)?;
         Self::from_context(ctx, secrets, web)
     }
 
-    fn context() -> Res<(WorkerContext, Arc<LayeredStore>)> {
+    fn context(web: bool) -> Res<(WorkerContext, Arc<LayeredStore>)> {
         let paths = Paths::resolve().map_err(err)?;
         let config = WorkerConfig::load(&paths.config_file).map_err(err)?;
-        let secrets = Arc::new(LayeredStore::system());
+        let secrets = Arc::new(if web {
+            LayeredStore::system()
+        } else {
+            LayeredStore::desktop()
+        });
         let ctx = WorkerContext::open(paths, config, secrets.clone()).map_err(err)?;
         Ok((ctx, secrets))
     }
@@ -258,6 +262,37 @@ impl LocalService {
 
     pub fn local_uploads(&self) -> Vec<LocalUploadView> {
         self.local_uploads.list()
+    }
+
+    pub async fn uploader_catalog_versions(
+        &self,
+        request: reborn_protocol::CatalogVersionsRequest,
+    ) -> Res<Option<reborn_protocol::CatalogVersionsResponse>> {
+        self.uploader_query("catalog-versions", &request).await
+    }
+
+    pub async fn uploader_publication_status(
+        &self,
+        request: reborn_protocol::LocalPublicationStatusRequest,
+    ) -> Res<Option<reborn_protocol::LocalPublicationStatusResponse>> {
+        self.uploader_query("local-publication-status", &request)
+            .await
+    }
+
+    async fn uploader_query<B: serde::Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        route: &str,
+        request: &B,
+    ) -> Res<Option<R>> {
+        let ctx = self.ctx.read().await.clone();
+        if !ctx.config.coordinator.enabled {
+            return Ok(None);
+        }
+        coordinated::client_for(&ctx)
+            .map_err(err)?
+            .uploader_query(route, request)
+            .await
+            .map_err(err)
     }
 
     /// Videos and subtitles of an AllDebrid link for «Subir» (headers read

@@ -325,6 +325,32 @@ impl CoordinatorClient {
         }
     }
 
+    pub(crate) async fn uploader_query<B: serde::Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        request: &B,
+    ) -> Result<Option<R>, CoordError> {
+        let response = self
+            .http
+            .post(format!("{}/api/v1/worker/{path}", self.base()))
+            .bearer_auth(self.token.expose())
+            .timeout(Duration::from_secs(8))
+            .json(request)
+            .send()
+            .await
+            .map_err(|e| CoordError::Http(reborn_core::redact(&e.without_url().to_string())))?;
+        match response.status().as_u16() {
+            200 => response
+                .json()
+                .await
+                .map(Some)
+                .map_err(|_| CoordError::Http("invalid coordinator response".into())),
+            404 => Ok(None),
+            401 | 403 => Err(CoordError::Unauthorized),
+            status => Err(CoordError::Http(format!("HTTP {status}"))),
+        }
+    }
+
     pub(crate) fn still_authorized(&self, ctx: &WorkerContext) -> bool {
         ctx.secrets
             .get(names::COORDINATOR_TOKEN)
@@ -2135,6 +2161,101 @@ mod tests {
     use crate::config::{Paths, UsenetProfile, WorkerConfig};
     use crate::runner::Overrides;
     use crate::secrets::{MemorySecretStore, SecretStore};
+
+    #[tokio::test]
+    async fn uploader_queries_handle_old_coordinator_and_scope_submission_review() {
+        let server = reborn_testkit::coordinator_mock::CoordinatorMock::start().await;
+        let (_, token) = server.register_worker("owner");
+        let (_, other_token) = server.register_worker("other");
+        let client = CoordinatorClient::new(&server.url, Secret::new(token)).unwrap();
+        let other = CoordinatorClient::new(&server.url, Secret::new(other_token)).unwrap();
+        let identity = proto::CatalogIdentity {
+            kind: proto::LocalMediaKind::Movie,
+            tmdb_id: Some(348),
+            tvdb_id: None,
+            season: None,
+            episodes: vec![],
+        };
+        let request = proto::CatalogVersionsRequest {
+            queries: vec![identity.clone()],
+            offset: 0,
+        };
+        let old: Option<proto::CatalogVersionsResponse> = client
+            .uploader_query("catalog-versions", &request)
+            .await
+            .unwrap();
+        assert!(old.is_none());
+
+        server.enable_uploader_queries();
+        server.enable_local_uploads();
+        let review = proto::PublicationReview {
+            visible_in_api: false,
+            verified: false,
+            identification_confirmed: false,
+            unavailable: false,
+        };
+        server.seed_catalog_version(
+            identity,
+            proto::CatalogVersion {
+                title: Some("Alien".into()),
+                year: Some(1979),
+                season: None,
+                episodes: vec![],
+                resolution: Some("1080p".into()),
+                quality: None,
+                quality_extra: None,
+                edition: None,
+                hdr: None,
+                video: None,
+                audio: None,
+                audio_codecs: None,
+                audio_channels: None,
+                subtitles: None,
+                media_info: None,
+                size_bytes: 10,
+                published_at: 20,
+                publication: review,
+            },
+        );
+        let versions: proto::CatalogVersionsResponse = client
+            .uploader_query("catalog-versions", &request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            versions.results[0].versions[0].resolution.as_deref(),
+            Some("1080p")
+        );
+
+        let publication = proto::LocalPublicationRequest {
+            title: "Alien".into(),
+            metadata: None,
+            nzb_xml: "<nzb/>".into(),
+            manifest: proto::LocalPublicationManifest {
+                format: "reborn-manifest/1".into(),
+                job_id: "old-job".into(),
+                created_at: 20,
+                files: vec![],
+            },
+            confidence: proto::LocalPublicationConfidence::Unverified,
+        };
+        assert!(client.publish_local(&publication).await.unwrap());
+        let request = proto::LocalPublicationStatusRequest {
+            job_ids: vec!["old-job".into()],
+        };
+        let own: proto::LocalPublicationStatusResponse = client
+            .uploader_query("local-publication-status", &request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(own.publications[0].publication, review);
+        let foreign: proto::LocalPublicationStatusResponse = other
+            .uploader_query("local-publication-status", &request)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(foreign.publications.is_empty());
+    }
     use reborn_core::ByteSize;
     use reborn_providers::net_guard::NetPolicy;
     use reborn_testkit::alldebrid_mock::{AllDebridMock, MOCK_API_KEY, MockLink};

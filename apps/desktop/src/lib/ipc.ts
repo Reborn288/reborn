@@ -402,6 +402,8 @@ export interface RenameItem {
   year: number;
   season: number;
   episodes: number[];
+  audio_languages: string[];
+  catalog_identity?: CatalogIdentity;
   details: {
     source: "xml" | "library" | "native" | "none";
     video_format: string;
@@ -443,6 +445,7 @@ export interface RenamerState {
   keys: { tmdb: boolean; tvdb: boolean; tvdb_pin: boolean };
   mediainfo_library: string | null;
   mediainfo_version: string | null;
+  scan?: { added: number; found_video: boolean; unreadable: number; limited: boolean };
 }
 export interface RenameReport {
   renamed: number;
@@ -487,7 +490,11 @@ function renamerApi(scope?: "upload") {
 }
 export type RenamerApi = ReturnType<typeof renamerApi>;
 export const renamer = renamerApi();
-export const uploadRenamer = renamerApi("upload");
+export const uploadRenamer = {
+  ...renamerApi("upload"),
+  setLanguagesBulk: (ids: number[], languages: string[], replace: boolean) =>
+    call<RenamerState>("up_set_languages", { ids, languages, replace }),
+};
 
 // ---------------------------------------------------------------------------
 // «Subir» (src-tauri/src/upload.rs): local files → Usenet, with an in-memory
@@ -495,6 +502,54 @@ export const uploadRenamer = renamerApi("upload");
 
 export type LocalUploadState = "queued" | "running" | "done" | "failed" | "cancelled" | "duplicate";
 export type LocalPublicationStatus = "submitted" | "unsupported" | "failed";
+export interface CatalogIdentity {
+  kind: MediaKind;
+  tmdb_id: number | null;
+  tvdb_id: number | null;
+  season: number | null;
+  episodes: number[];
+}
+export interface PublicationReview {
+  visible_in_api: boolean;
+  verified: boolean;
+  identification_confirmed: boolean;
+  unavailable: boolean;
+}
+export interface CatalogVersion {
+  title: string | null;
+  year: number | null;
+  season: number | null;
+  episodes: number[];
+  resolution: string | null;
+  quality: string | null;
+  quality_extra: string | null;
+  edition: string | null;
+  hdr: string | null;
+  video: string | null;
+  audio: string | null;
+  audio_codecs: string | null;
+  audio_channels: string | null;
+  subtitles: string | null;
+  size_bytes: number;
+  published_at: number;
+  media_info: {
+    width: number;
+    height: number;
+    duration_secs?: number | null;
+    container_ext: string;
+    audio: { codec: string; channels: number; language: string }[];
+    subtitles: { language: string; forced: boolean }[];
+  } | null;
+  publication: PublicationReview;
+}
+export interface CatalogVersions {
+  versions: CatalogVersion[];
+  has_more: boolean;
+}
+export interface PublicationReviewEntry {
+  job_id: string;
+  publication: PublicationReview;
+}
 export interface LocalUpload {
   id: string;
   title: string;
@@ -504,6 +559,7 @@ export interface LocalUpload {
   total_bytes: number;
   state: LocalUploadState;
   coordinator: LocalPublicationStatus | null;
+  catalog_identity?: CatalogIdentity;
   progress: Progress;
   nzb_available: boolean;
   manifest_path: string | null;
@@ -541,6 +597,8 @@ export interface DirectDownloadProgress {
 export const uploads = {
   start: (ids: number[], account: string | null) => call<{ started: number[]; failed: [number, string][]; state: RenamerState }>("up_start", { ids, account }),
   list: () => call<LocalUpload[]>("up_list"),
+  catalogVersions: (queries: CatalogIdentity[], offset = 0) => call<{ results: CatalogVersions[] } | null>("up_catalog_versions", { queries, offset }),
+  publicationStatus: (jobIds: string[]) => call<{ publications: PublicationReviewEntry[] } | null>("up_publication_status", { jobIds }),
   pause: (id: string, paused: boolean) => call<boolean>("up_pause", { id, paused }),
   cancel: (id: string) => call<boolean>("up_cancel", { id }),
   dismiss: (id: string) => call<boolean>("up_dismiss", { id }),
@@ -682,7 +740,7 @@ export function answersRequest(r: RequestItem, it: { kind: MediaKind; tmdb: numb
  * `hover` reports whether something is being dragged over the window.
  * Returns the unsubscribe function; a no-op in the browser build.
  */
-export function onFileDrop(handlers: { hover: (over: boolean) => void; drop: (paths: string[]) => void }): () => void {
+export function onFileDrop(handlers: { hover: (over: boolean) => void; drop: (paths: string[]) => void; unavailable?: () => void }): () => void {
   if (isWeb()) return () => {};
   let unlisten: (() => void) | null = null;
   let cancelled = false;
@@ -698,7 +756,9 @@ export function onFileDrop(handlers: { hover: (over: boolean) => void; drop: (pa
         }
       })
       .then((u) => (cancelled ? u() : (unlisten = u))),
-  );
+  ).catch(() => {
+    if (!cancelled) handlers.unavailable?.();
+  });
   return () => {
     cancelled = true;
     unlisten?.();

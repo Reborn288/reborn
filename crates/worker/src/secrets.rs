@@ -63,13 +63,16 @@ fn check_name(name: &str) -> Result<(), SecretError> {
 }
 
 /// OS keyring.
-pub struct KeyringStore;
+pub struct KeyringStore {
+    /// The macOS desktop session keeps previously authorized reads in memory.
+    cache: Option<Mutex<HashMap<String, Secret>>>,
+}
 
 impl KeyringStore {
     /// Fails if the platform credential store cannot be initialized.
     pub fn open() -> Result<Self, SecretError> {
         match keyring::Entry::store_status() {
-            Ok(()) => Ok(Self),
+            Ok(()) => Ok(Self { cache: None }),
             Err(e) => Err(SecretError::Unavailable(e.to_string())),
         }
     }
@@ -78,24 +81,58 @@ impl KeyringStore {
         check_name(name)?;
         keyring::Entry::new(KEYRING_SERVICE, name).map_err(|e| SecretError::Backend(e.to_string()))
     }
-}
 
-impl SecretStore for KeyringStore {
-    fn get(&self, name: &str) -> Result<Option<Secret>, SecretError> {
+    fn read_entry(name: &str) -> Result<Option<Secret>, SecretError> {
         match Self::entry(name)?.get_password() {
-            Ok(v) => Ok(Some(Secret::new(v))),
+            Ok(value) => Ok(Some(Secret::new(value))),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(SecretError::Backend(e.to_string())),
         }
     }
+
+    fn read_cached(
+        &self,
+        name: &str,
+        load: impl FnOnce(&str) -> Result<Option<Secret>, SecretError>,
+    ) -> Result<Option<Secret>, SecretError> {
+        let Some(cache) = &self.cache else {
+            return load(name);
+        };
+        let mut cache = cache.lock().unwrap();
+        if let Some(value) = cache.get(name) {
+            return Ok(Some(value.clone()));
+        }
+        let value = load(name)?;
+        if let Some(secret) = &value {
+            cache.insert(name.to_string(), secret.clone());
+        }
+        Ok(value)
+    }
+}
+
+impl SecretStore for KeyringStore {
+    fn get(&self, name: &str) -> Result<Option<Secret>, SecretError> {
+        self.read_cached(name, Self::read_entry)
+    }
     fn set(&self, name: &str, value: &Secret) -> Result<(), SecretError> {
+        let cache = self.cache.as_ref().map(|cache| cache.lock().unwrap());
         Self::entry(name)?
             .set_password(value.expose())
-            .map_err(|e| SecretError::Backend(e.to_string()))
+            .map_err(|e| SecretError::Backend(e.to_string()))?;
+        if let Some(mut cache) = cache {
+            cache.insert(name.to_string(), value.clone());
+        }
+        Ok(())
     }
     fn delete(&self, name: &str) -> Result<(), SecretError> {
+        let cache = self.cache.as_ref().map(|cache| cache.lock().unwrap());
         match Self::entry(name)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(keyring::Error::NoEntry) => {
+                if let Some(mut cache) = cache {
+                    cache.remove(name);
+                }
+                Ok(())
+            }
             Err(e) => Err(SecretError::Backend(e.to_string())),
         }
     }
@@ -199,6 +236,16 @@ impl LayeredStore {
         }
     }
 
+    pub(crate) fn desktop() -> Self {
+        let mut store = Self::system();
+        if cfg!(target_os = "macos")
+            && let Some(keyring) = &mut store.keyring
+        {
+            keyring.cache = Some(Mutex::new(HashMap::new()));
+        }
+        store
+    }
+
     pub fn keyring_available(&self) -> bool {
         self.keyring.is_some()
     }
@@ -250,6 +297,40 @@ impl SecretStore for LayeredStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_keyring_reuses_authorized_reads_but_can_retry_errors_and_missing_entries() {
+        let store = KeyringStore {
+            cache: Some(Mutex::new(HashMap::new())),
+        };
+        assert!(
+            store
+                .read_cached("test.secret", |_| Err(SecretError::Backend(
+                    "denied".into()
+                )))
+                .is_err()
+        );
+        assert!(
+            store
+                .read_cached("test.secret", |_| Ok(None))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .read_cached("test.secret", |_| Ok(Some(Secret::new("example"))))
+                .unwrap(),
+            Some(Secret::new("example"))
+        );
+        assert_eq!(
+            store
+                .read_cached("test.secret", |_| panic!(
+                    "a cached value must not reopen the keyring"
+                ))
+                .unwrap(),
+            Some(Secret::new("example"))
+        );
+    }
 
     #[test]
     fn env_names_and_files() {

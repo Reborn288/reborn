@@ -110,6 +110,23 @@ archivo para cualquier enlace (antes sólo con `source_id`, es decir, magnets).
   ya tuvieron asignada una publicación, sólo los que anuncian esa
   capacidad podrán recibir su reparación.
 
+### Catálogo e historial de «Subir»
+
+- `POST /catalog-versions` consulta por lotes de hasta 32 identidades de
+  película o serie. Cada resultado ocupa la misma posición que su consulta.
+  Para series se envían temporada y episodios. El `offset` se aplica a cada
+  resultado, y `has_more` indica si hay más versiones. Un resultado vacío
+  confirma que la consulta no encontró coincidencias. Las fichas incluyen
+  datos de calidad, cobertura y revisión, sin NZB, hashes ni datos de otros
+  workers.
+- `POST /local-publication-status` acepta hasta 100 `job_ids` del manifiesto.
+  Solo devuelve los que pertenecen al worker autenticado. `publication`
+  informa por separado de la identificación, la verificación en Usenet y
+  la visibilidad en la API. Una subida eliminada o desconocida se omite.
+- Son consultas de solo lectura y no actualizan `last_seen`. Un `404` de un
+  coordinador antiguo indica que la consulta no está disponible. Se conserva
+  el `204` de `POST /local-publication` al recibir la subida.
+
 ## Estados de un trabajo
 
 `pending → assigned → running → completed` (o `reused`), con `retrying` tras

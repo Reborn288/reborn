@@ -6,7 +6,7 @@
 // makes the destination check fail with a login error; `?rank=low` puts you
 // below the top 50 of the ranking.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { roleDownloads, roleUploads, type DirectDownloadProgress, type WorkerConfig } from "./ipc";
+import { roleDownloads, roleUploads, type CatalogIdentity, type CatalogVersion, type DirectDownloadProgress, type PublicationReview, type RenameItem, type WorkerConfig } from "./ipc";
 
 export function installMocks() {
   mockWindows("main");
@@ -154,7 +154,7 @@ export function installMocks() {
       case "worker_stop": running = false; return null;
       default: return null;
     }
-  });
+  }, { shouldMockEvents: true });
 }
 
 function renamerMock(upload = false) {
@@ -184,19 +184,34 @@ function renamerMock(upload = false) {
       warnings: [],
     },
   ];
-  const state = () => structuredClone({ items, options, can_undo: undo.length > 0, keys, mediainfo_library: null, mediainfo_version: null });
+  const audioLanguages = (item: Item) => (item.audio_languages as string[] | undefined)
+    ?? (item.details as ReturnType<typeof det>).audio.map(({ language }) => language).filter(Boolean);
+  const state = () => structuredClone({ items: items.map((item) => {
+    const chosen = item.chosen as RenameItem["chosen"];
+    const catalog_identity = chosen && {
+      kind: item.kind,
+      tmdb_id: Number(chosen.tmdb_id) || null,
+      tvdb_id: Number(chosen.tvdb_id) || null,
+      season: item.kind === "tv" ? item.season : null,
+      episodes: item.episodes,
+    };
+    return { ...item, audio_languages: audioLanguages(item), catalog_identity: catalog_identity || undefined };
+  }), options, can_undo: undo.length > 0, keys, mediainfo_library: null, mediainfo_version: null });
   return (cmd: string, a: Record<string, unknown>) => {
     switch (cmd) {
       // `localStorage["mock.dialog"]` (a JSON list) picks other paths
       case "plugin:dialog|open": return JSON.parse(localStorage.getItem("mock.dialog") ?? '["/Users/demo/Descargas"]');
-      case "mr_scan":
-        if (!items.length) {
+      case "mr_scan": {
+        const before = items.length;
+        const found_video = !(a.paths as string[]).every((path) => /mock-(empty|unreadable)/.test(path));
+        if (found_video && !items.length) {
           items = sample();
           // «Subir»: a file whose audio language is unknown must be typed in
           if (upload)
             items.push({ id: 5, kind: "movie", folder: "/Users/demo/Descargas", original: "Colision.2026.2160p.mkv", proposed: "Colisión (2026) [tmdbid=1571955] 4k HDR10 [Atmos] [6ch] (h265).mkv", moves: [], title: "Colisión", year: 2026, season: -1, episodes: [], details: { ...det("2160p", "EAC3"), audio: [{ codec: "EAC3", channels: "6ch", language: "" }] }, candidates: [], chosen: cand("1571955", "Colisión", 2026, 1), auto_chosen: true, status: "error", problem: "no_language" });
         }
-        return state();
+        return { ...state(), scan: { added: items.length - before, found_video, unreadable: (a.paths as string[]).filter((path) => path.includes("mock-unreadable")).length, limited: false } };
+      }
       case "mr_clear": items = []; undo = []; return state();
       case "mr_remove": items = items.filter((i) => !(a.ids as number[]).includes(i.id)); return state();
       case "mr_choose": {
@@ -204,10 +219,19 @@ function renamerMock(upload = false) {
         for (const i of items) if ((a.ids as number[]).includes(i.id)) Object.assign(i, { chosen: c, auto_chosen: false, status: "ready", proposed: `${c.title} (${c.year})/${c.title} (${c.year}) 1080p DTS.mkv` });
         return state();
       }
-      case "mr_set_languages": {
-        const langs = a.languages as string[];
-        const i = items.find((x) => x.id === a.id);
-        if (i && langs.length) Object.assign(i, { status: "ready", problem: null, details: { ...(i.details as object), audio: langs.map((l) => ({ codec: "", channels: "", language: l })) } });
+      case "mr_set_languages":
+      case "up_set_languages": {
+        const aliases: Record<string, string | undefined> = { español: "spa", castellano: "spa", es: "spa", en: "eng", lat: "lat", spa: "spa", eng: "eng", jpn: "jpn", fra: "fra", deu: "deu", ita: "ita", por: "por" };
+        const langs = [...new Set((a.languages as string[]).map((language) => aliases[language.toLowerCase()]))];
+        if (langs.includes(undefined)) throw "bad_language";
+        const ids = cmd === "mr_set_languages" ? [a.id as number] : a.ids as number[];
+        for (const item of items) {
+          if (!ids.includes(item.id) || !langs.length) continue;
+          if (cmd === "up_set_languages" && !a.replace && audioLanguages(item).length) continue;
+          item.audio_languages = langs;
+          if (item.problem === "no_language") Object.assign(item, { status: "ready", problem: null });
+          if (item.proposed) item.proposed = item.proposed.replace(/(?: \[(?:[a-z]{3},? ?)+\])?\.mkv$/, ` [${langs.join(",")}].mkv`);
+        }
         return state();
       }
       case "mr_set_details": {
@@ -299,8 +323,23 @@ function renamerMock(upload = false) {
 
 /** «Subir»: uploads advance at ~400 MB/s after a short wait in the queue. */
 function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, joined: () => boolean, scenario: string | null) {
-  type Up = { id: string; title: string; account: string | null; files: { name: string; folder: string[]; size: number }[]; total_bytes: number; started: number; cancelled: boolean; created_at: number; duplicate: boolean; pausedAt?: number; origin?: string | null };
+  type Up = { id: string; title: string; account: string | null; files: { name: string; folder: string[]; size: number }[]; total_bytes: number; started: number; cancelled: boolean; created_at: number; duplicate: boolean; pausedAt?: number; origin?: string | null; catalog_identity?: CatalogIdentity };
   let list: Up[] = [];
+  const now = Math.floor(Date.now() / 1000);
+  const dune: CatalogIdentity = { kind: "movie", tmdb_id: 693134, tvdb_id: null, season: null, episodes: [] };
+  const review = (verified: boolean): PublicationReview => ({ verified, visible_in_api: verified, identification_confirmed: verified, unavailable: false });
+  const duneVersion: CatalogVersion = {
+    title: "Dune: Parte dos", year: 2024, season: null, episodes: [], resolution: "1080p", quality: "1080p WEB-DL",
+    quality_extra: "WEB-DL", edition: null, hdr: null, video: "h264", audio: "spa, eng", audio_codecs: "EAC3", audio_channels: "5.1", subtitles: "spa, eng",
+    media_info: null, size_bytes: 8.7e9, published_at: now - 86_400, publication: review(true),
+  };
+  if (["catalog", "catalog-offline", "catalog-unsupported"].includes(scenario ?? "")) {
+    list = ["verified", "review"].map((id) => ({
+      id, title: `Dune: Parte dos (2024) ${id === "verified" ? "1080p WEB-DL" : "2160p Remux"}`,
+      account: null, files: [{ name: "Dune.mkv", folder: [], size: 8.7e9 }], total_bytes: 8.7e9,
+      started: Date.now() - 3_600_000, created_at: now - 3600, cancelled: false, duplicate: false, catalog_identity: dune,
+    }));
+  }
   let n = 0;
   const downloads = new Map<string, () => void>();
   const view = (u: Up) => {
@@ -310,7 +349,7 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
     const state = u.duplicate ? "duplicate" : u.cancelled ? "cancelled" : el < 2 ? "queued" : missingArticle ? "error" : sent >= u.total_bytes ? "done" : "running";
     const coordinator = state === "done" && joined() ? scenario === "fallback" ? "unsupported" : scenario === "send-failed" ? "failed" : "submitted" : null;
     return {
-      id: u.id, title: u.title, account: u.account, files: u.files, total_bytes: u.total_bytes, state, origin: u.origin ?? null,
+      id: u.id, title: u.title, account: u.account, files: u.files, total_bytes: u.total_bytes, state, origin: u.origin ?? null, catalog_identity: u.catalog_identity,
       progress: { total_bytes: u.total_bytes, total_segments: 0, bytes_downloaded: sent, bytes_uploaded: sent, bytes_confirmed: sent, segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: state === "running" ? 30 : 0 },
       nzb_available: state === "done" && coordinator !== "submitted",
       manifest_path: state === "done" ? `/Users/demo/Library/Application Support/reborn/nzb/${u.title}.manifest.json` : null,
@@ -320,13 +359,34 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
   };
   return (cmd: string, a: Record<string, unknown>) => {
     switch (cmd) {
+      case "up_set_languages": return mr(cmd, a);
+      case "up_catalog_versions": {
+        if (!joined() || scenario === "catalog-unsupported") return null;
+        if (scenario === "catalog-offline") throw "coordinator offline";
+        const offset = Number(a.offset ?? 0);
+        return { results: (a.queries as CatalogIdentity[]).map((query) => ({
+          versions: query.tmdb_id === dune.tmdb_id ? [
+            duneVersion,
+            { ...duneVersion, resolution: "2160p", quality: "2160p Remux", quality_extra: "Remux", hdr: "DV HDR10", video: "h265", size_bytes: 56e9, publication: review(false) },
+            { ...duneVersion, resolution: "2160p", quality: "2160p WEB-DL", hdr: "HDR10+", video: "h265", size_bytes: 21e9 },
+          ].slice(offset) : [],
+          has_more: false,
+        })) };
+      }
+      case "up_publication_status": {
+        if (!joined() || scenario === "catalog-unsupported") return null;
+        if (scenario === "catalog-offline") throw "coordinator offline";
+        const requested = a.jobIds as string[];
+        return { publications: list.filter((upload) => requested.includes(upload.id) && view(upload).coordinator === "submitted")
+          .map((upload) => ({ job_id: upload.id, publication: review(upload.id === "verified" || (upload.id !== "review" && Date.now() - upload.started > 60_000)) })) };
+      }
       case "up_cancel_direct_download": {
         const cancel = downloads.get(String(a.downloadId));
         cancel?.();
         return !!cancel;
       }
       case "up_start": {
-        const st = mr("mr_state", {}) as { items: { id: number; kind: string; status: string; proposed: string | null; title: string; chosen: { title: string; year: number } | null; details: { size: number }; origin?: string }[] };
+        const st = mr("mr_state", {}) as { items: RenameItem[] };
         const started: number[] = [];
         const failed: [number, string][] = [];
         for (const id of a.ids as number[]) {
@@ -336,7 +396,7 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
           const stem = name.replace(/\.[^.]+$/, "");
           const show = it.chosen ? `${it.chosen.title} (${it.chosen.year}) [tvdbid=412]` : it.title;
           const folder = it.kind === "tv" ? [show, "Temporada 2 1080p"] : [];
-          list.push({ id: `u${++n}`, title: it.kind === "tv" ? `${show} - ${stem}` : stem, account: typeof a.account === "string" ? a.account : null, files: [{ name, folder, size: it.details.size }], total_bytes: it.details.size, started: scenario === "duplicate" ? Date.now() - 10_000 : Date.now(), cancelled: false, created_at: Math.floor(Date.now() / 1000), duplicate: scenario === "duplicate", origin: it.origin ?? null });
+          list.push({ id: `u${++n}`, title: it.kind === "tv" ? `${show} - ${stem}` : stem, account: typeof a.account === "string" ? a.account : null, files: [{ name, folder, size: it.details.size }], total_bytes: it.details.size, started: scenario === "duplicate" ? Date.now() - 10_000 : Date.now(), cancelled: false, created_at: Math.floor(Date.now() / 1000), duplicate: scenario === "duplicate", origin: it.origin ?? null, catalog_identity: it.catalog_identity });
           started.push(id);
         }
         return { started, failed, state: mr("mr_remove", { ids: started }) };

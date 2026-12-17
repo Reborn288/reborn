@@ -10,7 +10,7 @@
 use super::history::HistoryEntry;
 use super::mediainfo;
 use super::providers::{self, Candidate, Client, Endpoints, Keys, MediaKind};
-use super::session::{ItemView, Options, RenameReport, ScanMode, Session};
+use super::session::{ItemView, Options, RenameReport, ScanMode, ScanReport, Session};
 use reborn_core::Secret;
 use reborn_worker::secrets::{LayeredStore, SecretStore};
 use serde::Serialize;
@@ -121,6 +121,7 @@ impl RenamerState {
             keys,
             mediainfo_library: mediainfo::ffi::library_path(),
             mediainfo_version: mediainfo::ffi::version(),
+            scan: None,
         })
     }
 
@@ -150,6 +151,8 @@ pub struct Snapshot {
     pub mediainfo_library: Option<String>,
     /// e.g. `MediaInfoLib - v22.12`.
     pub mediainfo_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan: Option<ScanReport>,
 }
 
 #[derive(Serialize)]
@@ -179,10 +182,13 @@ impl RenamerState {
     ) -> Res<Snapshot> {
         let paths = paths.iter().map(|p| absolute(p)).collect::<Res<Vec<_>>>()?;
         let session = Arc::clone(self.session(scope.as_deref())?);
-        tokio::task::spawn_blocking(move || session.blocking_lock().scan(&paths, mode))
-            .await
-            .map_err(err)?;
-        self.snapshot_of(scope.as_deref()).await
+        let report =
+            tokio::task::spawn_blocking(move || session.blocking_lock().scan_report(&paths, mode))
+                .await
+                .map_err(err)?;
+        let mut snapshot = self.snapshot_of(scope.as_deref()).await?;
+        snapshot.scan = Some(report);
+        Ok(snapshot)
     }
 
     pub async fn clear(&self, scope: Option<String>) -> Res<Snapshot> {
@@ -260,6 +266,19 @@ impl RenamerState {
             .await
             .set_languages(id, languages)?;
         self.snapshot_of(scope.as_deref()).await
+    }
+
+    pub async fn set_upload_languages(
+        &self,
+        ids: Vec<u32>,
+        languages: Vec<String>,
+        replace: bool,
+    ) -> Res<Snapshot> {
+        self.upload_session
+            .lock()
+            .await
+            .set_languages_bulk(&ids, &languages, replace)?;
+        self.snapshot_of(Some("upload")).await
     }
 
     pub async fn set_details(

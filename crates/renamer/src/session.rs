@@ -107,6 +107,37 @@ pub struct Item {
 }
 
 impl Item {
+    fn catalog_identity(&self, candidate: &Candidate) -> reborn_protocol::CatalogIdentity {
+        reborn_protocol::CatalogIdentity {
+            kind: match self.kind {
+                MediaKind::Movie => reborn_protocol::LocalMediaKind::Movie,
+                MediaKind::Tv => reborn_protocol::LocalMediaKind::Tv,
+            },
+            tmdb_id: positive_id(&candidate.tmdb_id).or_else(|| {
+                (candidate.provider == Provider::Tmdb)
+                    .then(|| positive_id(&candidate.id))
+                    .flatten()
+            }),
+            tvdb_id: positive_id(&candidate.tvdb_id).or_else(|| {
+                (candidate.provider == Provider::Tvdb)
+                    .then(|| positive_id(&candidate.id))
+                    .flatten()
+            }),
+            season: (self.kind == MediaKind::Tv)
+                .then(|| u32::try_from(self.season).ok())
+                .flatten(),
+            episodes: if self.kind == MediaKind::Tv {
+                self.episodes
+                    .iter()
+                    .filter_map(|&episode| u32::try_from(episode).ok())
+                    .filter(|&episode| episode > 0)
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
     /// Audio languages for the name: the hand-set ones, else the detected
     /// ones.
     fn audio_languages(&self) -> Vec<String> {
@@ -252,6 +283,9 @@ pub struct ItemView {
     pub year: i32,
     pub season: i32,
     pub episodes: Vec<i32>,
+    pub audio_languages: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_identity: Option<reborn_protocol::CatalogIdentity>,
     pub details: DetailsView,
     pub candidates: Vec<Candidate>,
     pub chosen: Option<Candidate>,
@@ -271,6 +305,14 @@ pub struct RenameReport {
     pub renamed: usize,
     pub skipped: usize,
     pub failed: Vec<(u32, String)>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ScanReport {
+    pub added: usize,
+    pub found_video: bool,
+    pub unreadable: usize,
+    pub limited: bool,
 }
 
 /// The protocol form of an item's MediaInfo analysis, when there is one.
@@ -474,21 +516,34 @@ fn is_disc_folder(name: &str) -> bool {
 }
 
 /// Walks `root` collecting video and subtitle files per folder.
-fn walk(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+fn walk(root: &Path, depth: usize, out: &mut Vec<PathBuf>, report: &mut ScanReport) {
     if depth > MAX_DEPTH || out.len() >= MAX_FILES {
+        report.limited = true;
         return;
     }
     let Ok(rd) = std::fs::read_dir(root) else {
+        report.unreadable += 1;
         return;
     };
-    let mut entries: Vec<_> = rd.flatten().collect();
+    let mut entries: Vec<_> = rd
+        .filter_map(|entry| match entry {
+            Ok(entry) => Some(entry),
+            Err(_) => {
+                report.unreadable += 1;
+                None
+            }
+        })
+        .collect();
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let name = e.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || name.starts_with("@ea") || name == "$RECYCLE.BIN" {
             continue;
         }
-        let Ok(ft) = e.file_type() else { continue };
+        let Ok(ft) = e.file_type() else {
+            report.unreadable += 1;
+            continue;
+        };
         if ft.is_symlink() {
             continue;
         }
@@ -496,13 +551,14 @@ fn walk(root: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         if ft.is_dir() {
             // disc structures keep their names (tmm does not rename them)
             if !is_disc_folder(&name) {
-                walk(&p, depth + 1, out);
+                walk(&p, depth + 1, out, report);
             }
         } else if ft.is_file() && (is_video(&p) || is_subtitle(&p)) {
-            out.push(p);
             if out.len() >= MAX_FILES {
+                report.limited = true;
                 return;
             }
+            out.push(p);
         }
     }
 }
@@ -606,6 +662,11 @@ impl Session {
     /// Adds what is under `paths` (files or folders). Files already in the
     /// list are skipped. Reads MediaInfo for every new video (blocking).
     pub fn scan(&mut self, paths: &[PathBuf], mode: ScanMode) -> usize {
+        self.scan_report(paths, mode).added
+    }
+
+    pub(super) fn scan_report(&mut self, paths: &[PathBuf], mode: ScanMode) -> ScanReport {
+        let mut report = ScanReport::default();
         let known: HashSet<PathBuf> = self
             .items
             .iter()
@@ -615,11 +676,12 @@ impl Session {
         let mut folders: Folders = HashMap::new();
         for p in paths {
             let Ok(meta) = std::fs::symlink_metadata(p) else {
+                report.unreadable += 1;
                 continue;
             };
             if meta.is_dir() {
                 let mut files = Vec::new();
-                walk(p, 0, &mut files);
+                walk(p, 0, &mut files, &mut report);
                 for f in files {
                     let folder = f.parent().map(Path::to_path_buf).unwrap_or_default();
                     let e = folders
@@ -629,10 +691,12 @@ impl Session {
                         e.1.push(f.clone());
                     }
                     if is_video(&f) {
+                        report.found_video = true;
                         e.2.insert(f);
                     }
                 }
             } else if meta.is_file() && is_video(p) {
+                report.found_video = true;
                 // a single file: bring its stack parts and subtitles along
                 let folder = p.parent().map(Path::to_path_buf).unwrap_or_default();
                 let root = folder
@@ -655,7 +719,8 @@ impl Session {
             }
         }
 
-        self.ingest(folders, &known, mode)
+        report.added = self.ingest(folders, &known, mode);
+        report
     }
 
     /// Adds the videos and subtitles of a remote origin («Subir»): an
@@ -1266,38 +1331,18 @@ impl Session {
                 )
             }
         };
+        let identity = it.catalog_identity(c);
         Ok(UploadPlan {
             title,
             folder,
             files,
             remote,
             metadata: reborn_worker::local_upload::LocalMediaMetadata {
-                kind: match it.kind {
-                    MediaKind::Movie => reborn_worker::local_upload::LocalMediaKind::Movie,
-                    MediaKind::Tv => reborn_worker::local_upload::LocalMediaKind::Tv,
-                },
-                tmdb_id: positive_id(&c.tmdb_id).or_else(|| {
-                    (c.provider == Provider::Tmdb)
-                        .then(|| positive_id(&c.id))
-                        .flatten()
-                }),
-                tvdb_id: positive_id(&c.tvdb_id).or_else(|| {
-                    (c.provider == Provider::Tvdb)
-                        .then(|| positive_id(&c.id))
-                        .flatten()
-                }),
-                season: (it.kind == MediaKind::Tv)
-                    .then(|| u32::try_from(it.season).ok())
-                    .flatten(),
-                episodes: if it.kind == MediaKind::Tv {
-                    it.episodes
-                        .iter()
-                        .filter_map(|episode| u32::try_from(*episode).ok())
-                        .filter(|episode| *episode > 0)
-                        .collect()
-                } else {
-                    Vec::new()
-                },
+                kind: identity.kind,
+                tmdb_id: identity.tmdb_id,
+                tvdb_id: identity.tvdb_id,
+                season: identity.season,
+                episodes: identity.episodes,
                 audio_languages,
                 quality: Some(it.details.video_format()).filter(|q| !q.is_empty()),
             },
@@ -1636,6 +1681,15 @@ impl Session {
             year: it.year,
             season: it.season,
             episodes: it.episodes.clone(),
+            audio_languages: it.upload_languages(),
+            catalog_identity: self
+                .upload
+                .then(|| {
+                    it.chosen
+                        .as_ref()
+                        .map(|candidate| it.catalog_identity(candidate))
+                })
+                .flatten(),
             details,
             candidates: it.candidates.clone(),
             chosen: it.chosen.clone(),
@@ -2231,6 +2285,41 @@ impl Session {
     /// An empty list goes back to the detected ones. Fails with
     /// `bad_language` on a value that is not a language.
     pub fn set_languages(&mut self, id: u32, languages: Vec<String>) -> Result<(), String> {
+        let codes = Self::language_codes(&languages)?;
+        if let Some(item) = self.item_mut(id) {
+            item.manual_languages = codes;
+        }
+        Ok(())
+    }
+
+    pub fn set_languages_bulk(
+        &mut self,
+        ids: &[u32],
+        languages: &[String],
+        replace: bool,
+    ) -> Result<(), String> {
+        let codes = Self::language_codes(languages)?;
+        if codes.is_empty() {
+            return Err("bad_language".into());
+        }
+        let ids: HashSet<_> = ids.iter().copied().collect();
+        let selected: Vec<_> = self
+            .items
+            .iter_mut()
+            .filter(|item| ids.contains(&item.id))
+            .collect();
+        if selected.len() != ids.len() {
+            return Err("not_in_list".into());
+        }
+        for item in selected {
+            if replace || item.upload_languages().is_empty() {
+                item.manual_languages.clone_from(&codes);
+            }
+        }
+        Ok(())
+    }
+
+    fn language_codes(languages: &[String]) -> Result<Vec<String>, String> {
         let mut codes: Vec<String> = Vec::new();
         for l in languages
             .iter()
@@ -2242,10 +2331,7 @@ impl Session {
                 codes.push(code);
             }
         }
-        if let Some(item) = self.item_mut(id) {
-            item.manual_languages = codes;
-        }
-        Ok(())
+        Ok(codes)
     }
 
     /// Technical data typed in by hand: resolution, video codec, HDR and
@@ -2468,6 +2554,91 @@ mod tests {
             runtime_mins: None,
             seasons_count: 0,
         }
+    }
+
+    #[test]
+    fn scan_reports_empty_unreadable_limited_and_existing_paths() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let root = dir.path();
+        let empty = root.join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let mut upload = Session::for_upload();
+        let report = upload.scan_report(&[empty, root.join("missing")], ScanMode::Auto);
+        assert_eq!(report.unreadable, 1);
+        assert!(!report.found_video);
+
+        let nested = root.join("collection");
+        write(&nested.join("Alien.1979.mkv"), b"media");
+        let mut too_deep = nested.clone();
+        for _ in 0..=MAX_DEPTH {
+            too_deep.push("nested");
+        }
+        write(&too_deep.join("Deep.1977.mkv"), b"media");
+        let report = upload.scan_report(std::slice::from_ref(&nested), ScanMode::Movies);
+        assert_eq!(report.added, 1);
+        assert!(report.limited);
+        assert!(report.found_video);
+        let report = upload.scan_report(&[nested], ScanMode::Movies);
+        assert_eq!(report.added, 0);
+        assert!(report.found_video);
+    }
+
+    #[test]
+    fn upload_languages_bulk_fills_missing_and_validates_before_replacing() {
+        let dir = tempfile::tempdir().expect("tmp");
+        write(&dir.path().join("Alien.1979.mkv"), b"media");
+        write(&dir.path().join("Aliens.1986.mkv"), b"media");
+        let mut upload = Session::for_upload();
+        assert_eq!(
+            upload.scan(&[dir.path().to_path_buf()], ScanMode::Movies),
+            2
+        );
+        let known = upload.items[0].id;
+        let missing = upload.items[1].id;
+        upload.items[1].chosen = Some(movie("Aliens", 1986, "679"));
+        upload.set_languages(known, vec!["jpn".into()]).unwrap();
+
+        let selection = [missing, known, known];
+        upload
+            .set_languages_bulk(&selection, &["Español, eng".into(), "spa".into()], false)
+            .unwrap();
+        let views = upload.views();
+        let existing = views.iter().find(|item| item.id == known).unwrap();
+        assert_eq!(existing.audio_languages, ["jpn"]);
+        assert_eq!(existing.status, Status::Unidentified);
+        let filled = views.iter().find(|item| item.id == missing).unwrap();
+        assert_eq!(filled.audio_languages, ["spa", "eng"]);
+        assert_eq!(filled.status, Status::Ready);
+        assert!(
+            filled
+                .proposed
+                .as_deref()
+                .is_some_and(|name| name.contains("spa"))
+        );
+
+        assert_eq!(
+            upload.set_languages_bulk(&selection, &["fra, xx-nope".into()], true),
+            Err("bad_language".into())
+        );
+        assert_eq!(
+            upload.set_languages_bulk(&[known, u32::MAX], &["fra".into()], true),
+            Err("not_in_list".into())
+        );
+        assert_eq!(upload.item_mut(known).unwrap().upload_languages(), ["jpn"]);
+        assert_eq!(
+            upload.item_mut(missing).unwrap().upload_languages(),
+            ["spa", "eng"]
+        );
+
+        upload
+            .set_languages_bulk(&selection, &["fra".into()], true)
+            .unwrap();
+        assert!(
+            upload
+                .views()
+                .iter()
+                .all(|item| item.audio_languages == ["fra"])
+        );
     }
 
     #[test]

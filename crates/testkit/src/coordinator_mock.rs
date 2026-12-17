@@ -35,6 +35,8 @@ struct Inner {
     failed: Vec<proto::FailRequest>,
     local_publications: Vec<(String, proto::LocalPublicationRequest)>,
     accepts_local: bool,
+    accepts_uploader_queries: bool,
+    catalog_versions: Vec<(proto::CatalogIdentity, proto::CatalogVersion)>,
     duplicate_hashes: Vec<(u64, String)>,
 }
 
@@ -94,6 +96,8 @@ impl CoordinatorMock {
             .route("/complete", post(complete))
             .route("/fail", post(fail))
             .route("/check-duplicate", post(check_duplicate))
+            .route("/catalog-versions", post(catalog_versions))
+            .route("/local-publication-status", post(local_publication_status))
             .route(
                 "/local-publication",
                 post(local_publication).layer(DefaultBodyLimit::max(proto::MAX_NZB_BYTES * 2)),
@@ -162,6 +166,22 @@ impl CoordinatorMock {
     /// Opt in to the local-worker endpoints. The default models an older server.
     pub fn enable_local_uploads(&self) {
         self.state.lock().unwrap().accepts_local = true;
+    }
+
+    pub fn enable_uploader_queries(&self) {
+        self.state.lock().unwrap().accepts_uploader_queries = true;
+    }
+
+    pub fn seed_catalog_version(
+        &self,
+        identity: proto::CatalogIdentity,
+        version: proto::CatalogVersion,
+    ) {
+        self.state
+            .lock()
+            .unwrap()
+            .catalog_versions
+            .push((identity, version));
     }
 
     pub fn seed_local_duplicate(&self, size: u64, hash: String) {
@@ -242,6 +262,66 @@ async fn local_publication(
         state.local_publications.push((worker, request));
     }
     StatusCode::NO_CONTENT
+}
+
+async fn catalog_versions(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<proto::CatalogVersionsRequest>,
+) -> Response {
+    let state = st.lock().unwrap();
+    if !state.accepts_uploader_queries {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if worker_of(&state, &headers).is_none() {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let results = request
+        .queries
+        .iter()
+        .map(|query| proto::CatalogVersions {
+            versions: state
+                .catalog_versions
+                .iter()
+                .filter(|(candidate, _)| candidate == query)
+                .skip(request.offset as usize)
+                .map(|(_, version)| version.clone())
+                .collect(),
+            has_more: false,
+        })
+        .collect();
+    Json(proto::CatalogVersionsResponse { results }).into_response()
+}
+
+async fn local_publication_status(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<proto::LocalPublicationStatusRequest>,
+) -> Response {
+    let state = st.lock().unwrap();
+    if !state.accepts_uploader_queries {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(worker) = worker_of(&state, &headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let publications = state
+        .local_publications
+        .iter()
+        .filter(|(owner, publication)| {
+            *owner == worker && request.job_ids.contains(&publication.manifest.job_id)
+        })
+        .map(|(_, publication)| proto::PublicationReviewEntry {
+            job_id: publication.manifest.job_id.clone(),
+            publication: proto::PublicationReview {
+                visible_in_api: false,
+                verified: false,
+                identification_confirmed: false,
+                unavailable: false,
+            },
+        })
+        .collect();
+    Json(proto::LocalPublicationStatusResponse { publications }).into_response()
 }
 
 async fn check_duplicate(

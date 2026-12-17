@@ -15,6 +15,7 @@ import { answersRequest, formatBytes, formatSpeed, ipc, onFileDrop, pickPaths, r
 import { cx, errorText, ItemSheet, matchLine, StatusBadge, techLine, useProblem } from "./MediaRenamer";
 import TelegramSearch from "../components/TelegramSearch";
 import { connect as connectBrowser, holdFiles } from "../lib/browserSource";
+import { CatalogDetails, HistoryReviewLabel, catalogKey, catalogResult, fetchCatalog, useCatalog, usePublicationReviews, type CatalogCheck } from "./UploadCatalog";
 
 const ACCOUNT_KEY = "reborn.upload.account";
 
@@ -71,6 +72,13 @@ interface DownloadUpload {
   path?: string;
 }
 
+interface UploadConfirmation {
+  items: RenameItem[];
+  account: string | null;
+  scope: string;
+  checks: Map<string, CatalogCheck> | null;
+}
+
 /** Accounts, coordinator and metadata keys live in the global settings. */
 export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Overview; onSettings: (focus: FixTarget) => void; settingsVersion?: number }) {
   const { t } = useTranslation();
@@ -78,10 +86,15 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   const [st, setSt] = useState<RenamerState | null>(null);
   const [mode, setMode] = useState<ScanMode>("auto");
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [editLanguages, setEditLanguages] = useState(false);
+  const [replaceLanguages, setReplaceLanguages] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: "good" | "bad" | "info"; text: string } | null>(null);
+  const [importWarning, setImportWarning] = useState<string | null>(null);
+  const [dropBlocked, setDropBlocked] = useState(false);
+  const importing = useRef(false);
   const [openId, setOpenId] = useState<number | null>(null);
-  const [confirm, setConfirm] = useState<number[] | null>(null);
+  const [pendingConfirm, setConfirm] = useState<UploadConfirmation | null>(null);
   const [list, setList] = useState<LocalUpload[]>([]);
   const [accounts, setAccounts] = useState<UsenetProfile[]>([]);
   // "" = every upload account (like Collaborate)
@@ -179,6 +192,9 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
     async (label: string, f: () => Promise<RenamerState | void>) => {
       setBusy(label);
       setMessage(null);
+      setImportWarning(null);
+      setDropBlocked(false);
+      setConfirm(null);
       try {
         const s = await f();
         if (s) setSt(s);
@@ -192,8 +208,23 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   );
 
   const items = useMemo(() => st?.items ?? [], [st]);
+  const coordinatorScope = ov.coordinator_joined ? JSON.stringify([ov.coordinator_url, settingsVersion]) : "";
+  const catalog = useCatalog(items.map((item) => item.catalog_identity), coordinatorScope);
+  const confirm = pendingConfirm?.scope === coordinatorScope ? pendingConfirm : null;
+  const withoutMatches = confirm?.items.filter((item) => {
+    const check = catalogResult(item.catalog_identity, confirm.checks, !!coordinatorScope);
+    return check.status === "found" && !check.page.versions.length;
+  }) ?? [];
+  const withoutMatchIds = new Set(withoutMatches.map(({ id }) => id));
+  const hasMatches = confirm?.items.some((item) => {
+    const check = catalogResult(item.catalog_identity, confirm.checks, !!coordinatorScope);
+    return check.status === "found" && check.page.versions.length;
+  });
   const readyIds = items.filter((i) => i.status === "ready").map((i) => i.id);
-  const toUpload = [...selected].filter((id) => readyIds.includes(id));
+  const uploadItems = items.filter((item) => item.status === "ready" && selected.has(item.id));
+  const waitingForCatalog = (item: RenameItem) => catalogResult(item.catalog_identity, catalog, !!coordinatorScope).status === "checking";
+  const missingLanguages = items.filter((item) => item.audio_languages.length === 0);
+  const languageTargets = (replaceLanguages ? items : missingLanguages).filter((item) => selected.has(item.id));
   const open = items.find((i) => i.id === openId) ?? null;
 
   useEffect(() => {
@@ -233,31 +264,63 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   async function add(directory: boolean) {
     // web interface: the computer of this browser (the server's folders have their own button)
     if (webUi()) { (directory ? folderInput : fileInput).current?.click(); return; }
-    const paths = await pickPaths(directory).catch(() => null);
-    if (paths?.length) await addPaths(paths);
+    try {
+      const paths = await pickPaths(directory);
+      if (paths?.length) await addPaths(paths);
+    } catch (e) {
+      setMessage({ tone: "bad", text: problem(errorText(e)) ?? errorText(e) });
+    }
   }
 
   async function addPaths(paths: string[]) {
-    // dropped NZBs are read from Usenet; everything else is scanned on disk
-    const nzbs = ov.upload_from_nzb ? paths.filter(isNzb) : [];
-    const rest = paths.filter((p) => !nzbs.includes(p));
-    if (nzbs.length) await addRemote("nzb", () => uploads.addNzb(nzbs, mode));
-    if (!rest.length) return;
-    await run("scan", async () => {
-      const s = await api.scan(rest, mode);
-      const ids = s.items.filter((i) => !i.chosen).map((i) => i.id);
-      if (ids.length && (s.keys.tmdb || s.keys.tvdb)) {
-        setSt(s);
+    if (importing.current || busy) {
+      setDropBlocked(true);
+      return;
+    }
+    importing.current = true;
+    setConfirm(null);
+    setDropBlocked(false);
+    setImportWarning(null);
+    setMessage(null);
+    try {
+      // NZBs selected directly are read from Usenet. Scan the rest on disk.
+      const nzbs = ov.upload_from_nzb ? paths.filter(isNzb) : [];
+      const rest = paths.filter((p) => !nzbs.includes(p));
+      if (nzbs.length) await addRemote("nzb", () => uploads.addNzb(nzbs, mode));
+      if (!rest.length) return;
+
+      setBusy("scan");
+      const state = await api.scan(rest, mode);
+      setSt(state);
+      const notices: string[] = [];
+      const report = state.scan;
+      if (report?.unreadable) notices.push(t("upload.importUnreadable", { count: report.unreadable }));
+      if (report?.limited) notices.push(t("upload.importLimited"));
+      const ids = state.items.filter((i) => !i.chosen).map((i) => i.id);
+      if (ids.length && (state.keys.tmdb || state.keys.tvdb)) {
         setBusy("identify");
-        return api.identify(ids);
+        try {
+          setSt(await api.identify(ids));
+        } catch (e) {
+          notices.push(problem(errorText(e)) ?? errorText(e));
+        }
       }
-      return s;
-    });
-    // videos inside .rar sets and .001 pieces, read without extracting
-    await addRemote("scan", () => uploads.addArchives(rest, mode), {
-      quiet: true,
-      retry: (pw) => uploads.addArchives(rest, mode, pw),
-    });
+      setImportWarning(notices.join(" ") || null);
+
+      // Videos inside .rar sets and .001 pieces are read without extracting.
+      await addRemote("scan", () => uploads.addArchives(rest, mode), {
+        quiet: true,
+        emptyText: report && !report.added && !notices.length && !nzbs.length
+          ? t(report.found_video ? "upload.importNoNew" : "upload.importEmpty")
+          : undefined,
+        retry: (pw) => uploads.addArchives(rest, mode, pw),
+      });
+    } catch (e) {
+      setMessage({ tone: "bad", text: problem(errorText(e)) ?? errorText(e) });
+    } finally {
+      importing.current = false;
+      setBusy(null);
+    }
   }
 
   /** Adds an AllDebrid link, NZBs or archives, then identifies what was
@@ -266,10 +329,15 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   async function addRemote(
     label: string,
     f: () => Promise<RemoteAddReport>,
-    opts: { quiet?: boolean; retry?: (password: string) => Promise<RemoteAddReport>; onDownloadRequired?: (archive7z: boolean) => void; mode?: ScanMode; busyLabel?: string; autoUpload?: DownloadUpload } = {},
+    opts: { quiet?: boolean; emptyText?: string; retry?: (password: string) => Promise<RemoteAddReport>; onDownloadRequired?: (archive7z: boolean) => void; mode?: ScanMode; busyLabel?: string; autoUpload?: DownloadUpload } = {},
   ): Promise<boolean> {
     setBusy(opts.busyLabel ?? label);
-    if (!opts.quiet) setMessage(null);
+    if (!opts.quiet) {
+      setConfirm(null);
+      setMessage(null);
+      setImportWarning(null);
+      setDropBlocked(false);
+    }
     try {
       const r = await f();
       let retryFn = opts.retry;
@@ -285,7 +353,10 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
       const skipped = r.skipped ?? [];
       const incomplete = r.incomplete ?? [];
       let hasWarnings = !!(r.archives || lockedCount || skipped.length || incomplete.length);
-      if (opts.quiet && !r.added && !hasWarnings) return false;
+      if (opts.quiet && !r.added && !hasWarnings) {
+        if (opts.emptyText) setMessage({ tone: "info", text: opts.emptyText });
+        return false;
+      }
       const text = [r.added ? t("upload.remote.added", { n: r.added }) : t("upload.remote.nothing")];
       if (r.archives) text.push(t("upload.remote.archives", { n: r.archives }));
       if (lockedCount) text.push(t(retryFn ? "upload.remote.lockedAsk" : "upload.remote.locked", { n: lockedCount }));
@@ -316,6 +387,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
           hasWarnings = true;
         }
         if (ready.length) {
+          // The user explicitly chose to upload after downloading.
           setBusy("upload");
           try {
             const queued = await queueUpload(ready.map((item) => item.id), ready, opts.autoUpload.account);
@@ -448,28 +520,35 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   const uploadProblems = (failed: [number, string][]) =>
     [...new Set(failed.map(([, code]) => problem(code) ?? code))];
 
-  async function doUpload(ids: number[]) {
-    setConfirm(null);
+  function confirmUpload(files: RenameItem[], accountChoice: string | null, retry = false) {
+    const confirmation = { items: files, account: accountChoice, scope: coordinatorScope, checks: retry ? null : catalog ?? new Map<string, CatalogCheck>() };
+    setConfirm(confirmation);
+    if (retry) {
+      void fetchCatalog(files.map((item) => item.catalog_identity)).then((checks) => {
+        setConfirm((current) => current === confirmation ? { ...confirmation, checks } : current);
+      });
+    }
+  }
+
+  async function doUpload(files: RenameItem[], accountChoice: string | null) {
     await run("upload", async () => {
-      const r = await queueUpload(ids, items, chosen || null);
+      const r = await queueUpload(files.map(({ id }) => id), files, accountChoice);
       setMessage(
         r.failed.length
           ? { tone: "bad", text: `${t("upload.started", { n: r.started.length })} ${t("upload.notStarted", { n: r.failed.length })}: ${uploadProblems(r.failed).join(" · ")}` }
           : { tone: "good", text: t("upload.started", { n: r.started.length }) },
       );
-      setSelected(new Set());
+      setSelected((previous) => new Set([...previous].filter((id) => !r.started.includes(id))));
       return r.state;
     });
   }
 
-  // Files or folders dragged from Finder/Explorer onto the window. Ignored
-  // while another action runs, like the buttons, which are disabled then.
+  // Files or folders dragged from Finder/Explorer use the same path as the picker.
   const [dragging, setDragging] = useState(false);
+  const [dropUnavailable, setDropUnavailable] = useState(false);
   const dropRef = useRef<(paths: string[]) => void>(() => {});
-  dropRef.current = (paths) => {
-    if (!busy) void addPaths(paths);
-  };
-  useEffect(() => onFileDrop({ hover: setDragging, drop: (p) => dropRef.current(p) }), []);
+  dropRef.current = (paths) => void addPaths(paths);
+  useEffect(() => onFileDrop({ hover: setDragging, drop: (p) => dropRef.current(p), unavailable: () => setDropUnavailable(true) }), []);
 
   if (!st) return null;
   const noKeys = !st.keys.tmdb && !st.keys.tvdb;
@@ -513,6 +592,9 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         </Notice>
       )}
       {message && <Notice tone={message.tone}>{message.text}</Notice>}
+      {importWarning && <Notice tone="warn">{importWarning}</Notice>}
+      {dropBlocked && <Notice tone="warn">{t("upload.importBusy")}</Notice>}
+      {dropUnavailable && <Notice tone="warn">{t("upload.importDropUnavailable")}</Notice>}
 
       {activeDownload && (
         <DownloadProgress
@@ -526,6 +608,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
       {directDownload && (
         <Notice tone="warn">
           <p role="alert">{t(directDownload.archive7z ? "upload.remote.archive7zPrompt" : "upload.remote.downloadPrompt")}</p>
+          {ov.coordinator_joined && <p className="mt-1 text-xs">{t("upload.catalog.downloadReview")}</p>}
           <div className="mt-2 flex flex-wrap gap-2">
             <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setDirectDownload(null)}>{t("common.cancel")}</Button>
             <Button variant="secondary" className="h-8 px-3 text-xs" disabled={!!busy} onClick={() => void allowFullDirectDownload(false)}>{t("upload.remote.downloadConfirm")}</Button>
@@ -600,8 +683,8 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         >
           {t("renamer.identify")}
         </Button>
-        <Button icon={<UploadCloud size={16} />} loading={busy === "upload"} disabled={!!busy || !toUpload.length || noAccount} onClick={() => setConfirm(toUpload)}>
-          {toUpload.length ? t("upload.uploadN", { n: toUpload.length }) : t("upload.upload")}
+        <Button icon={<UploadCloud size={16} />} loading={busy === "upload"} disabled={!!busy || !uploadItems.length || noAccount || uploadItems.some(waitingForCatalog)} onClick={() => confirmUpload(uploadItems, chosen || null)}>
+          {uploadItems.length ? t("upload.uploadN", { n: uploadItems.length }) : t("upload.upload")}
         </Button>
         <div className="ml-auto">
           <Button variant="ghost" icon={<Trash2 size={16} />} disabled={!!busy || !items.length} onClick={() => run("clear", api.clear)}>
@@ -690,20 +773,31 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
       )}
 
       {confirm && (
-        <Notice
-          tone="warn"
-          action={
-            <div className="flex shrink-0 gap-2">
-              <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setConfirm(null)}>
-                {t("common.cancel")}
-              </Button>
-              <Button className="h-8 px-3 text-xs" onClick={() => doUpload(confirm)}>
-                {t("upload.confirmYes")}
-              </Button>
-            </div>
-          }
-        >
-          {t(ov.coordinator_joined ? "upload.confirmJoined" : "upload.confirm", { n: confirm.length })}
+        <Notice tone="warn">
+          <p>{t(ov.coordinator_joined ? "upload.confirmJoined" : "upload.confirm", { n: confirm.items.length })}</p>
+          {!!coordinatorScope && (confirm.checks === null
+            ? <p className="mt-2 text-xs" role="status">{t("upload.catalog.checking")}</p>
+            : <ul className="mt-2 space-y-2">
+                {confirm.items.filter((item) => !withoutMatchIds.has(item.id)).map((item) => (
+                  <li key={item.id} className="rounded-lg border border-line bg-card p-2.5 text-xs">
+                    <p className="break-words font-medium">{item.proposed ?? item.original}</p>
+                    <CatalogDetails identity={item.catalog_identity} check={catalogResult(item.catalog_identity, confirm.checks, true)} expanded />
+                  </li>
+                ))}
+                {withoutMatches.length > 0 && <li className="text-xs">{t("upload.catalog.noMatchesCount", { count: withoutMatches.length })}</li>}
+              </ul>)}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setConfirm(null)}>{t("common.cancel")}</Button>
+            {confirm.checks && [...confirm.checks.values()].some((value) => value.status === "error") && (
+              <Button variant="secondary" className="h-8 px-3 text-xs" disabled={!!busy} onClick={() => confirmUpload(confirm.items, confirm.account, true)}>{t("upload.catalog.retry")}</Button>
+            )}
+            {!!hasMatches && withoutMatches.length > 0 && (
+              <Button variant="secondary" className="h-8 px-3 text-xs" disabled={!!busy || noAccount} onClick={() => doUpload(withoutMatches, confirm.account)}>{t("upload.catalog.onlyNew")}</Button>
+            )}
+            <Button className="h-8 px-3 text-xs" disabled={!!busy || !confirm.checks || noAccount} onClick={() => doUpload(confirm.items, confirm.account)}>
+              {t(hasMatches ? "upload.catalog.includeMatches" : "upload.confirmYes")}
+            </Button>
+          </div>
         </Notice>
       )}
 
@@ -721,14 +815,37 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
       ) : (
         <div className={cx("overflow-hidden rounded-2xl border bg-card shadow-card transition-colors", dragging ? "border-violet-500 ring-2 ring-violet-500/30" : "border-line")}>
           <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-2.5 text-xs">
-            <button type="button" className="font-medium text-violet-600 hover:underline dark:text-violet-400" onClick={() => setSelected(new Set(readyIds))}>
+            <button type="button" className="font-medium text-violet-600 hover:underline dark:text-violet-400" disabled={!!busy} onClick={() => setSelected(new Set(readyIds))}>
               {t("renamer.selectReady")}
             </button>
-            <button type="button" className="text-muted hover:text-ink" onClick={() => setSelected(new Set())}>
+            <button type="button" className="text-muted hover:text-ink disabled:opacity-50" disabled={!!busy || !missingLanguages.length} onClick={() => setSelected(new Set(missingLanguages.map((item) => item.id)))}>
+              {t("upload.selectWithoutLanguage")}
+            </button>
+            <button type="button" className="text-muted hover:text-ink" disabled={!!busy} onClick={() => setSelected(new Set())}>
               {t("renamer.selectNone")}
+            </button>
+            <button type="button" className="font-medium text-violet-600 hover:underline disabled:opacity-50 dark:text-violet-400" disabled={!!busy || !selected.size} aria-expanded={editLanguages && !!selected.size} onClick={() => {
+              setReplaceLanguages(false);
+              setEditLanguages(!editLanguages);
+            }}>
+              {t("upload.editLanguages")}
             </button>
             <span className="ml-auto text-muted">{t("renamer.selected", { n: selected.size })}</span>
           </div>
+          {editLanguages && selected.size > 0 && (
+            <div className="border-b border-line px-4 py-2.5">
+              <LanguageInput disabled={!!busy || !languageTargets.length} onSave={(languages) => run("languages", async () => {
+                const state = await api.setLanguagesBulk([...selected], languages, replaceLanguages);
+                setEditLanguages(false);
+                return state;
+              })} />
+              <label className="mt-2 flex items-center gap-2 text-xs text-muted">
+                <input type="checkbox" checked={replaceLanguages} disabled={!!busy} onChange={(e) => setReplaceLanguages(e.target.checked)} />
+                {t("upload.replaceLanguages")}
+              </label>
+              <p className="mt-1 text-xs text-muted" aria-live="polite">{t("upload.languagesTargets", { count: languageTargets.length })}</p>
+            </div>
+          )}
           <ul className="divide-y divide-line">
             {items.map((it) => (
               <li key={it.id} className="flex items-start gap-3 px-4 py-3 hover:bg-field/60">
@@ -737,7 +854,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
                   aria-label={it.original}
                   className="mt-1 h-4 w-4 accent-violet-600"
                   checked={selected.has(it.id)}
-                  disabled={it.status !== "ready"}
+                  disabled={!!busy}
                   onChange={(e) =>
                     setSelected((s) => {
                       const n = new Set(s);
@@ -776,6 +893,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
                   <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-muted">
                     {it.chosen && <span>{matchLine(it.chosen)}</span>}
                     {techLine(it) && <span>{techLine(it)}</span>}
+                    {!!it.audio_languages.length && <span>{t("upload.effectiveLanguages", { languages: it.audio_languages.join(", ") })}</span>}
                     {it.moves.length > 1 && <span>+{it.moves.length - 1}</span>}
                   </div>
                   {problem(it.problem) && (
@@ -785,6 +903,9 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
                     </div>
                   )}
                 </button>
+                {it.chosen && coordinatorScope && (
+                  <CatalogDetails key={`${coordinatorScope}:${catalogKey(it.catalog_identity)}`} identity={it.catalog_identity} check={catalogResult(it.catalog_identity, catalog, true)} />
+                )}
                 {it.problem === "no_language" && (
                   <LanguageInput disabled={!!busy} onSave={(langs) => run("languages", () => api.setLanguages(it.id, langs))} />
                 )}
@@ -795,7 +916,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         </div>
       )}
 
-      <Uploads list={list} onChange={refreshList} collaborating={ov.worker_running && !ov.usage.manual_pause} />
+      <Uploads list={list} onChange={refreshList} coordinatorScope={coordinatorScope} collaborating={ov.worker_running && !ov.usage.manual_pause} />
 
       <TelegramSearch
         open={telegramOpen}
@@ -810,10 +931,13 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         onClose={() => setOpenId(null)}
         run={run}
         api={api}
-        action={{ label: t("upload.uploadThis"), icon: <UploadCloud size={16} /> }}
+        action={{ label: t("upload.uploadThis"), icon: <UploadCloud size={16} />, disabled: noAccount || (open !== null && waitingForCatalog(open)) }}
+        details={open?.chosen && coordinatorScope ? <CatalogDetails key={`${coordinatorScope}:${catalogKey(open.catalog_identity)}`} identity={open.catalog_identity} check={catalogResult(open.catalog_identity, catalog, true)} expanded /> : null}
         onRename={(id) => {
+          const item = items.find((item) => item.id === id && item.status === "ready");
+          if (!item) return;
           setOpenId(null);
-          setConfirm([id]);
+          confirmUpload([item], chosen || null);
         }}
       />
     </div>
@@ -872,6 +996,7 @@ function LanguageInput({ disabled, onSave }: { disabled: boolean; onSave: (langu
         className="h-8 w-48 rounded-md border border-line bg-field px-2 text-[13px]"
         placeholder={t("upload.languagesPlaceholder")}
         aria-label={t("upload.languages")}
+        disabled={disabled}
         value={value}
         onChange={(e) => setValue(e.target.value)}
       />
@@ -909,9 +1034,10 @@ function useUploadSpeeds(list: LocalUpload[]): Record<string, number> {
   return speeds;
 }
 
-function Uploads({ list, onChange, collaborating }: { list: LocalUpload[]; onChange: () => void; collaborating: boolean }) {
+function Uploads({ list, onChange, coordinatorScope, collaborating }: { list: LocalUpload[]; onChange: () => void; coordinatorScope: string; collaborating: boolean }) {
   const { t } = useTranslation();
   const speeds = useUploadSpeeds(list);
+  const reviews = usePublicationReviews(list, coordinatorScope);
   // Upload waiting for confirmation to pause «Colaborar» before resuming.
   const [resumeId, setResumeId] = useState<string | null>(null);
   async function resume(id: string, confirmed = false) {
@@ -926,10 +1052,20 @@ function Uploads({ list, onChange, collaborating }: { list: LocalUpload[]; onCha
   }
   const problem = useProblem();
   // Finished upload waiting for confirmation to be uploaded again from scratch.
-  const [freshId, setFreshId] = useState<string | null>(null);
+  const [pendingFresh, setPendingFresh] = useState<{ id: string; scope: string; check: CatalogCheck } | null>(null);
+  const fresh = pendingFresh?.scope === coordinatorScope ? pendingFresh : null;
   const [freshError, setFreshError] = useState<{ id: string; text: string } | null>(null);
+  function checkFresh(upload: LocalUpload) {
+    const request = { id: upload.id, scope: coordinatorScope, check: catalogResult(upload.catalog_identity, null, !!coordinatorScope) };
+    setPendingFresh(request);
+    if (request.check.status === "checking") {
+      void fetchCatalog([upload.catalog_identity]).then((checks) => {
+        setPendingFresh((current) => current === request ? { ...request, check: catalogResult(upload.catalog_identity, checks, true) } : current);
+      });
+    }
+  }
   async function uploadFresh(id: string) {
-    setFreshId(null);
+    setPendingFresh(null);
     try {
       await uploads.fresh(id);
       setFreshError(null);
@@ -971,7 +1107,7 @@ function Uploads({ list, onChange, collaborating }: { list: LocalUpload[]; onCha
                     {t("common.cancel")}
                   </Button>
                 ) : (
-                  <Button variant="ghost" className="h-7 px-2 text-xs" title={t("upload.list.fresh")} aria-label={t("upload.list.fresh")} icon={<RotateCcw size={14} />} onClick={() => setFreshId(freshId === u.id ? null : u.id)} />
+                  <Button variant="ghost" className="h-7 px-2 text-xs" title={t("upload.list.fresh")} aria-label={t("upload.list.fresh")} icon={<RotateCcw size={14} />} onClick={() => fresh?.id === u.id ? setPendingFresh(null) : checkFresh(u)} />
                 )}
                 {!live && (
                   <Button variant="ghost" className="h-7 px-2 text-xs" aria-label={t("upload.list.dismiss")} icon={<Trash2 size={14} />} onClick={() => uploads.dismiss(u.id).then(onChange)} />
@@ -994,21 +1130,15 @@ function Uploads({ list, onChange, collaborating }: { list: LocalUpload[]; onCha
                   {t("upload.collaborateActive")}
                 </Notice>
               )}
-              {freshId === u.id && !live && (
-                <Notice
-                  tone="warn"
-                  action={
-                    <div className="flex shrink-0 gap-2">
-                      <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setFreshId(null)}>
-                        {t("common.cancel")}
-                      </Button>
-                      <Button className="h-8 px-3 text-xs" icon={<RotateCcw size={14} />} onClick={() => uploadFresh(u.id)}>
-                        {t("upload.list.freshYes")}
-                      </Button>
-                    </div>
-                  }
-                >
-                  {t("upload.list.freshConfirm", { size: formatBytes(u.total_bytes) })}
+              {fresh?.id === u.id && !live && (
+                <Notice tone="warn">
+                  <p>{t("upload.list.freshConfirm", { size: formatBytes(u.total_bytes) })}</p>
+                  <CatalogDetails identity={u.catalog_identity} check={fresh.check} expanded />
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setPendingFresh(null)}>{t("common.cancel")}</Button>
+                    {fresh.check.status === "error" && <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => checkFresh(u)}>{t("upload.catalog.retry")}</Button>}
+                    <Button className="h-8 px-3 text-xs" icon={<RotateCcw size={14} />} disabled={fresh.check.status === "checking"} onClick={() => uploadFresh(u.id)}>{t("upload.list.freshYes")}</Button>
+                  </div>
                 </Notice>
               )}
               {freshError?.id === u.id && (
@@ -1047,6 +1177,9 @@ function Uploads({ list, onChange, collaborating }: { list: LocalUpload[]; onCha
                   {t(`upload.coordinator.${u.coordinator}`)}
                 </p>
               )}
+              {u.state === "done" && (u.coordinator === "submitted"
+                ? <HistoryReviewLabel result={reviews?.get(u.id)} joined={!!coordinatorScope} />
+                : !u.coordinator && <p className="text-xs text-muted">{t("upload.review.notSubmitted")}</p>)}
               {u.nzb_available && (
                 <Button variant="secondary" className="h-7 px-2 text-xs" icon={<Copy size={13} />} onClick={async () => {
                   try {

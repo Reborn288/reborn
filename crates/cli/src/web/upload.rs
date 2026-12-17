@@ -68,6 +68,22 @@ struct Ids {
     scope: Option<String>,
 }
 #[derive(Deserialize)]
+struct SetUploadLanguages {
+    ids: Vec<u32>,
+    languages: Vec<String>,
+    replace: bool,
+}
+#[derive(Deserialize)]
+struct CatalogVersions {
+    queries: Vec<reborn_protocol::CatalogIdentity>,
+    #[serde(default)]
+    offset: u32,
+}
+#[derive(Deserialize)]
+struct PublicationStatus {
+    job_ids: Vec<String>,
+}
+#[derive(Deserialize)]
 struct Search {
     id: u32,
     kind: MediaKind,
@@ -326,6 +342,29 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
         "up_dismiss" => call::<Id, _, _, _>(args, |a| upload::dismiss(app, a.id)).await,
         "up_fresh" => call::<Id, _, _, _>(args, |a| upload::fresh(app, a.id)).await,
         "up_nzb" => call::<Id, _, _, _>(args, |a| upload::nzb(app, a.id)).await,
+        "up_set_languages" => {
+            call::<SetUploadLanguages, _, _, _>(args, |a| {
+                r.set_upload_languages(a.ids, a.languages, a.replace)
+            })
+            .await
+        }
+        "up_catalog_versions" => {
+            call::<CatalogVersions, _, _, _>(args, |a| {
+                app.uploader_catalog_versions(reborn_protocol::CatalogVersionsRequest {
+                    queries: a.queries,
+                    offset: a.offset,
+                })
+            })
+            .await
+        }
+        "up_publication_status" => {
+            call::<PublicationStatus, _, _, _>(args, |a| {
+                app.uploader_publication_status(reborn_protocol::LocalPublicationStatusRequest {
+                    job_ids: a.job_ids,
+                })
+            })
+            .await
+        }
 
         // upload folders on this server
         "fs_browse" => {

@@ -95,6 +95,16 @@ pub mod commands {
         st.set_languages(id, languages, scope).await
     }
 
+    #[tauri::command]
+    pub async fn up_set_languages(
+        st: State<'_, RenamerState>,
+        ids: Vec<u32>,
+        languages: Vec<String>,
+        replace: bool,
+    ) -> Res<Snapshot> {
+        st.set_upload_languages(ids, languages, replace).await
+    }
+
     /// Technical data of an item typed in by hand (resolution, video codec,
     /// HDR, audio tracks).
     #[tauri::command]

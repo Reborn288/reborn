@@ -451,6 +451,9 @@ pub struct LocalUploadView {
     /// `alldebrid` or `nzb` for a remote origin; `None` for local files.
     #[serde(default)]
     pub origin: Option<String>,
+    /// Derived from the saved job, including jobs created by older clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_identity: Option<proto::CatalogIdentity>,
 }
 
 struct QueuedResult {
@@ -716,6 +719,7 @@ impl Entry {
 
     fn snapshot(&self) -> LocalUploadView {
         let mut v = self.view.clone();
+        v.catalog_identity = self.job.metadata.as_ref().map(Into::into);
         if self.active() {
             v.progress = self.observer.totals();
             v.state = if self.observer.queued.load(Ordering::Relaxed) {
@@ -947,6 +951,7 @@ impl LocalUploads {
                 finished_at: None,
                 paused: false,
                 origin: job.remote.as_ref().map(|o| o.kind().to_string()),
+                catalog_identity: None,
             },
             observer,
             control,
@@ -1437,6 +1442,7 @@ mod persistence_tests {
             warnings: vec![],
             paused: false,
             origin: None,
+            catalog_identity: None,
             created_at: 1,
             finished_at: None,
         }

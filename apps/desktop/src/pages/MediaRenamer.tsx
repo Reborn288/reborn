@@ -366,6 +366,7 @@ export function ItemSheet({
   onRename,
   api = renamer,
   action,
+  details,
 }: {
   item: RenameItem | null;
   busy: string | null;
@@ -375,7 +376,8 @@ export function ItemSheet({
   /** Commands to use (the «Subir» tab passes its own list). */
   api?: RenamerApi;
   /** Main button (default: rename this item). */
-  action?: { label: string; icon: React.ReactNode };
+  action?: { label: string; icon: React.ReactNode; disabled?: boolean };
+  details?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const problem = useProblem();
@@ -423,7 +425,7 @@ export function ItemSheet({
           <Button variant="ghost" icon={<Trash2 size={16} />} onClick={() => run("remove", () => api.remove([item.id])).then(onClose)}>
             {t("renamer.remove")}
           </Button>
-          <Button icon={action?.icon ?? <Wand2 size={16} />} disabled={item.status !== "ready" || !!busy} onClick={() => onRename(item.id)}>
+          <Button icon={action?.icon ?? <Wand2 size={16} />} disabled={item.status !== "ready" || !!busy || action?.disabled} onClick={() => onRename(item.id)}>
             {action?.label ?? t("renamer.detail.renameThis")}
           </Button>
         </div>
@@ -436,6 +438,7 @@ export function ItemSheet({
         </div>
         <p className="text-xs break-all text-muted">{item.folder}</p>
       </div>
+      {details}
 
       <Section title={t("renamer.detail.files")}>
         {item.moves.length ? (

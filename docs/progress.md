@@ -389,6 +389,29 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 >   Colaborar en curso, o reanudar Colaborar con subidas en curso, avisa y pide confirmar
 >   antes de pausar el otro (el menú de la bandeja reanuda Colaborar sin preguntar).
 >   Los archivos y carpetas también se pueden arrastrar a la ventana.
+>   **Actualización de «Subir»** — La edición de idiomas en bloque y los avisos de
+>   importación de carpetas están implementados y revisados con `VITE_MOCK=1`.
+>   En macOS, el proceso de escritorio reutiliza las lecturas autorizadas de cada
+>   entrada del Llavero. Quedan pendientes la prueba del arrastre y del Llavero en
+>   la app empaquetada. **Catálogo e historial** — Se muestran las versiones
+>   al identificar cada archivo y la revisión de cada publicación en el
+>   historial. Verificado con `VITE_MOCK=1` y coordinador de prueba. Si se
+>   elige «Descargar y subir», la cola continúa con la autorización dada.
+>   Coordinador 0.1.53 desplegado con `protocol-uploader-v1`. El catálogo
+>   devolvió versiones reales por HTTPS. El historial respondió en producción
+>   y ocultó una publicación ajena al worker temporal, que se revocó al acabar.
+>   El paso de revisión a verificado se comprobó con el binario desplegado y
+>   una base aislada. Pendiente distribuir la app de escritorio.
+>   **Prueba nativa en macOS** — Tauri con coordinador local 0.1.53 y metadatos
+>   y NNTP simulados. El selector importó tres vídeos de una carpeta con
+>   subcarpetas y avisó al elegir una carpeta vacía. La edición masiva asignó
+>   `spa, eng` a dos archivos y conservó `jpn` en el tercero. Se vieron tres
+>   ediciones antes de subir. «Subir solo los archivos sin coincidencias» encoló
+>   uno y «Descargar y subir» encoló un ZIP con coincidencias sin otro aviso.
+>   El historial reflejó la verificación sin reiniciar. En los intentos
+>   automatizados de arrastrar desde Finder no se registró un evento de Tauri.
+>   El arrastre manual y los avisos del Llavero del sistema siguen pendientes.
+>   Sigue el [plan de actualización](uploader-update-plan.md).
 >   Id estable por ruta + tamaño + fecha: añadir los mismos archivos reanuda sin repetir artículos.
 >   Conserva `<título>.manifest.json` en la carpeta de salida (con ` [id corto]` si ese
 >   nombre ya es de otro trabajo). Genera el NZB en memoria y lo envía al coordinador.

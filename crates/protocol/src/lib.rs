@@ -13,6 +13,8 @@
 //! | `POST /api/v1/worker/claim`       | ask for a job (may return none)           |
 //! | `POST /api/v1/worker/check-duplicate` | check binary duplicates before upload |
 //! | `POST /api/v1/worker/local-publication` | submit a local upload for verification |
+//! | `POST /api/v1/worker/catalog-versions` | list existing versions of identified media |
+//! | `POST /api/v1/worker/local-publication-status` | read review status of own uploads |
 //! | `POST /api/v1/worker/heartbeat`   | renew lease, report progress, learn cancel|
 //! | `POST /api/v1/worker/complete`    | submit NZB + file hashes (idempotent)     |
 //! | `POST /api/v1/worker/fail`        | report failure                            |
@@ -24,6 +26,8 @@ use serde::{Deserialize, Serialize};
 
 mod replica;
 pub use replica::*;
+mod uploader;
+pub use uploader::*;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_NZB_BYTES: usize = 64 * 1024 * 1024;
