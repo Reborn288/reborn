@@ -49,6 +49,16 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > `reborn-cli --test rescue`); **pendiente** validarlo contra proveedores
 > Usenet reales.
 
+> **Peticiones y claves de TMDB en la web de Docker (2026-12-17)** —
+> **Implementado**: la interfaz web (`reborn web`) muestra la pestaña
+> Peticiones (comandos `rq_me`, `rq_list`, `rq_set_status`) y, en Ajustes, las
+> claves de TMDB y TheTVDB. Sin llavero (Docker) se leen de
+> `REBORN_MEDIA_RENAMER_TMDB_API_KEY_FILE` / `…_TVDB_API_KEY_FILE` y la web
+> dice si las ha leído; `compose.worker-web.yaml` trae las líneas comentadas.
+> El aviso de «Colaborar» sobre subidas de «Subir» activas ahora también sale
+> en la web. Sigue solo en la app la pestaña para renombrar archivos. Revisado
+> con `VITE_MOCK=1` y prueba de la API web; **pendiente** en un Docker real.
+
 > **La auto‑actualización espera a las subidas de «Subir» (2026-12-17)** —
 > **Implementado**: el reinicio automático tras una actualización ya esperaba
 > a que el bucle del coordinador terminara su trabajo; ahora también espera a

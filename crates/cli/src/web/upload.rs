@@ -175,13 +175,22 @@ struct Password {
     password: String,
 }
 #[derive(Deserialize)]
+struct Requests {
+    query: reborn_worker::requests::RequestQuery,
+}
+#[derive(Deserialize)]
+struct RequestStatus {
+    id: u64,
+    status: String,
+}
+#[derive(Deserialize)]
 struct TgSearch {
     query: String,
     cursor: Option<String>,
 }
 
-/// Handles a «Subir», renamer (upload scope), Telegram or upload-folder
-/// command; `None` if `command` is none of them.
+/// Handles a «Subir», renamer (upload scope), Telegram, upload-folder or
+/// «Peticiones» command; `None` if `command` is none of them.
 pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result<Value, ApiError>> {
     let r = &st.renamer;
     let app = &*st.service;
@@ -341,6 +350,16 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
         "tg_logout" => call::<Empty, _, _, _>(args, |_| app.telegram_logout()).await,
         "tg_search" => {
             call::<TgSearch, _, _, _>(args, |a| app.telegram_search(a.query, a.cursor)).await
+        }
+
+        // «Peticiones»
+        "rq_me" => call::<Empty, _, _, _>(args, |_| app.requests_me()).await,
+        "rq_list" => call::<Requests, _, _, _>(args, |a| app.requests_list(a.query)).await,
+        "rq_set_status" => {
+            call::<RequestStatus, _, _, _>(args, |a| async move {
+                app.requests_set_status(a.id, &a.status).await
+            })
+            .await
         }
         _ => return None,
     })

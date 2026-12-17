@@ -26,11 +26,22 @@ services:
       REBORN_USENET_DESTINO_PASSWORD_FILE: /run/secrets/usenet
       # Carpeta del servidor que la pestaña «Subir» puede leer.
       REBORN_UPLOAD_DIRS: /data/subir
+      # Claves de TMDB y TheTVDB para identificar lo que subes (opcional).
+      # Crea secrets/tmdb (y secrets/tvdb) y quita el `#` de estas líneas y
+      # de las de `secrets:` de abajo.
+      # REBORN_MEDIA_RENAMER_TMDB_API_KEY_FILE: /run/secrets/tmdb
+      # REBORN_MEDIA_RENAMER_TVDB_API_KEY_FILE: /run/secrets/tvdb
     volumes:
       - ./subir:/data/subir:ro
     secrets:
       - web-password
+      # - tmdb
+      # - tvdb
 
 secrets:
   web-password:
     file: ./secrets/web-password
+  # tmdb:
+  #   file: ./secrets/tmdb
+  # tvdb:
+  #   file: ./secrets/tvdb

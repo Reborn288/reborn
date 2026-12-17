@@ -120,6 +120,21 @@ comprobar». El alta en el coordinador se sigue haciendo con el paso 4.
 Para volver al modo sin web, borra la línea `COMPOSE_FILE` de `.env` y haz
 `docker compose up -d`.
 
+**TMDB y TheTVDB** (para que «Subir» identifique películas y series): crea
+el archivo con la clave y quita el `#` de las líneas de `tmdb` (y `tvdb`, si
+la tienes) en `compose.web.yaml`:
+
+```sh
+printf 'Clave de TMDB: '; IFS= read -rs v && printf '%s' "$v" > secrets/tmdb; unset v; echo
+chmod 644 secrets/tmdb
+docker compose up -d --force-recreate
+```
+
+En Ajustes, la sección de claves dice si las ha leído.
+
+**Peticiones**: la web tiene también la pestaña Peticiones, igual que la app
+de escritorio. La pestaña para renombrar archivos sigue solo en la app.
+
 **Subir desde la web**: la pestaña Subir puede leer archivos de tu ordenador
 a través del navegador (no se copian al servidor) o de la carpeta `subir/`
 de esta carpeta, que el contenedor ve, solo para leer, como `/data/subir`.
