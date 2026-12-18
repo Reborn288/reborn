@@ -461,6 +461,8 @@ struct QueuedResult {
     coordinator: Option<LocalPublicationStatus>,
     warnings: Vec<String>,
     duplicate: bool,
+    /// Uploaded, then found already in the catalog: not published.
+    found_after_upload: bool,
 }
 
 fn local_share_target(ctx: &WorkerContext) -> Option<(String, Option<String>)> {
@@ -477,6 +479,40 @@ enum DuplicateCheck {
     Duplicate,
     Unsupported,
     Failed,
+}
+
+/// Attempts at asking the coordinator before giving up on the check.
+const DUPLICATE_CHECK_ATTEMPTS: u32 = 3;
+
+/// Asks the coordinator, retrying transient failures (a slow or restarting
+/// coordinator must not let a whole upload through unchecked). `None` means
+/// the coordinator does not support the check.
+async fn ask_local_duplicate(
+    client: &CoordinatorClient,
+    request: &proto::LocalDuplicateCheckRequest,
+    control: &TransferControl,
+) -> Result<Option<proto::DuplicateStatus>, ()> {
+    let mut attempt = 1;
+    loop {
+        match client.check_local_duplicate(request).await {
+            Ok(response) => return Ok(response.map(|r| r.status)),
+            Err(error) => {
+                tracing::warn!(%error, attempt, "duplicate check with the coordinator failed");
+                if attempt >= DUPLICATE_CHECK_ATTEMPTS
+                    || matches!(error, crate::coordinated::CoordError::Unauthorized)
+                {
+                    return Err(());
+                }
+            }
+        }
+        let wait = Duration::from_secs(2 * u64::from(attempt));
+        tokio::select! {
+            biased;
+            _ = control.token().cancelled() => return Err(()),
+            _ = tokio::time::sleep(wait) => {}
+        }
+        attempt += 1;
+    }
 }
 
 async fn check_local_duplicate(
@@ -497,13 +533,15 @@ async fn check_local_duplicate(
             })
             .collect(),
     };
-    match client.check_local_duplicate(&request).await {
-        Ok(Some(response)) if response.status == DuplicateStatus::Unique => {
-            return DuplicateCheck::Unique;
-        }
-        Ok(Some(response)) if response.status == DuplicateStatus::NeedSamples => {}
+    match ask_local_duplicate(client, &request, control).await {
+        Ok(Some(DuplicateStatus::Unique)) => return DuplicateCheck::Unique,
+        Ok(Some(DuplicateStatus::NeedSamples)) => {}
         Ok(None) => return DuplicateCheck::Unsupported,
-        _ => return DuplicateCheck::Failed,
+        Ok(Some(status)) => {
+            tracing::warn!(?status, "unexpected answer to a size-only duplicate check");
+            return DuplicateCheck::Failed;
+        }
+        Err(()) => return DuplicateCheck::Failed,
     }
 
     let remote = match &job.remote {
@@ -515,7 +553,10 @@ async fn check_local_duplicate(
                 .await
             {
                 Ok(sources) => Some(sources),
-                Err(_) => return DuplicateCheck::Failed,
+                Err(error) => {
+                    tracing::warn!(%error, "duplicate check could not open the remote origin");
+                    return DuplicateCheck::Failed;
+                }
             }
         }
         None => None,
@@ -524,23 +565,61 @@ async fn check_local_duplicate(
         let source: Arc<dyn ByteSource> = match &remote {
             Some(sources) => match sources.open(i).await {
                 Ok(source) => source,
-                Err(_) => return DuplicateCheck::Failed,
+                Err(error) => {
+                    tracing::warn!(%error, "duplicate check could not open a remote file");
+                    return DuplicateCheck::Failed;
+                }
             },
             None => Arc::new(LocalFileSource::new(&file.path)),
         };
         query.sample_hash = compute_source_sample_hash(source.as_ref(), query.size, control).await;
         if query.sample_hash.is_none() {
+            tracing::warn!(file = i, "duplicate check could not read the file samples");
             return DuplicateCheck::Failed;
         }
     }
-    match client.check_local_duplicate(&request).await {
-        Ok(Some(response)) if response.status == DuplicateStatus::Reused => {
-            DuplicateCheck::Duplicate
-        }
-        Ok(Some(response)) if response.status == DuplicateStatus::Unique => DuplicateCheck::Unique,
+    match ask_local_duplicate(client, &request, control).await {
+        Ok(Some(DuplicateStatus::Reused)) => DuplicateCheck::Duplicate,
+        Ok(Some(DuplicateStatus::Unique)) => DuplicateCheck::Unique,
         Ok(None) => DuplicateCheck::Unsupported,
-        _ => DuplicateCheck::Failed,
+        Ok(Some(status)) => {
+            tracing::warn!(?status, "unexpected answer to a sampled duplicate check");
+            DuplicateCheck::Failed
+        }
+        Err(()) => DuplicateCheck::Failed,
     }
+}
+
+/// When the check before the upload failed, asks again before publishing,
+/// with the sample hashes the upload has just computed: no need to read the
+/// files again. `true` when the catalog already has this content.
+async fn already_in_catalog(
+    client: &CoordinatorClient,
+    uploaded: &LocalJobResult,
+    control: &TransferControl,
+) -> bool {
+    let files: Option<Vec<_>> = uploaded
+        .outcome
+        .files
+        .iter()
+        .map(|file| {
+            Some(proto::DuplicateCheckFile {
+                size: file.record.size,
+                sample_hash: Some(file.record.sample_hash.clone()?),
+            })
+        })
+        .collect();
+    let Some(files) = files.filter(|files| !files.is_empty()) else {
+        return false;
+    };
+    let request = proto::LocalDuplicateCheckRequest {
+        scope: proto::LocalDuplicateScope::Local,
+        files,
+    };
+    matches!(
+        ask_local_duplicate(client, &request, control).await,
+        Ok(Some(proto::DuplicateStatus::Reused))
+    )
 }
 
 async fn submit_local(
@@ -620,6 +699,7 @@ async fn run_queued(
         coordinator: None,
         warnings: Vec::new(),
         duplicate: false,
+        found_after_upload: false,
     };
     let checked = match job.check() {
         Ok(checked) if job.id_of(&checked) == expected_id => checked,
@@ -633,6 +713,7 @@ async fn run_queued(
         }
     };
     let client = share_allowed.then(|| client_for(ctx)).transpose();
+    let mut recheck_before_publishing = false;
     if let Ok(Some(client)) = &client {
         // A fresh re-upload was asked for explicitly: republish even if the
         // catalog already has a copy.
@@ -655,7 +736,10 @@ async fn run_queued(
                 DuplicateCheck::Unsupported => completion
                     .warnings
                     .push("duplicate_check_unsupported".into()),
-                DuplicateCheck::Failed => completion.warnings.push("duplicate_check_failed".into()),
+                DuplicateCheck::Failed => {
+                    completion.warnings.push("duplicate_check_failed".into());
+                    recheck_before_publishing = true;
+                }
             }
         }
     } else if client.is_err() {
@@ -677,6 +761,19 @@ async fn run_queued(
         Err(_) => {}
     }
     if share_allowed && let Ok(uploaded) = &mut completion.result {
+        if recheck_before_publishing
+            && let Ok(Some(client)) = &client
+            && already_in_catalog(client, uploaded, control).await
+        {
+            // The NZB and manifest stay on this computer; the catalog keeps
+            // the copy it already had instead of a second one.
+            completion.found_after_upload = true;
+            completion
+                .warnings
+                .retain(|w| w != "duplicate_check_failed");
+            completion.warnings.push("duplicate_after_upload".into());
+            return completion;
+        }
         completion.coordinator = Some(match client {
             Ok(Some(client)) if client.still_authorized(ctx) => {
                 submit_local(&client, job, uploaded, control).await
@@ -880,6 +977,7 @@ impl LocalUploads {
             // In Reborn now (published, or the catalog already had it): the
             // request site closes the requests it answers.
             let in_reborn = result.duplicate
+                || result.found_after_upload
                 || (result.result.is_ok()
                     && matches!(result.coordinator, Some(LocalPublicationStatus::Submitted)));
             me.finish(&id, &observer, result);

@@ -266,26 +266,31 @@ impl CoordinatorClient {
         &self,
         req: &proto::DuplicateCheckRequest,
     ) -> Result<Option<proto::DuplicateCheckResponse>, CoordError> {
-        self.check_duplicate_request(req, false).await
+        self.check_duplicate_request(req, false, Duration::from_secs(15))
+            .await
     }
 
     pub(crate) async fn check_local_duplicate(
         &self,
         req: &proto::LocalDuplicateCheckRequest,
     ) -> Result<Option<proto::DuplicateCheckResponse>, CoordError> {
-        self.check_duplicate_request(req, true).await
+        // A manual upload waits for this answer before sending gigabytes, so
+        // give a busy coordinator (database on a spinning disk) more time.
+        self.check_duplicate_request(req, true, Duration::from_secs(60))
+            .await
     }
 
     async fn check_duplicate_request(
         &self,
         req: &impl serde::Serialize,
         local: bool,
+        timeout: Duration,
     ) -> Result<Option<proto::DuplicateCheckResponse>, CoordError> {
         let r = self
             .http
             .post(format!("{}/api/v1/worker/check-duplicate", self.base()))
             .bearer_auth(self.token.expose())
-            .timeout(Duration::from_secs(15))
+            .timeout(timeout)
             .json(req)
             .send()
             .await

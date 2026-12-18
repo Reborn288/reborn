@@ -825,6 +825,73 @@ async fn local_upload_checks_duplicates_and_delivers_from_memory() {
     assert_eq!(coordinator.local_publications().len(), 3);
 }
 
+/// A coordinator too busy to answer the duplicate check must not let a known
+/// copy through: the check is retried, and when it still fails, it is asked
+/// again before publishing so the catalog does not get a second copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_upload_retries_duplicate_check_and_rechecks_before_publishing() {
+    use reborn_testkit::coordinator_mock::CoordinatorMock;
+    use reborn_worker::local_upload::{LocalFile, LocalJob, LocalUploadState, LocalUploads};
+
+    let coordinator = CoordinatorMock::start().await;
+    coordinator.enable_local_uploads();
+    let (worker_id, token) = coordinator.register_worker("desktop");
+    let mut e = env(Default::default()).await;
+    e.ctx.config.coordinator.enabled = true;
+    e.ctx.config.coordinator.url = Some(coordinator.url.clone());
+    e.ctx.config.coordinator.worker_id = Some(worker_id);
+    e.ctx
+        .secrets
+        .set(names::COORDINATOR_TOKEN, &Secret::new(token))
+        .unwrap();
+    let ctx = Arc::new(e.ctx);
+    let uploads = Arc::new(LocalUploads::default());
+    let src = tempfile::tempdir().unwrap();
+    let bytes = synthetic::bytes(43, 0, 222_333);
+    let mut sample = reborn_core::SampleHasher::new(bytes.len() as u64);
+    sample.update(0, &bytes);
+    coordinator.seed_local_duplicate(bytes.len() as u64, sample.finalize_hex().unwrap());
+    let job_for = |name: &str| {
+        let path = src.path().join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        LocalJob {
+            title: format!("Copia {name}"),
+            files: vec![LocalFile {
+                path,
+                name: name.into(),
+                folder: vec![],
+                remote: None,
+                media_info: None,
+            }],
+            account: None,
+            metadata: None,
+            fresh: None,
+            remote: None,
+        }
+    };
+
+    // One failed answer: the retry still finds the copy before posting.
+    coordinator.fail_duplicate_checks(1);
+    let posts = e.nntp.article_count();
+    let first = uploads.start(ctx.clone(), job_for("a.mkv")).unwrap();
+    assert!(uploads.wait_idle(Duration::from_secs(60)).await);
+    let first = uploads.list().into_iter().find(|u| u.id == first).unwrap();
+    assert_eq!(first.state, LocalUploadState::Duplicate);
+    assert_eq!(e.nntp.article_count(), posts);
+
+    // Every attempt before the upload fails: it is posted, but asked again
+    // before publishing, so the coordinator does not get a second copy.
+    coordinator.fail_duplicate_checks(3);
+    let second = uploads.start(ctx.clone(), job_for("b.mkv")).unwrap();
+    assert!(uploads.wait_idle(Duration::from_secs(60)).await);
+    let second = uploads.list().into_iter().find(|u| u.id == second).unwrap();
+    assert_eq!(second.state, LocalUploadState::Done);
+    assert!(e.nntp.article_count() > posts);
+    assert_eq!(second.coordinator, None);
+    assert_eq!(second.warnings, vec!["duplicate_after_upload".to_string()]);
+    assert!(coordinator.local_publications().is_empty());
+}
+
 /// «Subir» and «Colaborar» pause separately: the worker's manual pause does
 /// not hold local uploads, and an upload's own pause holds only that upload.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
