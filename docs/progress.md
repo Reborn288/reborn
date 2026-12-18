@@ -255,6 +255,23 @@ real en la app Mac.
 > cuentas, una sola cuenta, workers antiguos, huella mal formada, recorte,
 > migración) y E2E del worker con el mock de AllDebrid.
 
+> **Anuncio de AllDebrid en vez del fichero (2026-12-18)** — **Simulado**
+> (pruebas con los bytes reales del anuncio bajados de Usenet; sin enlace
+> real que lo provoque a demanda): entre el 6 y el 16 de diciembre, 62
+> workers publicaron 534 ficheros que eran el anuncio de 10 s de AllDebrid
+> (mp4 de 155.153 bytes, 640×320, h264/AAC) seguido de ceros hasta el
+> tamaño anunciado. El motor (`reborn_transfer::ad_guard`) lee los primeros
+> 256 KiB crudos desde el offset 0 y, antes de publicar el primer artículo
+> (el segmento por defecto, 716.800 B, ya los cubre), rechaza el anuncio
+> conocido (sha256 de sus bytes + ceros) y cualquier MP4 completo
+> (`ftyp`…`moov`) seguido solo de ceros. Falla como
+> `SourceError::Unavailable("ALLDEBRID_AD: …")`, así que entra en la
+> recomprobación con otras cuentas de arriba y acaba como enlace no
+> disponible. Sin falsos positivos en 60 vídeos reales del Mac. El
+> coordinador rechaza en `/complete` lo que mandan los workers antiguos
+> (por la ficha técnica) y purga una vez los ya publicados
+> (Reborn288/reborn-coordinator, rama `fix/reject-debrid-adverts`).
+
 > **Reanudar tras reiniciar (2026-12-06)** — **Simulado**: una parada limpia
 > ya no devuelve el trabajo a la cola; al volver, el coordinador re-emite la
 > asignación activa más antigua del worker con un token nuevo (el viejo queda

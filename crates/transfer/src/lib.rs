@@ -4,6 +4,7 @@
 //! yEnc → NNTP POST → NZB. Only metadata (checkpoints, Message-IDs, hash
 //! states, NZB) is persisted; file content never touches the disk.
 
+pub mod ad_guard;
 pub mod checkpoint;
 pub mod control;
 pub mod engine;
