@@ -2292,3 +2292,64 @@ async fn mkv_resume_from_checkpoint_sanitizes_trailing_tags() {
     assert!(!text.contains("Secret.Release.Title"));
     assert!(!text.contains("SecretMuxer-TrailingTag"));
 }
+
+/// A debrid advert (a small finished MP4 followed by zeros up to the
+/// announced size) is refused as an unavailable link before anything is
+/// posted; a real file of the same size still goes through.
+#[tokio::test]
+async fn debrid_advert_is_refused_before_posting() {
+    fn boxed(kind: &[u8; 4], body: usize) -> Vec<u8> {
+        let mut v = ((body + 8) as u32).to_be_bytes().to_vec();
+        v.extend_from_slice(kind);
+        v.extend(std::iter::repeat_n(7u8, body));
+        v
+    }
+    let size = 1_500_000usize;
+    let mut advert = boxed(b"ftyp", 24);
+    advert.extend(boxed(b"free", 0));
+    advert.extend(boxed(b"mdat", 150_000));
+    advert.extend(boxed(b"moov", 3_877));
+    advert.resize(size, 0);
+
+    let origin = HttpOrigin::start().await;
+    let m = MockNntp::start(MockNntpConfig::default()).await;
+    origin.add("movie.mkv", FileSpec::from_bytes(advert));
+    // Real segment size: the decision lands on the first segment.
+    let mut cfg = engine_cfg();
+    cfg.segment_size = reborn_transfer::engine::DEFAULT_SEGMENT_SIZE;
+    let seg = cfg.segment_size;
+    let e = Engine::new(
+        cfg,
+        nntp_cfg(&m),
+        CheckpointStore::open_in_memory().unwrap(),
+        Arc::new(Limits::unlimited()),
+    )
+    .unwrap();
+    let r = transfer_job(
+        &e,
+        "job-ad",
+        vec![input(&origin, "movie.mkv", size as u64, "f-ad")],
+        &TransferControl::new(),
+        &[Arc::new(Progress::default())],
+    )
+    .await;
+    match r {
+        Err(TransferError::Source(reborn_providers::SourceError::Unavailable(why))) => {
+            assert!(why.starts_with("ALLDEBRID_AD"), "{why}")
+        }
+        other => panic!("expected an unavailable link, got {other:?}"),
+    }
+    assert_eq!(m.article_count(), 0, "nothing of the advert is posted");
+
+    origin.add("real.mkv", FileSpec::new(size as u64, 9));
+    let out = transfer_job(
+        &e,
+        "job-real",
+        vec![input(&origin, "real.mkv", size as u64, "f-real")],
+        &TransferControl::new(),
+        &[Arc::new(Progress::default())],
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.files[0].posted, (size as u64).div_ceil(seg));
+}

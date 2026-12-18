@@ -1564,6 +1564,9 @@ async fn read_loop(
     // whenever we read from offset 0.
     let mut sample_hasher =
         (!ctx.is_in_memory && opened.start_offset == 0).then(|| SampleHasher::new(ctx.size));
+    // Debrid adverts served instead of the file are refused before the first
+    // article is posted (see `ad_guard`). Only reads from offset 0 can tell.
+    let mut head_guard = (opened.start_offset == 0).then(crate::ad_guard::HeadGuard::new);
     // Streaming header probe runs BEFORE MediaSanitizer wipes container Title.
     let mut media_probe = (!ctx.is_in_memory
         && opened.start_offset == 0
@@ -1695,6 +1698,9 @@ async fn read_loop(
                         if let Some(sh) = &mut sample_hasher {
                             sh.update(chunk_offset, &b);
                         }
+                        if let Some(g) = &mut head_guard {
+                            g.push(chunk_offset, &b);
+                        }
                         if let Some(p) = &mut media_probe {
                             p.push(&b);
                             if p.is_done() {
@@ -1782,6 +1788,15 @@ async fn read_loop(
             buf.extend_from_slice(&leftover[..take]);
             leftover.advance(take);
             pos += take as u64;
+        }
+        // Decide as soon as the head window is read: with the default segment
+        // size that is the first segment, before anything is posted.
+        if head_guard.is_some()
+            && (raw_pos >= crate::ad_guard::HEAD_BYTES as u64 || raw_pos >= ctx.size)
+            && let Some(why) = head_guard.take().and_then(|mut g| g.check_once(ctx.size))
+        {
+            tracing::warn!(file = %ctx.file_id, "{why}");
+            return Err(TransferError::Source(SourceError::Unavailable(why)));
         }
         let mut seg_hasher = crc32fast::Hasher::new();
         seg_hasher.update(&buf);
