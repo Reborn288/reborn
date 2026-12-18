@@ -38,6 +38,8 @@ struct Inner {
     accepts_uploader_queries: bool,
     catalog_versions: Vec<(proto::CatalogIdentity, proto::CatalogVersion)>,
     duplicate_hashes: Vec<(u64, String)>,
+    /// Duplicate checks still to answer with a server error.
+    failing_duplicate_checks: u32,
 }
 
 impl Inner {
@@ -182,6 +184,12 @@ impl CoordinatorMock {
             .unwrap()
             .catalog_versions
             .push((identity, version));
+    }
+
+    /// Answers the next `n` duplicate checks with `503`, like a coordinator
+    /// too busy to reply in time.
+    pub fn fail_duplicate_checks(&self, n: u32) {
+        self.state.lock().unwrap().failing_duplicate_checks = n;
     }
 
     pub fn seed_local_duplicate(&self, size: u64, hash: String) {
@@ -330,7 +338,11 @@ async fn check_duplicate(
     Json(query): Json<proto::DuplicateCheckQuery>,
 ) -> Response {
     use proto::DuplicateStatus;
-    let state = st.lock().unwrap();
+    let mut state = st.lock().unwrap();
+    if state.failing_duplicate_checks > 0 {
+        state.failing_duplicate_checks -= 1;
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let proto::DuplicateCheckQuery::Local(request) = query else {
         return StatusCode::NOT_FOUND.into_response();
     };

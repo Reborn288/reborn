@@ -1223,7 +1223,7 @@ function Uploads({ list, onChange, coordinatorScope, collaborating }: { list: Lo
                   <AlertTriangle size={12} />{t("upload.duplicate")}
                 </p>
               )}
-              {u.warnings.map((warning) => warning === "duplicate_check_unsupported" || warning === "duplicate_check_failed" ? (
+              {u.warnings.map((warning) => warning === "duplicate_check_unsupported" || warning === "duplicate_check_failed" || warning === "duplicate_after_upload" ? (
                 <p key={warning} className="flex items-center gap-1 text-[12px] text-amber-700 dark:text-amber-300">
                   <AlertTriangle size={12} />{t(`upload.warning.${warning}`)}
                 </p>

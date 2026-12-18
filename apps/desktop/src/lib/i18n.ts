@@ -303,7 +303,7 @@ const es = {
     emptyHint: "Se identifican como en el renombrador; el manifiesto local usa el nombre normalizado. Si estás unido, se comparten con el coordinador los metadatos compatibles.",
     duplicate: "Ya existe en el catálogo del coordinador; no se ha publicado.",
     coordinator: { submitted: "Enviado al coordinador", unsupported: "Coordinador antiguo: publicación no entregada", failed: "Publicación no entregada al coordinador" },
-    warning: { duplicate_check_unsupported: "No se pudo comprobar si ya existía porque el coordinador no admite la consulta.", duplicate_check_failed: "Falló la comprobación de duplicados." },
+    warning: { duplicate_check_unsupported: "No se pudo comprobar si ya existía porque el coordinador no admite la consulta.", duplicate_check_failed: "Falló la comprobación de duplicados.", duplicate_after_upload: "Al terminar se vio que ya estaba en el catálogo; no se ha enviado al coordinador. El NZB y el manifiesto se quedan en tu equipo." },
     state: { queued: "En cola", running: "Subiendo", done: "Subido", failed: "Error", cancelled: "Cancelado", duplicate: "Duplicado", paused: "En pausa" },
     remote: {
       addLink: "Añadir enlace", addNzb: "Añadir NZB",
@@ -785,7 +785,7 @@ const en: typeof es = {
     emptyHint: "They are identified like in the renamer; the local manifest uses the normalized name. If you have joined, supported metadata is shared with the coordinator.",
     duplicate: "Already in the coordinator catalog; it was not published.",
     coordinator: { submitted: "Sent to coordinator", unsupported: "Older coordinator: publication not delivered", failed: "Publication not delivered to coordinator" },
-    warning: { duplicate_check_unsupported: "Could not check for duplicates because this coordinator does not support the check.", duplicate_check_failed: "Duplicate check failed." },
+    warning: { duplicate_check_unsupported: "Could not check for duplicates because this coordinator does not support the check.", duplicate_check_failed: "Duplicate check failed.", duplicate_after_upload: "Once finished, it turned out to be in the catalog already, so it was not sent to the coordinator. The NZB and manifest stay on your computer." },
     state: { queued: "Queued", running: "Uploading", done: "Uploaded", failed: "Error", cancelled: "Cancelled", duplicate: "Duplicate", paused: "Paused" },
     remote: {
       addLink: "Add link", addNzb: "Add NZB",
