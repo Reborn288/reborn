@@ -2001,8 +2001,11 @@ fn spawn_heartbeats(
 
 /// The protocol form of what the transfer read from a file's headers.
 pub(crate) fn proto_media_info(f: &reborn_transfer::FileOutcome) -> Option<proto::FileMediaInfo> {
-    let m = f.media_info.as_ref()?;
-    Some(proto::FileMediaInfo {
+    f.media_info.as_ref().map(proto_media_probe)
+}
+
+pub(crate) fn proto_media_probe(m: &reborn_media::MediaProbeInfo) -> proto::FileMediaInfo {
+    proto::FileMediaInfo {
         width: m.width,
         height: m.height,
         video_codec: m.video_codec.clone(),
@@ -2027,7 +2030,7 @@ pub(crate) fn proto_media_info(f: &reborn_transfer::FileOutcome) -> Option<proto
         duration_secs: m.duration_secs,
         container_title: m.container_title.clone(),
         container_ext: m.container_ext.clone(),
-    })
+    }
 }
 
 /// Two readings of one file combined field by field: `primary` (MediaInfo,

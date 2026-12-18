@@ -281,6 +281,7 @@ pub fn run() {
             upload::up_list,
             upload::up_catalog_versions,
             upload::up_publication_status,
+            upload::up_retry_publication,
             upload::up_pause,
             upload::up_cancel,
             upload::up_dismiss,

@@ -2,7 +2,7 @@
 
 use crate::config::{Paths, SourceKind, UsenetProfile};
 use crate::local_remote::RemoteListing;
-use crate::local_upload::{LocalJob, LocalUploadView, LocalUploads};
+use crate::local_upload::{LocalJob, LocalPublicationStatus, LocalUploadView, LocalUploads};
 use crate::requests::{RequestPage, RequestQuery, RequestsClient, RequestsMe};
 use crate::runner::{self, RunObserver, WorkerContext};
 use crate::secrets::{LayeredStore, SecretStore, names};
@@ -262,6 +262,20 @@ impl LocalService {
 
     pub fn local_uploads(&self) -> Vec<LocalUploadView> {
         self.local_uploads.list()
+    }
+
+    pub async fn retry_local_publication(&self, id: &str) -> Res<LocalPublicationStatus> {
+        let ctx = {
+            let lifecycle = self.operations.lock().await;
+            if lifecycle.closed {
+                return Err("worker service is shutting down".into());
+            }
+            self.ctx.read().await.clone()
+        };
+        self.local_uploads
+            .retry_publication(ctx, id)
+            .await
+            .map_err(err)
     }
 
     pub async fn uploader_catalog_versions(

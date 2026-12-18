@@ -342,6 +342,13 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
         "up_cancel" => call::<Id, _, _, _>(args, |a| upload::cancel(app, a.id)).await,
         "up_dismiss" => call::<Id, _, _, _>(args, |a| upload::dismiss(app, a.id)).await,
         "up_fresh" => call::<Id, _, _, _>(args, |a| upload::fresh(app, a.id)).await,
+        "up_retry_publication" => {
+            call::<Id, _, _, _>(
+                args,
+                |a| async move { app.retry_local_publication(&a.id).await },
+            )
+            .await
+        }
         "up_nzb" => call::<Id, _, _, _>(args, |a| upload::nzb(app, a.id)).await,
         "up_set_languages" => {
             call::<SetUploadLanguages, _, _, _>(args, |a| {

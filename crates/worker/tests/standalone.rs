@@ -892,6 +892,140 @@ async fn local_upload_retries_duplicate_check_and_rechecks_before_publishing() {
     assert!(coordinator.local_publications().is_empty());
 }
 
+#[tokio::test]
+async fn retries_local_publications_after_restart_without_touching_usenet() {
+    use reborn_testkit::coordinator_mock::CoordinatorMock;
+    use reborn_worker::local_upload::{
+        LocalFile, LocalJob, LocalPublicationStatus, LocalUploadState, LocalUploads,
+    };
+    use std::sync::atomic::Ordering;
+
+    let coordinator = CoordinatorMock::start().await;
+    coordinator.enable_local_uploads();
+    coordinator.set_local_publications_unavailable(true);
+    let (worker_id, token) = coordinator.register_worker("desktop");
+    let mut e = env(Default::default()).await;
+    e.ctx.config.coordinator.enabled = true;
+    e.ctx.config.coordinator.url = Some(coordinator.url.clone());
+    e.ctx.config.coordinator.worker_id = Some(worker_id);
+    e.ctx.config.par2 = reborn_transfer::Par2Config {
+        redundancy_percent: 5,
+        max_ram_bytes: Some(4 * 1024 * 1024),
+    };
+    e.ctx.config.usenet_profiles[0]
+        .newsgroups
+        .push("alt.binaries.reborn".into());
+    e.ctx
+        .secrets
+        .set(names::COORDINATOR_TOKEN, &Secret::new(token))
+        .unwrap();
+    let ctx = Arc::new(e.ctx);
+    let dir = tempfile::tempdir().unwrap();
+    let queue_path = dir.path().join("uploads.json");
+    let uploads = Arc::new(LocalUploads::open(&queue_path).unwrap());
+    let mut pending = Vec::new();
+    for (i, title) in ["Legacy upload", "Pending upload"].into_iter().enumerate() {
+        let path = dir.path().join(format!("{title}.mkv"));
+        std::fs::write(&path, synthetic::bytes(i as u64, 0, 2_345_678)).unwrap();
+        let id = uploads
+            .start(
+                ctx.clone(),
+                LocalJob {
+                    title: title.into(),
+                    files: vec![LocalFile {
+                        path: path.clone(),
+                        name: format!("{title}.mkv"),
+                        folder: vec![],
+                        remote: None,
+                        media_info: None,
+                    }],
+                    account: None,
+                    metadata: None,
+                    fresh: None,
+                    remote: None,
+                },
+            )
+            .unwrap();
+        assert!(uploads.wait_idle(Duration::from_secs(30)).await);
+        let view = &uploads.list()[0];
+        assert_eq!(view.id, id);
+        assert_eq!(view.state, LocalUploadState::Done);
+        assert_eq!(view.coordinator, Some(LocalPublicationStatus::Failed));
+        assert!(view.publication_retry_available);
+        let xml = uploads.nzb(&id).unwrap();
+        assert!(
+            Nzb::parse(xml.as_bytes()).unwrap().files.len() > 1,
+            "test covers PAR2"
+        );
+        pending.push((id, xml, view.finished_at));
+        std::fs::remove_file(path).unwrap();
+    }
+    let post_count = e.nntp.article_count();
+    let posted_bytes = e.nntp.state.bytes_received.load(Ordering::Relaxed);
+    assert!(coordinator.local_publications().is_empty());
+    drop(uploads);
+
+    // Simulate older history, for which only the manifest and checkpoints exist.
+    let pending_path = |id: &str| {
+        dir.path()
+            .join("uploads.publications")
+            .join(format!("{id}.json"))
+    };
+    std::fs::remove_file(pending_path(&pending[0].0)).unwrap();
+    let uploads = LocalUploads::open(&queue_path).unwrap();
+    assert!(uploads.list().iter().all(|view| !view.nzb_available));
+    assert_eq!(
+        uploads
+            .retry_publication(ctx.clone(), &pending[0].0)
+            .await
+            .unwrap(),
+        LocalPublicationStatus::Failed
+    );
+    coordinator.set_local_publications_unavailable(false);
+    assert_eq!(
+        uploads
+            .retry_publication(ctx.clone(), &pending[0].0)
+            .await
+            .unwrap(),
+        LocalPublicationStatus::Submitted
+    );
+    // The durable request also survives checkpoint retention.
+    let cutoff = reborn_core::now_unix() + reborn_transfer::PRUNE_IN_PROGRESS_AFTER_SECS as i64 + 1;
+    assert_eq!(ctx.store.prune(cutoff).unwrap().jobs, 2);
+    for _ in 0..2 {
+        assert_eq!(
+            uploads
+                .retry_publication(ctx.clone(), &pending[1].0)
+                .await
+                .unwrap(),
+            LocalPublicationStatus::Submitted
+        );
+    }
+    assert_eq!(e.nntp.article_count(), post_count);
+    assert_eq!(
+        e.nntp.state.bytes_received.load(Ordering::Relaxed),
+        posted_bytes
+    );
+    drop(uploads);
+    let restored = LocalUploads::open(&queue_path).unwrap();
+    let publications = coordinator.local_publications();
+    assert_eq!(publications.len(), 2);
+    for ((id, xml, finished_at), request) in pending.iter().zip(publications) {
+        assert_eq!(&request.manifest.job_id, id);
+        assert_eq!(&request.nzb_xml, xml);
+        let view = restored
+            .list()
+            .into_iter()
+            .find(|view| &view.id == id)
+            .unwrap();
+        assert_eq!(view.state, LocalUploadState::Done);
+        assert_eq!(&view.finished_at, finished_at);
+        assert_eq!(view.coordinator, Some(LocalPublicationStatus::Submitted));
+        assert!(!view.publication_retry_available);
+        assert!(!pending_path(id).exists());
+    }
+}
+
 /// «Subir» and «Colaborar» pause separately: the worker's manual pause does
 /// not hold local uploads, and an upload's own pause holds only that upload.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

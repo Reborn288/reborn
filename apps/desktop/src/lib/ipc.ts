@@ -559,6 +559,7 @@ export interface LocalUpload {
   total_bytes: number;
   state: LocalUploadState;
   coordinator: LocalPublicationStatus | null;
+  publication_retry_available: boolean;
   catalog_identity?: CatalogIdentity;
   progress: Progress;
   nzb_available: boolean;
@@ -597,6 +598,7 @@ export interface DirectDownloadProgress {
 export const uploads = {
   start: (ids: number[], account: string | null) => call<{ started: number[]; failed: [number, string][]; state: RenamerState }>("up_start", { ids, account }),
   list: () => call<LocalUpload[]>("up_list"),
+  retryPublication: (id: string) => call<LocalPublicationStatus>("up_retry_publication", { id }),
   catalogVersions: (queries: CatalogIdentity[], offset = 0) => call<{ results: CatalogVersions[] } | null>("up_catalog_versions", { queries, offset }),
   publicationStatus: (jobIds: string[]) => call<{ publications: PublicationReviewEntry[] } | null>("up_publication_status", { jobIds }),
   pause: (id: string, paused: boolean) => call<boolean>("up_pause", { id, paused }),

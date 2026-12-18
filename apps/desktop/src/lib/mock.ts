@@ -99,7 +99,7 @@ export function installMocks() {
           language: cfg.language, setup_complete: joined && sourceOk && destination,
           bytes_down_total: down, bytes_up_total: up,
           connections_open: active ? postingConnections : 0, connections_max: postingConnections,
-          app_version: "0.1.41", update_available: null, update_required_version: null,
+          app_version: "0.1.42", update_available: null, update_required_version: null,
           checker_profile: checkerProfile?.name ?? null,
           usenet_accounts: profiles.map((p) => ({
             name: p.name, host: p.host, role: p.role ?? null, enabled: p.enabled !== false, connections: conns(p), ready: true,
@@ -323,7 +323,7 @@ function renamerMock(upload = false) {
 
 /** «Subir»: uploads advance at ~400 MB/s after a short wait in the queue. */
 function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, joined: () => boolean, scenario: string | null) {
-  type Up = { id: string; title: string; account: string | null; files: { name: string; folder: string[]; size: number }[]; total_bytes: number; started: number; cancelled: boolean; created_at: number; duplicate: boolean; pausedAt?: number; origin?: string | null; catalog_identity?: CatalogIdentity };
+  type Up = { id: string; title: string; account: string | null; files: { name: string; folder: string[]; size: number }[]; total_bytes: number; started: number; cancelled: boolean; created_at: number; duplicate: boolean; pausedAt?: number; origin?: string | null; catalog_identity?: CatalogIdentity; publicationAttempts?: number; submitted?: boolean };
   let list: Up[] = [];
   const now = Math.floor(Date.now() / 1000);
   const dune: CatalogIdentity = { kind: "movie", tmdb_id: 693134, tvdb_id: null, season: null, episodes: [] };
@@ -333,8 +333,8 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
     quality_extra: "WEB-DL", edition: null, hdr: null, video: "h264", audio: "spa, eng", audio_codecs: "EAC3", audio_channels: "5.1", subtitles: "spa, eng",
     media_info: null, size_bytes: 8.7e9, published_at: now - 86_400, publication: review(true),
   };
-  if (["catalog", "catalog-offline", "catalog-unsupported"].includes(scenario ?? "")) {
-    list = ["verified", "review"].map((id) => ({
+  if (["catalog", "catalog-offline", "catalog-unsupported", "publication-retry"].includes(scenario ?? "")) {
+    list = (scenario === "publication-retry" ? ["review"] : ["verified", "review"]).map((id) => ({
       id, title: `Dune: Parte dos (2024) ${id === "verified" ? "1080p WEB-DL" : "2160p Remux"}`,
       account: null, files: [{ name: "Dune.mkv", folder: [], size: 8.7e9 }], total_bytes: 8.7e9,
       started: Date.now() - 3_600_000, created_at: now - 3600, cancelled: false, duplicate: false, catalog_identity: dune,
@@ -347,11 +347,12 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
     const sent = u.duplicate ? 0 : Math.max(0, Math.min(u.total_bytes, (el - 2) * 400e6));
     const missingArticle = scenario === "nzb-missing-article" && u.origin === "nzb" && el >= 2;
     const state = u.duplicate ? "duplicate" : u.cancelled ? "cancelled" : el < 2 ? "queued" : missingArticle ? "error" : sent >= u.total_bytes ? "done" : "running";
-    const coordinator = state === "done" && joined() && scenario !== "found-after-upload" ? scenario === "fallback" ? "unsupported" : scenario === "send-failed" ? "failed" : "submitted" : null;
+    const coordinator = state === "done" && joined() && scenario !== "found-after-upload" ? u.submitted ? "submitted" : scenario === "fallback" ? "unsupported" : scenario === "send-failed" || scenario === "publication-retry" ? "failed" : "submitted" : null;
     return {
       id: u.id, title: u.title, account: u.account, files: u.files, total_bytes: u.total_bytes, state, origin: u.origin ?? null, catalog_identity: u.catalog_identity,
       progress: { total_bytes: u.total_bytes, total_segments: 0, bytes_downloaded: sent, bytes_uploaded: sent, bytes_confirmed: sent, segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: state === "running" ? 30 : 0 },
       nzb_available: state === "done" && coordinator !== "submitted",
+      publication_retry_available: coordinator === "failed" || coordinator === "unsupported",
       manifest_path: state === "done" ? `/Users/demo/Library/Application Support/reborn/nzb/${u.title}.manifest.json` : null,
       paused: u.pausedAt != null && (state === "queued" || state === "running"),
       coordinator, error: state === "error" ? "transfer: source: content no longer available: NZB article missing (archive.part02.rar, segment 13)" : null, warnings: state === "done" && scenario === "fallback" ? ["duplicate_check_unsupported"] : state === "done" && scenario === "check-failed" ? ["duplicate_check_failed"] : state === "done" && scenario === "found-after-upload" ? ["duplicate_after_upload"] : [], created_at: u.created_at, finished_at: state === "done" || state === "duplicate" || state === "error" ? u.created_at : null,
@@ -402,6 +403,15 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
         return { started, failed, state: mr("mr_remove", { ids: started }) };
       }
       case "up_list": return list.map(view).reverse();
+      case "up_retry_publication": {
+        const u = list.find((x) => x.id === a.id);
+        if (!u || !view(u).publication_retry_available) throw "publication_unavailable";
+        u.publicationAttempts = (u.publicationAttempts ?? 0) + 1;
+        return new Promise((resolve) => setTimeout(() => {
+          if (scenario !== "publication-retry" || u.publicationAttempts! > 1) u.submitted = true;
+          resolve(u.submitted ? "submitted" : "failed");
+        }, 500));
+      }
       case "up_nzb": return list.some((u) => u.id === a.id) ? "<?xml version=\"1.0\"?><nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\"></nzb>" : null;
       case "up_pause": {
         const u = list.find((x) => x.id === a.id);
@@ -414,7 +424,7 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
       case "up_fresh": {
         const u = list.find((x) => x.id === a.id);
         if (!u || ["queued", "running"].includes(view(u).state)) throw "already_uploading";
-        list.push({ ...u, id: `u${++n}`, started: Date.now(), cancelled: false, created_at: Math.floor(Date.now() / 1000), duplicate: false, pausedAt: undefined });
+        list.push({ ...u, id: `u${++n}`, started: Date.now(), cancelled: false, created_at: Math.floor(Date.now() / 1000), duplicate: false, pausedAt: undefined, submitted: undefined, publicationAttempts: undefined });
         return list[list.length - 1].id;
       }
       case "up_dismiss": { const before = list.length; list = list.filter((x) => x.id !== a.id || ["queued", "running"].includes(view(x).state)); return list.length !== before; }

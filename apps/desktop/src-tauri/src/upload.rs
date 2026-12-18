@@ -6,7 +6,7 @@ use reborn_renamer::session::ScanMode;
 pub use reborn_renamer::upload::DirectDownload;
 use reborn_renamer::upload::{self, AddReport, DownloadWatch, LinkRequest, StartReport};
 use reborn_worker::local_remote::DirectDownloadProgress;
-use reborn_worker::local_upload::LocalUploadView;
+use reborn_worker::local_upload::{LocalPublicationStatus, LocalUploadView};
 use reborn_worker::service::{LocalService, Res};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -105,6 +105,14 @@ pub async fn up_start(
 #[tauri::command]
 pub async fn up_list(app: State<'_, Arc<LocalService>>) -> Res<Vec<LocalUploadView>> {
     upload::list(&app).await
+}
+
+#[tauri::command]
+pub async fn up_retry_publication(
+    app: State<'_, Arc<LocalService>>,
+    id: String,
+) -> Res<LocalPublicationStatus> {
+    app.retry_local_publication(&id).await
 }
 
 #[tauri::command]

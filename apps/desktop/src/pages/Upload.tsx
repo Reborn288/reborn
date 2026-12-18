@@ -2,7 +2,7 @@
 // (TMDB / TheTVDB) and upload them to your own Usenet account with those
 // normalized names. Publication is the same as every other job (random
 // names, sanitized containers, PAR2); the private manifest stays in the
-// output folder. The NZB stays in memory and can be copied if not delivered.
+// output folder. Pending publications can be sent again from the history.
 // When joined, supported metadata is shared after duplicate checking.
 // Items may also come from a direct link, AllDebrid or an NZB. Their files are
 // streamed to Usenet while uploading, never downloaded to disk.
@@ -1034,7 +1034,7 @@ function useUploadSpeeds(list: LocalUpload[]): Record<string, number> {
   return speeds;
 }
 
-function Uploads({ list, onChange, coordinatorScope, collaborating }: { list: LocalUpload[]; onChange: () => void; coordinatorScope: string; collaborating: boolean }) {
+function Uploads({ list, onChange, coordinatorScope, collaborating }: { list: LocalUpload[]; onChange: () => Promise<void>; coordinatorScope: string; collaborating: boolean }) {
   const { t } = useTranslation();
   const speeds = useUploadSpeeds(list);
   const reviews = usePublicationReviews(list, coordinatorScope);
@@ -1076,12 +1076,32 @@ function Uploads({ list, onChange, coordinatorScope, collaborating }: { list: Lo
   }
   const [copyState, setCopyState] = useState<{ id: string; kind: "copied" | "unavailable" | "failed" } | null>(null);
   const [copyFallback, setCopyFallback] = useState<{ id: string; xml: string } | null>(null);
+  const [publicationRetry, setPublicationRetry] = useState<{ id: string; sending: boolean; message?: string } | null>(null);
+
+  async function retryPublication(id: string) {
+    setPublicationRetry({ id, sending: true });
+    let message: string | undefined;
+    try {
+      const status = await uploads.retryPublication(id);
+      if (status === "failed") message = t("upload.retryPublication.failed");
+    } catch (error) {
+      const code = errorText(error);
+      const key = code === "publication_unavailable" ? "unavailable"
+        : code === "publication_target_changed" ? "targetChanged"
+        : code === "publication_retry_in_progress" ? "inProgress" : "failed";
+      message = t(`upload.retryPublication.${key}`);
+    } finally {
+      await onChange();
+      setPublicationRetry(message ? { id, sending: false, message } : null);
+    }
+  }
   if (!list.length) return null;
   return (
     <Section title={t("upload.list.title")} icon={<UploadCloud size={16} />}>
       <ul className="divide-y divide-line">
         {list.map((u) => {
           const live = u.state === "queued" || u.state === "running";
+          const sendingPublication = publicationRetry?.id === u.id && publicationRetry.sending;
           const pct = u.total_bytes ? Math.min(100, Math.floor((u.progress.bytes_confirmed / u.total_bytes) * 100)) : 0;
           return (
             <li key={u.id} className="space-y-1.5 py-3 first:pt-0 last:pb-0">
@@ -1110,7 +1130,7 @@ function Uploads({ list, onChange, coordinatorScope, collaborating }: { list: Lo
                   <Button variant="ghost" className="h-7 px-2 text-xs" title={t("upload.list.fresh")} aria-label={t("upload.list.fresh")} icon={<RotateCcw size={14} />} onClick={() => fresh?.id === u.id ? setPendingFresh(null) : checkFresh(u)} />
                 )}
                 {!live && (
-                  <Button variant="ghost" className="h-7 px-2 text-xs" aria-label={t("upload.list.dismiss")} icon={<Trash2 size={14} />} onClick={() => uploads.dismiss(u.id).then(onChange)} />
+                  <Button variant="ghost" className="h-7 px-2 text-xs" aria-label={t("upload.list.dismiss")} icon={<Trash2 size={14} />} disabled={sendingPublication} onClick={() => uploads.dismiss(u.id).then(onChange)} />
                 )}
               </div>
               {resumeId === u.id && live && u.paused && (
@@ -1180,6 +1200,11 @@ function Uploads({ list, onChange, coordinatorScope, collaborating }: { list: Lo
               {u.state === "done" && (u.coordinator === "submitted"
                 ? <HistoryReviewLabel result={reviews?.get(u.id)} joined={!!coordinatorScope} />
                 : !u.coordinator && <p className="text-xs text-muted">{t("upload.review.notSubmitted")}</p>)}
+              {!!coordinatorScope && u.publication_retry_available && (
+                <Button variant="secondary" className="mr-2 h-7 px-2 text-xs" icon={<RotateCcw size={13} />} disabled={!!publicationRetry?.sending} onClick={() => retryPublication(u.id)}>
+                  {t(sendingPublication ? "upload.retryPublication.sending" : "upload.retryPublication.button")}
+                </Button>
+              )}
               {u.nzb_available && (
                 <Button variant="secondary" className="h-7 px-2 text-xs" icon={<Copy size={13} />} onClick={async () => {
                   try {
@@ -1203,6 +1228,9 @@ function Uploads({ list, onChange, coordinatorScope, collaborating }: { list: Lo
                 }}>
                   {t(copyState?.id === u.id && copyState.kind === "copied" ? "upload.list.nzbCopied" : "upload.list.copyNzb")}
                 </Button>
+              )}
+              {publicationRetry?.id === u.id && publicationRetry.message && (
+                <p role="status" className="text-[12px] text-amber-700 dark:text-amber-300">{publicationRetry.message}</p>
               )}
               {copyState?.id === u.id && copyState.kind !== "copied" && (
                 <p className="text-[12px] text-amber-700 dark:text-amber-300">{t(`upload.list.nzb${copyState.kind === "failed" ? "ClipboardFallback" : "Unavailable"}`)}</p>

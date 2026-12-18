@@ -401,12 +401,29 @@ impl CheckpointStore {
              WHERE job_id = ?2 AND obfuscation_seed IS NULL",
             params![seed_hex, job_id],
         )?;
-        let (poster, message_id_domain, stored_seed): (String, String, Option<String>) =
-            conn.query_row(
+        Self::load_job_identity(&conn, job_id)?
+            .ok_or_else(|| StoreError::Corrupt("job identity vanished".into()))
+    }
+
+    /// Reads an identity without creating it or updating checkpoint retention.
+    pub fn saved_job_identity(&self, job_id: &str) -> Result<Option<PosterIdentity>, StoreError> {
+        Self::load_job_identity(&self.conn.lock().unwrap(), job_id)
+    }
+
+    fn load_job_identity(
+        conn: &Connection,
+        job_id: &str,
+    ) -> Result<Option<PosterIdentity>, StoreError> {
+        let row: Option<(String, String, Option<String>)> = conn
+            .query_row(
                 "SELECT poster, message_id_domain, obfuscation_seed FROM job_identity WHERE job_id = ?1",
                 [job_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
+            )
+            .optional()?;
+        let Some((poster, message_id_domain, stored_seed)) = row else {
+            return Ok(None);
+        };
         let obfuscation_seed = stored_seed
             .as_deref()
             .ok_or_else(|| StoreError::Corrupt("missing obfuscation_seed".into()))
@@ -414,11 +431,11 @@ impl CheckpointStore {
                 ObfuscationSeed::from_hex(h)
                     .map_err(|e| StoreError::Corrupt(format!("obfuscation_seed: {e}")))
             })?;
-        Ok(PosterIdentity {
+        Ok(Some(PosterIdentity {
             poster,
             message_id_domain,
             obfuscation_seed,
-        })
+        }))
     }
 
     /// Deletes checkpoint rows of finished jobs and reclaims their disk space.

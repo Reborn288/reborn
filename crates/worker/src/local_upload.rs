@@ -21,6 +21,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod publication;
+use publication::{publication_request, send_publication};
+
 /// Automatic resumptions after retryable errors (network, server busy).
 const MAX_ATTEMPTS: u32 = 5;
 /// Finished uploads kept in the list (the oldest go first).
@@ -441,6 +444,8 @@ pub struct LocalUploadView {
     pub manifest_path: Option<String>,
     #[serde(default)]
     pub coordinator: Option<LocalPublicationStatus>,
+    #[serde(default)]
+    pub publication_retry_available: bool,
     pub error: Option<String>,
     pub warnings: Vec<String>,
     pub created_at: i64,
@@ -622,76 +627,13 @@ async fn already_in_catalog(
     )
 }
 
-async fn submit_local(
-    client: &CoordinatorClient,
-    job: &LocalJob,
-    uploaded: &mut LocalJobResult,
-    control: &TransferControl,
-) -> LocalPublicationStatus {
-    let manifest = &uploaded.outcome.manifest;
-    let title = sanitize_file_name(&job.title);
-    let request = proto::LocalPublicationRequest {
-        title: if title.is_empty() {
-            uploaded.job_id.clone()
-        } else {
-            title
-        },
-        metadata: job.metadata.clone(),
-        nzb_xml: std::mem::take(&mut uploaded.nzb_xml),
-        confidence: proto::LocalPublicationConfidence::Unverified,
-        manifest: proto::LocalPublicationManifest {
-            format: manifest.format.clone(),
-            job_id: manifest.job_id.clone(),
-            created_at: manifest.created_at,
-            files: manifest
-                .files
-                .iter()
-                .zip(&uploaded.outcome.files)
-                .map(|(file, outcome)| proto::LocalPublicationFile {
-                    publish_name: file.publish_name.clone(),
-                    original_name: file.original_name.clone(),
-                    path: file.path.clone(),
-                    size: file.size,
-                    sha256: file.sha256.clone(),
-                    sample_hash: outcome.record.sample_hash.clone(),
-                    // MediaInfo's analysis, completed with what the
-                    // transfer read from the headers
-                    media_info: crate::coordinated::merge_media_info(
-                        job.files
-                            .iter()
-                            .find(|f| f.name == file.original_name)
-                            .and_then(|f| f.media_info.clone()),
-                        crate::coordinated::proto_media_info(outcome),
-                    ),
-                })
-                .collect(),
-        },
-    };
-    let status = tokio::select! {
-        biased;
-        _ = control.token().cancelled() => LocalPublicationStatus::Failed,
-        result = client.publish_local(&request) => match result {
-            Ok(true) => LocalPublicationStatus::Submitted,
-            Ok(false) => LocalPublicationStatus::Unsupported,
-            Err(error) => {
-                tracing::warn!(%error, "coordinator did not accept local publication");
-                LocalPublicationStatus::Failed
-            }
-        },
-    };
-    if status != LocalPublicationStatus::Submitted {
-        uploaded.nzb_xml = request.nzb_xml;
-    }
-    status
-}
-
 async fn run_queued(
     ctx: &WorkerContext,
     job: &LocalJob,
     control: &TransferControl,
     observer: &Arc<RunObserver>,
     expected_id: &str,
-    share_allowed: bool,
+    sharing: (bool, Option<PathBuf>),
     own_pause: tokio::sync::watch::Receiver<bool>,
 ) -> QueuedResult {
     let mut completion = QueuedResult {
@@ -712,6 +654,7 @@ async fn run_queued(
             return completion;
         }
     };
+    let (share_allowed, publication_path) = sharing;
     let client = share_allowed.then(|| client_for(ctx)).transpose();
     let mut recheck_before_publishing = false;
     if let Ok(Some(client)) = &client {
@@ -774,12 +717,33 @@ async fn run_queued(
             completion.warnings.push("duplicate_after_upload".into());
             return completion;
         }
-        completion.coordinator = Some(match client {
+        let request = publication_request(
+            job,
+            &uploaded.outcome.manifest,
+            uploaded.outcome.files.iter().map(|file| &file.record),
+            std::mem::take(&mut uploaded.nzb_xml),
+        );
+        // Retain the exact request before sending. A lost response must be
+        // replayed with the same NZB, even after an application restart.
+        if let Some(path) = publication_path
+            && let Err(error) = publication::save_pending(path, &request).await
+        {
+            tracing::warn!(%error, "could not save pending local publication");
+        }
+        let status = match client {
             Ok(Some(client)) if client.still_authorized(ctx) => {
-                submit_local(&client, job, uploaded, control).await
+                tokio::select! {
+                    biased;
+                    _ = control.token().cancelled() => LocalPublicationStatus::Failed,
+                    status = send_publication(&client, &request) => status,
+                }
             }
             _ => LocalPublicationStatus::Failed,
-        });
+        };
+        if status != LocalPublicationStatus::Submitted {
+            uploaded.nzb_xml = request.nzb_xml;
+        }
+        completion.coordinator = Some(status);
     }
     completion
 }
@@ -802,7 +766,7 @@ struct Entry {
     pause: tokio::sync::watch::Sender<bool>,
     preserve_on_cancel: bool,
     task_running: bool,
-    /// NZB XML is intentionally memory-only; it is never part of StoredEntry.
+    /// Session copy of the NZB for the clipboard.
     nzb_xml: Option<String>,
 }
 
@@ -814,8 +778,19 @@ impl Entry {
         )
     }
 
+    fn publication_pending(&self) -> bool {
+        self.view.state == LocalUploadState::Done
+            && matches!(
+                self.view.coordinator,
+                Some(LocalPublicationStatus::Failed | LocalPublicationStatus::Unsupported)
+            )
+            && self.share_target.is_some()
+            && self.view.manifest_path.is_some()
+    }
+
     fn snapshot(&self) -> LocalUploadView {
         let mut v = self.view.clone();
+        v.publication_retry_available = self.publication_pending();
         v.catalog_identity = self.job.metadata.as_ref().map(Into::into);
         if self.active() {
             v.progress = self.observer.totals();
@@ -878,7 +853,18 @@ impl LocalUploads {
             entries: Mutex::new(entries),
             persistence: Some(path),
         };
-        uploads.persist_locked(&uploads.entries.lock().unwrap())?;
+        {
+            let entries = uploads.entries.lock().unwrap();
+            uploads.persist_locked(&entries)?;
+            for entry in entries
+                .iter()
+                .filter(|e| !e.active() && !e.publication_pending())
+            {
+                // A crash between saving the acknowledgement and removing
+                // its payload can leave an already-delivered file behind.
+                uploads.remove_publication(&entry.view.id);
+            }
+        }
         Ok(uploads)
     }
 
@@ -970,7 +956,7 @@ impl LocalUploads {
                 &control,
                 &observer,
                 &id,
-                share_allowed,
+                (share_allowed, me.publication_path(&id)),
                 own_pause,
             )
             .await;
@@ -1043,6 +1029,7 @@ impl LocalUploads {
                 nzb_available: false,
                 manifest_path: None,
                 coordinator: None,
+                publication_retry_available: false,
                 error: None,
                 warnings: Vec::new(),
                 created_at: jiff::Timestamp::now().as_second(),
@@ -1065,7 +1052,9 @@ impl LocalUploads {
             }
             return Err(e);
         }
-        drop(replaced);
+        if replaced.is_some() {
+            self.remove_publication(&id);
+        }
         drop(entries);
         self.spawn_job(ctx, id.clone());
         Ok(id)
@@ -1174,11 +1163,13 @@ impl LocalUploads {
         }
         // Bound finished history without ever evicting active work.
         let finished = entries.iter().filter(|entry| !entry.active()).count();
+        let mut evicted = Vec::new();
         if finished > MAX_FINISHED {
             let mut extra = finished - MAX_FINISHED;
             entries.retain(|entry| {
-                if extra > 0 && !entry.active() {
+                if extra > 0 && !entry.active() && !entry.task_running {
                     extra -= 1;
+                    evicted.push(entry.view.id.clone());
                     false
                 } else {
                     true
@@ -1187,6 +1178,17 @@ impl LocalUploads {
         }
         if let Err(error) = self.persist_locked(&entries) {
             tracing::warn!(error = %reborn_core::redact(&error.to_string()), "could not persist local upload completion");
+        } else {
+            for id in evicted {
+                self.remove_publication(&id);
+            }
+            if entries
+                .iter()
+                .find(|e| e.view.id == id)
+                .is_some_and(|e| !e.active() && !e.publication_pending())
+            {
+                self.remove_publication(id);
+            }
         }
     }
 
@@ -1201,8 +1203,7 @@ impl LocalUploads {
             .collect()
     }
 
-    /// Returns XML retained in memory after upload; it is never read from or
-    /// written to disk by the local upload queue.
+    /// Returns XML retained for copying in the current session.
     pub fn nzb(&self, id: &str) -> Option<String> {
         self.entries
             .lock()
@@ -1266,6 +1267,7 @@ impl LocalUploads {
             tracing::warn!(error = %reborn_core::redact(&error.to_string()), "could not persist local upload dismissal");
             return false;
         }
+        self.remove_publication(id);
         true
     }
 
@@ -1536,6 +1538,7 @@ mod persistence_tests {
             nzb_available: false,
             manifest_path: None,
             coordinator: None,
+            publication_retry_available: false,
             error: None,
             warnings: vec![],
             paused: false,

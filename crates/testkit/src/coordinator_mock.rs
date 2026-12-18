@@ -35,6 +35,7 @@ struct Inner {
     failed: Vec<proto::FailRequest>,
     local_publications: Vec<(String, proto::LocalPublicationRequest)>,
     accepts_local: bool,
+    local_publications_unavailable: bool,
     accepts_uploader_queries: bool,
     catalog_versions: Vec<(proto::CatalogIdentity, proto::CatalogVersion)>,
     duplicate_hashes: Vec<(u64, String)>,
@@ -166,6 +167,10 @@ impl CoordinatorMock {
     }
 
     /// Opt in to the local-worker endpoints. The default models an older server.
+    pub fn set_local_publications_unavailable(&self, unavailable: bool) {
+        self.state.lock().unwrap().local_publications_unavailable = unavailable;
+    }
+
     pub fn enable_local_uploads(&self) {
         self.state.lock().unwrap().accepts_local = true;
     }
@@ -258,6 +263,9 @@ async fn local_publication(
     let mut state = st.lock().unwrap();
     if !state.accepts_local {
         return StatusCode::NOT_FOUND;
+    }
+    if state.local_publications_unavailable {
+        return StatusCode::SERVICE_UNAVAILABLE;
     }
     let Some(worker) = worker_of(&state, &headers) else {
         return StatusCode::UNAUTHORIZED;

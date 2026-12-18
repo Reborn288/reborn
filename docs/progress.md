@@ -443,8 +443,11 @@ real en la app Mac.
 >   Id estable por ruta + tamaño + fecha: añadir los mismos archivos reanuda sin repetir artículos.
 >   Conserva `<título>.manifest.json` en la carpeta de salida (con ` [id corto]` si ese
 >   nombre ya es de otro trabajo). Genera el NZB en memoria y lo envía al coordinador.
->   Si el coordinador no admite la entrega o falla, la app muestra un aviso y permite
->   copiar el XML mientras siga disponible en memoria.
+>   Si el coordinador no admite la entrega o falla, «Reintentar envío al coordinador»
+>   reenvía el NZB y el manifiesto sin tocar Usenet. La solicitud pendiente se guarda
+>   en privado hasta enviarla o retirarla del historial, y el XML se puede copiar
+>   mientras siga disponible en memoria. Para subidas anteriores al cambio, Reborn
+>   puede reconstruir el NZB mientras conserve el manifiesto y los checkpoints.
 > - La cola de `LocalService` persiste trabajos y estados en `local_uploads.json`.
 >   Los interrumpidos se reanudan con sus checkpoints si los archivos conservan su
 >   identidad, y los cancelados permanecen cancelados.

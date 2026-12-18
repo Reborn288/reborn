@@ -303,6 +303,14 @@ const es = {
     emptyHint: "Se identifican como en el renombrador; el manifiesto local usa el nombre normalizado. Si estás unido, se comparten con el coordinador los metadatos compatibles.",
     duplicate: "Ya existe en el catálogo del coordinador; no se ha publicado.",
     coordinator: { submitted: "Enviado al coordinador", unsupported: "Coordinador antiguo: publicación no entregada", failed: "Publicación no entregada al coordinador" },
+    retryPublication: {
+      button: "Reintentar envío al coordinador",
+      sending: "Enviando al coordinador…",
+      failed: "El coordinador sigue sin aceptar la publicación. Puedes volver a intentarlo.",
+      unavailable: "Faltan los datos de esta publicación guardada.",
+      targetChanged: "Conéctate al coordinador original con el mismo colaborador para reintentar el envío.",
+      inProgress: "Ya se está enviando esta publicación.",
+    },
     warning: { duplicate_check_unsupported: "No se pudo comprobar si ya existía porque el coordinador no admite la consulta.", duplicate_check_failed: "Falló la comprobación de duplicados.", duplicate_after_upload: "Al terminar se vio que ya estaba en el catálogo; no se ha enviado al coordinador. El NZB y el manifiesto se quedan en tu equipo." },
     state: { queued: "En cola", running: "Subiendo", done: "Subido", failed: "Error", cancelled: "Cancelado", duplicate: "Duplicado", paused: "En pausa" },
     remote: {
@@ -357,7 +365,7 @@ const es = {
       fresh: "Subir de nuevo desde cero",
       freshYes: "Subir desde cero",
       freshConfirm: "Se volverán a publicar todos los artículos ({{size}}) con nombres nuevos, sin aprovechar nada de la subida anterior. Úsalo si la anterior tiene artículos perdidos en el servidor; para reanudar una subida interrumpida, vuelve a añadir los archivos.",
-      privacy: "El manifiesto guardado localmente tiene los nombres reales: no lo compartas. El NZB no se guarda en disco; sólo puedes copiarlo mientras la app esté abierta.",
+      privacy: "El manifiesto guardado localmente tiene los nombres reales: no lo compartas. Reborn guarda en privado las publicaciones pendientes para permitir el reenvío. Puedes copiar el NZB mientras esté disponible en la sesión.",
     },
   },
   requests: {
@@ -785,6 +793,14 @@ const en: typeof es = {
     emptyHint: "They are identified like in the renamer; the local manifest uses the normalized name. If you have joined, supported metadata is shared with the coordinator.",
     duplicate: "Already in the coordinator catalog; it was not published.",
     coordinator: { submitted: "Sent to coordinator", unsupported: "Older coordinator: publication not delivered", failed: "Publication not delivered to coordinator" },
+    retryPublication: {
+      button: "Retry sending to coordinator",
+      sending: "Sending to coordinator…",
+      failed: "The coordinator still could not accept the publication. You can try again.",
+      unavailable: "The saved data for this publication is missing.",
+      targetChanged: "Connect to the original coordinator with the same worker to retry.",
+      inProgress: "This publication is already being sent.",
+    },
     warning: { duplicate_check_unsupported: "Could not check for duplicates because this coordinator does not support the check.", duplicate_check_failed: "Duplicate check failed.", duplicate_after_upload: "Once finished, it turned out to be in the catalog already, so it was not sent to the coordinator. The NZB and manifest stay on your computer." },
     state: { queued: "Queued", running: "Uploading", done: "Uploaded", failed: "Error", cancelled: "Cancelled", duplicate: "Duplicate", paused: "Paused" },
     remote: {
@@ -839,7 +855,7 @@ const en: typeof es = {
       fresh: "Upload again from scratch",
       freshYes: "Upload from scratch",
       freshConfirm: "Every article ({{size}}) will be posted again with new names, reusing nothing from the previous upload. Use it if the previous one has articles missing on the server; to resume an interrupted upload, add the files again instead.",
-      privacy: "The locally saved manifest has the real names: do not share it. The NZB is not saved to disk; you can copy it while the app is open.",
+      privacy: "The locally saved manifest has the real names: do not share it. Reborn stores pending publications privately so you can retry sending them. You can copy the NZB while it is available in the session.",
     },
   },
   requests: {
