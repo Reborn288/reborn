@@ -8,7 +8,8 @@
 # - Assemble release calls this workflow for published tags. A stable tag
 #   (v1.2.3) publishes `1.2.3`, `1.2` and `latest`.
 # - Manual runs build both architectures. With `push: true` they also
-#   publish `edge` and `sha-<commit>`.
+#   publish `edge` and `sha-<commit>`. Use `release_tag` to retry the latest
+#   stable release with a packaging fix and publish only its stable tags.
 #
 # Repository settings:
 #   vars.DOCKERHUB_NAMESPACE  — Docker Hub user or organisation
@@ -33,9 +34,13 @@ on:
   workflow_dispatch:
     inputs:
       push:
-        description: Publish to Docker Hub (edge + sha tags)
+        description: Publish the image to Docker Hub
         type: boolean
         default: false
+      release_tag:
+        description: Latest published stable tag to retry with packaging fixes
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -60,6 +65,25 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Confirm the stable release sources
+        if: inputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ||
+            "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" != "$RELEASE_TAG" ]]; then
+            echo "::error::Select the latest published stable release tag."
+            exit 1
+          fi
+          git fetch --no-tags --depth=1 origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          if ! git diff --quiet "$RELEASE_TAG^{commit}" HEAD -- . \
+            ':(exclude)deploy/Dockerfile' ':(exclude).github/workflows/docker.yml'; then
+            echo "::error::The checkout must match the release sources apart from Docker packaging."
+            exit 1
+          fi
       - name: Check settings
         if: env.PUSH == 'true'
         shell: bash
@@ -85,6 +109,11 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: reborn-worker # labels only here; tags are set in `publish`
+          tags: |
+            type=ref,event=branch,enable=${{ inputs.release_tag == '' }}
+            type=ref,event=tag
+            type=ref,event=pr
+            type=semver,pattern={{version}},value=${{ inputs.release_tag }},enable=${{ inputs.release_tag != '' }}
       - id: build
         uses: docker/build-push-action@v6
         with:
@@ -134,11 +163,11 @@ jobs:
           images: ${{ env.IMAGE }}
           flavor: latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
-            type=raw,value=edge,enable=${{ !inputs.release_only }}
-            type=sha,prefix=sha-,enable=${{ !inputs.release_only }}
+            type=semver,pattern={{version}},value=${{ inputs.release_tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.release_tag }}
+            type=raw,value=latest,enable=${{ inputs.release_tag != '' || (github.ref_type == 'tag' && !contains(github.ref_name, '-')) }}
+            type=raw,value=edge,enable=${{ !inputs.release_only && inputs.release_tag == '' }}
+            type=sha,prefix=sha-,enable=${{ !inputs.release_only && inputs.release_tag == '' }}
       - name: Create manifest list and push
         working-directory: ${{ runner.temp }}/digests
         shell: bash
