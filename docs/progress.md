@@ -20,6 +20,14 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > (máx. 16) en lugar de 3. Tests: protocolo, coordinador (filtros, paginación, «mis
 > subidas», tokens, límite), cliente con `coordinator_mock`, NZB → vídeo principal con
 > NNTP simulado (`standalone.rs`) y UI con `VITE_MOCK=1`.
+> **Desplegado** (2026-12-19): coordinador 0.1.59 y 0.1.60 en la VPS (`catalog.db` v5;
+> el relleno de facetas corre sin afectar a la API pública, 53 ms por búsqueda durante
+> el relleno) y app 0.1.44. Validado con la base real: las facetas de una copia del
+> catálogo de producción salieron limpias tras corregir `(R)`/`(RM)` → Remux y quitar
+> códecs de los idiomas (0.1.60), y la pestaña pinta páginas reales (pósteres, series
+> con 2.000+ versiones). Prueba HTTP de extremo a extremo de las cuatro rutas en el
+> coordinador (`tests/api.rs`). **Pendiente**: reproducir una versión real desde la app
+> con la cuenta de descarga del usuario (necesita su sesión: el token está en el llavero).
 
 > **Ver antes de subir en «Subir» (2026-12-19)** — **Implementado y simulado; sin
 > validar con un reproductor ni servicios reales**: cada elemento de la lista lleva un
