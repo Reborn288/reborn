@@ -684,6 +684,61 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
       }
       return out;
     }
+    case "rq_catalog": {
+      const q = String(a.q).toLowerCase().replace(/[\s.]+/g, ".");
+      if (q.length < 2) throw "requests_invalid";
+      const items = catalogVersions.filter((v) => v.name.toLowerCase().includes(q) && (!a.kind || v.kind === a.kind));
+      return new Promise((ok) => setTimeout(() => ok(structuredClone({ items })), 300));
+    }
+    case "rq_reports": {
+      const q = a.query as { status?: string; kind?: string; q?: string; offset?: number };
+      const statuses = q.status === "resolved" ? ["resolved"] : q.status === "dismissed" ? ["dismissed"] : ["open", "in_review"];
+      const text = q.q?.toLowerCase();
+      const items = reportsState
+        .filter((r) => statuses.includes(r.status))
+        .filter((r) => !q.kind || r.type === q.kind)
+        .filter((r) => !text || (r.title ?? "").toLowerCase().includes(text) || (r.release ?? "").toLowerCase().includes(text))
+        .sort((x, y) => Number(y.status === "in_review") - Number(x.status === "in_review") || y.votes - x.votes);
+      return structuredClone({ total: items.length, items: items.slice(q.offset ?? 0, (q.offset ?? 0) + 40) });
+    }
+    case "rq_report": {
+      const n = a.report as { release_id?: string; untitled?: boolean; subject?: string; reason: string; detail?: string; nick?: string };
+      const now = Math.floor(Date.now() / 1000);
+      if (n.untitled || n.reason === "other") if (!n.detail?.trim()) throw "requests_invalid";
+      const v = n.release_id ? catalogVersions.find((x) => x.id === n.release_id) : null;
+      if (n.release_id && !v) throw "requests_search_again";
+      const twin = v && n.reason !== "other" ? reportsState.find((r) => r.release_id === v.id && r.reason === n.reason && (r.status === "open" || r.status === "in_review")) : null;
+      if (twin) {
+        twin.votes++;
+        return structuredClone({ report: twin, created: false, counted: true });
+      }
+      const r: MockReport = {
+        id: Math.max(0, ...reportsState.map((x) => x.id)) + 1,
+        type: v ? v.kind : null, tmdb_id: v?.tmdb_id ?? null, season: v?.season ?? null, episode: v?.episode ?? null,
+        reason: n.reason as MockReport["reason"], release: v?.name ?? null, release_id: v?.id ?? null, detail: n.detail ?? null,
+        status: "open", votes: 1, nick: n.nick ?? null, title: v ? v.show : (n.subject ?? null), year: v?.year ?? null, poster: null,
+        note: null, handled_by: null, mine: false, created_at: now, updated_at: now,
+      };
+      reportsState.push(r);
+      return structuredClone({ report: r, created: true, counted: true });
+    }
+    case "rq_report_vote": {
+      const r = reportsState.find((x) => x.id === a.id);
+      if (!r) throw "requests_not_found";
+      const counted = r.status === "open" || r.status === "in_review";
+      if (counted) r.votes++;
+      return structuredClone({ report: r, created: false, counted });
+    }
+    case "rq_report_status": {
+      const r = reportsState.find((x) => x.id === a.id);
+      if (!r) throw "requests_not_found";
+      if (r.status === "in_review" && !r.mine) throw "requests_taken";
+      r.status = a.status as MockReport["status"];
+      r.mine = a.status === "in_review";
+      r.handled_by = a.status === "open" ? null : "zeta";
+      if (a.note !== null && a.note !== undefined) r.note = String(a.note) || null;
+      return null;
+    }
     case "rq_set_status": {
       const r = st.items.find((x) => x.id === a.id);
       if (!r) throw "requests_not_found";
@@ -696,6 +751,30 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
     default: return null;
   }
 }
+
+const catalogVersions = [
+  { id: "v1", name: "Dune.Part.Two.2024.1080p.WEB-DL.DDP5.1", kind: "movie", tmdb_id: 693134, season: null, episode: null, show: "Dune: Parte dos", year: 2024, size: 7.9e9, resolution: "1080p", language: "spa,eng" },
+  { id: "v2", name: "Dune.Part.Two.2024.2160p.HDR", kind: "movie", tmdb_id: 693134, season: null, episode: null, show: "Dune: Parte dos", year: 2024, size: 21e9, resolution: "2160p", language: "spa,eng" },
+  { id: "v3", name: "The.Bear.S03E02.1080p.WEB", kind: "series", tmdb_id: 136315, season: 3, episode: 2, show: "The Bear", year: 2022, size: 1.6e9, resolution: "1080p", language: "spa" },
+  { id: "v4", name: "The.Bear.S02.720p.pack", kind: "series", tmdb_id: 136315, season: 2, episode: null, show: "The Bear", year: 2022, size: 9e9, resolution: "720p", language: "spa,eng" },
+] as const;
+
+type MockReport = {
+  id: number; type: "movie" | "series" | null; tmdb_id: number | null; season: number | null; episode: number | null;
+  reason: "unavailable" | "wrong" | "advert" | "audio" | "subtitles" | "quality" | "other"; release: string | null; release_id: string | null;
+  detail: string | null; status: "open" | "in_review" | "resolved" | "dismissed"; votes: number; nick: string | null; title: string | null;
+  year: number | null; poster: string | null; note: string | null; handled_by: string | null; mine: boolean; created_at: number; updated_at: number;
+};
+const reportsState: MockReport[] = (() => {
+  const now = Math.floor(Date.now() / 1000);
+  const base = { season: null, episode: null, poster: null, note: null, handled_by: null, mine: false, nick: null, detail: null, created_at: now - 7200, updated_at: now - 3600 };
+  return [
+    { ...base, id: 1, type: "movie", tmdb_id: 693134, reason: "advert", release: "Dune.Part.Two.2024.1080p.WEB-DL.DDP5.1", release_id: "v1", detail: "A los pocos segundos sale el anuncio de AllDebrid en bucle.", status: "open", votes: 4, nick: "Eva", title: "Dune: Parte dos", year: 2024 },
+    { ...base, id: 2, type: "series", tmdb_id: 136315, season: 3, episode: 2, reason: "audio", release: "The.Bear.S03E02.1080p.WEB", release_id: "v3", detail: "Solo trae audio en inglés.", status: "in_review", votes: 1, title: "The Bear", year: 2022, handled_by: "kiko88" },
+    { ...base, id: 3, type: null, tmdb_id: null, reason: "unavailable", release: null, release_id: null, detail: "No aparece en el catálogo aunque se anunció la subida.", status: "open", votes: 2, title: "Los Simpson temporada 35", year: null },
+    { ...base, id: 4, type: "movie", tmdb_id: 348, reason: "quality", release: "Alien.1979.720p", release_id: null, detail: null, status: "resolved", votes: 1, title: "Alien, el octavo pasajero", year: 1979, note: "Subida una versión nueva en 1080p.", handled_by: "zeta" },
+  ];
+})();
 
 const requestsState = (() => {
   const now = Math.floor(Date.now() / 1000);

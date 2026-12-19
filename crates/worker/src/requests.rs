@@ -1,6 +1,9 @@
 //! The request site (`reborn-requests`): uploaders see what people asked for,
 //! take a request («En curso») or let it go, and every finished upload is
-//! reported so the requests it answers close by themselves.
+//! reported so the requests it answers close by themselves. The site also
+//! keeps reports of what does not work («Reportes»): a version picked from
+//! Reborn's catalog, or something with no title, that uploaders review,
+//! resolve or dismiss.
 //!
 //! The site is a separate service. It signs uploaders in with their Reborn
 //! worker token (it keeps a copy of the coordinator's token hashes and nicks),
@@ -40,8 +43,20 @@ pub enum RequestsError {
     RateLimited,
     #[error("requests_bad_url")]
     BadUrl,
+    /// The site refused it with this code (`search_again`, `invalid`,
+    /// `no_catalog`, `reborn`…), shown as `requests_<code>`.
+    #[error("requests_{0}")]
+    Code(String),
     #[error("requests_unavailable: {0}")]
     Http(String),
+}
+
+/// A code from the site's error answer, kept only when it is a plain word.
+fn site_code(body: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let c = v.get("code")?.as_str()?;
+    (!c.is_empty() && c.len() <= 40 && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        .then(|| c.to_string())
 }
 
 /// Who the site says we are.
@@ -231,6 +246,124 @@ pub struct BulkOutcome {
     pub skipped: Vec<u64>,
 }
 
+/// One version in Reborn's catalog, as the request site's search gives it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CatalogVersion {
+    /// Reborn's id of the version: what a report names.
+    pub id: String,
+    /// Release name.
+    pub name: String,
+    /// `movie` or `series`.
+    pub kind: String,
+    pub tmdb_id: Option<u64>,
+    pub season: Option<u32>,
+    /// `None` with a season: a season pack.
+    pub episode: Option<u32>,
+    #[serde(default)]
+    pub show: Option<String>,
+    #[serde(default)]
+    pub year: Option<i32>,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub resolution: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct CatalogResults {
+    pub items: Vec<CatalogVersion>,
+}
+
+/// One report, as the site lists it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReportItem {
+    pub id: u64,
+    /// `movie`, `series`, or `None` for a report with no title.
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub tmdb_id: Option<u64>,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+    /// `unavailable`, `wrong`, `advert`, `audio`, `subtitles`, `quality` or `other`.
+    pub reason: String,
+    /// The version's release name.
+    pub release: Option<String>,
+    #[serde(default)]
+    pub release_id: Option<String>,
+    pub detail: Option<String>,
+    /// `open`, `in_review`, `resolved` or `dismissed`.
+    pub status: String,
+    /// Reports of the same problem («a mí también»), this one included.
+    pub votes: i64,
+    pub nick: Option<String>,
+    /// The title, or what a report with no title is about.
+    pub title: Option<String>,
+    pub year: Option<i32>,
+    pub poster: Option<String>,
+    /// The answer of whoever handled it.
+    pub note: Option<String>,
+    pub handled_by: Option<String>,
+    /// Ours («En revisión» by this worker).
+    #[serde(default)]
+    pub mine: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReportPage {
+    pub total: u64,
+    pub items: Vec<ReportItem>,
+}
+
+/// What to list. Everything empty = active reports (open and in review).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReportQuery {
+    /// `active` (default), `open`, `in_review`, `resolved` or `dismissed`.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// `movie` or `series`.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Title or version contains this.
+    #[serde(default)]
+    pub q: Option<String>,
+    /// Reports to skip (pages of 40).
+    #[serde(default)]
+    pub offset: u64,
+}
+
+/// A new report: a version from the catalog (`release_id`), or none
+/// (`untitled`, with an optional `subject` and a required `detail`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NewReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untitled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nick: Option<String>,
+}
+
+/// What the site did with a report or an «a mí también».
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReportOutcome {
+    pub report: ReportItem,
+    /// A new report (not added to one already open).
+    #[serde(default)]
+    pub created: bool,
+    /// It counted (not repeated today from this address).
+    #[serde(default)]
+    pub counted: bool,
+}
+
 /// At most this many requests change in one call (the site's limit).
 pub const BULK_MAX: usize = 2000;
 
@@ -356,6 +489,12 @@ impl RequestsClient {
                 .map(Some)
                 .map_err(|_| RequestsError::Http("invalid answer".into())),
             204 => Ok(None),
+            s @ (400 | 502 | 503) => {
+                let body = r.text().await.unwrap_or_default();
+                Err(site_code(&body)
+                    .map(RequestsError::Code)
+                    .unwrap_or_else(|| RequestsError::Http(format!("HTTP {s}"))))
+            }
             401 => Err(RequestsError::Unauthorized),
             403 => Err(RequestsError::Forbidden),
             404 => Err(RequestsError::NotFound),
@@ -491,6 +630,85 @@ impl RequestsClient {
             out.skipped.extend(r.skipped);
         }
         Ok(out)
+    }
+
+    /// Searches Reborn's catalog (through the site): the versions it has.
+    pub async fn catalog(
+        &self,
+        q: &str,
+        kind: Option<&str>,
+    ) -> Result<CatalogResults, RequestsError> {
+        let mut url = self.url("api/catalog")?;
+        {
+            let mut p = url.query_pairs_mut();
+            p.append_pair("q", q.trim());
+            if let Some(k) = kind.filter(|k| matches!(*k, "movie" | "series")) {
+                p.append_pair("type", k);
+            }
+        }
+        self.send(self.http.get(url))
+            .await?
+            .ok_or_else(|| RequestsError::Http("empty answer".into()))
+    }
+
+    /// Reports of what does not work.
+    pub async fn reports(&self, q: &ReportQuery) -> Result<ReportPage, RequestsError> {
+        let mut url = self.url("api/reports")?;
+        {
+            let mut p = url.query_pairs_mut();
+            p.append_pair("status", q.status.as_deref().unwrap_or("active"));
+            if let Some(k) = q
+                .kind
+                .as_deref()
+                .filter(|k| matches!(*k, "movie" | "series"))
+            {
+                p.append_pair("type", k);
+            }
+            if let Some(text) = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                p.append_pair("q", text);
+            }
+            if q.offset > 0 {
+                p.append_pair("offset", &q.offset.to_string());
+            }
+        }
+        self.send(self.http.get(url))
+            .await?
+            .ok_or_else(|| RequestsError::Http("empty answer".into()))
+    }
+
+    /// Sends a report (or adds to the open one of the same version and reason).
+    pub async fn report(&self, r: &NewReport) -> Result<ReportOutcome, RequestsError> {
+        let req = self.http.post(self.url("api/reports")?).json(r);
+        self.send(req)
+            .await?
+            .ok_or_else(|| RequestsError::Http("empty answer".into()))
+    }
+
+    /// «A mí también» on a report.
+    pub async fn vote_report(&self, id: u64) -> Result<ReportOutcome, RequestsError> {
+        let req = self.http.post(self.url(&format!("api/reports/{id}/vote"))?);
+        self.send(req)
+            .await?
+            .ok_or_else(|| RequestsError::Http("empty answer".into()))
+    }
+
+    /// `in_review` (take it), `open` (let it go), `resolved` or `dismissed`,
+    /// with an optional answer that everyone sees.
+    pub async fn set_report_status(
+        &self,
+        id: u64,
+        status: &str,
+        note: Option<&str>,
+    ) -> Result<(), RequestsError> {
+        let body = match note {
+            Some(n) => serde_json::json!({ "status": status, "note": n }),
+            None => serde_json::json!({ "status": status }),
+        };
+        let req = self
+            .http
+            .post(self.url(&format!("api/reports/{id}/status"))?)
+            .json(&body);
+        self.send::<serde_json::Value>(req).await.map(|_| ())
     }
 
     pub async fn report_upload(&self, r: &UploadReport) -> Result<UploadOutcome, RequestsError> {
@@ -635,6 +853,69 @@ mod tests {
             })
             .unwrap(),
             serde_json::json!({ "season": 1, "episode": 2 })
+        );
+    }
+
+    #[test]
+    fn reads_reports_and_the_catalog() {
+        let page: ReportPage = serde_json::from_value(serde_json::json!({
+            "total": 2,
+            "items": [
+                { "id": 1, "type": "movie", "tmdb_id": 78, "season": null, "episode": null, "reason": "advert",
+                  "release": "Blade.Runner.1982.720p", "release_id": "abc", "detail": "anuncio en bucle",
+                  "status": "in_review", "votes": 3, "nick": "Eva", "title": "Blade Runner", "year": 1982,
+                  "poster": null, "note": null, "handled_by": "ana", "mine": true, "created_at": 1, "updated_at": 2 },
+                { "id": 2, "type": null, "tmdb_id": null, "season": null, "episode": null, "reason": "unavailable",
+                  "release": null, "detail": "no aparece", "status": "open", "votes": 1, "nick": null,
+                  "title": "Los Simpson T35", "year": null, "poster": null, "note": null, "handled_by": null,
+                  "created_at": 1, "updated_at": 1 }
+            ]
+        }))
+        .unwrap();
+        assert!(page.items[0].mine);
+        assert_eq!(page.items[1].kind, None, "a report with no title");
+        assert_eq!(page.items[1].release_id, None);
+        let found: CatalogResults = serde_json::from_value(serde_json::json!({
+            "items": [{ "id": "g1", "name": "Show.S01.720p", "kind": "series", "tmdb_id": 1, "season": 1,
+                        "episode": null, "show": "Show", "year": 2020, "size": 10, "resolution": "720p",
+                        "language": "spa" }]
+        }))
+        .unwrap();
+        assert_eq!(found.items[0].episode, None);
+        // only what is set is sent
+        let picked = NewReport {
+            release_id: Some("g1".into()),
+            reason: "audio".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&picked).unwrap(),
+            serde_json::json!({ "release_id": "g1", "reason": "audio" })
+        );
+        let free = NewReport {
+            untitled: true,
+            subject: Some("Algo".into()),
+            reason: "other".into(),
+            detail: Some("pasa algo".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&free).unwrap(),
+            serde_json::json!({ "untitled": true, "subject": "Algo", "reason": "other", "detail": "pasa algo" })
+        );
+    }
+
+    #[test]
+    fn keeps_only_plain_error_codes() {
+        assert_eq!(
+            site_code(r#"{"error":"x","code":"search_again"}"#),
+            Some("search_again".into())
+        );
+        assert_eq!(site_code(r#"{"code":"no such thing!"}"#), None);
+        assert_eq!(site_code("<html>"), None);
+        assert_eq!(
+            RequestsError::Code("search_again".into()).to_string(),
+            "requests_search_again"
         );
     }
 

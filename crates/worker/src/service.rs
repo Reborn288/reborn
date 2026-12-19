@@ -4,8 +4,9 @@ use crate::config::{Paths, SourceKind, UsenetProfile};
 use crate::local_remote::RemoteListing;
 use crate::local_upload::{LocalJob, LocalPublicationStatus, LocalUploadView, LocalUploads};
 use crate::requests::{
-    BulkOutcome, RequestPage, RequestQuery, RequestsClient, RequestsMe, SeasonEpisode,
-    SeasonEpisodes, TitleDetail, TitlePage, TitleQuery,
+    BulkOutcome, CatalogResults, NewReport, ReportOutcome, ReportPage, ReportQuery, RequestPage,
+    RequestQuery, RequestsClient, RequestsMe, SeasonEpisode, SeasonEpisodes, TitleDetail,
+    TitlePage, TitleQuery,
 };
 use crate::runner::{self, RunObserver, WorkerContext};
 use crate::secrets::{LayeredStore, SecretStore, names};
@@ -313,6 +314,59 @@ impl LocalService {
         self.requests_client()
             .await?
             .set_status(id, status)
+            .await
+            .map_err(err)
+    }
+
+    /// Searches Reborn's catalog through the request site (for a report).
+    pub async fn requests_catalog(&self, q: &str, kind: Option<&str>) -> Res<CatalogResults> {
+        self.requests_client()
+            .await?
+            .catalog(q, kind)
+            .await
+            .map_err(err)
+    }
+
+    /// Reports on the request site.
+    pub async fn requests_reports(&self, query: ReportQuery) -> Res<ReportPage> {
+        self.requests_client()
+            .await?
+            .reports(&query)
+            .await
+            .map_err(err)
+    }
+
+    /// Sends a report (a version from the catalog, or one with no title).
+    pub async fn requests_report(&self, report: NewReport) -> Res<ReportOutcome> {
+        self.requests_client()
+            .await?
+            .report(&report)
+            .await
+            .map_err(err)
+    }
+
+    /// «A mí también» on a report.
+    pub async fn requests_report_vote(&self, id: u64) -> Res<ReportOutcome> {
+        self.requests_client()
+            .await?
+            .vote_report(id)
+            .await
+            .map_err(err)
+    }
+
+    /// Reviews (`in_review`), lets go (`open`), resolves or dismisses a report.
+    pub async fn requests_report_status(
+        &self,
+        id: u64,
+        status: &str,
+        note: Option<String>,
+    ) -> Res<()> {
+        if !matches!(status, "open" | "in_review" | "resolved" | "dismissed") {
+            return Err("requests_forbidden".into());
+        }
+        self.requests_client()
+            .await?
+            .set_report_status(id, status, note.as_deref())
             .await
             .map_err(err)
     }
