@@ -298,13 +298,91 @@ impl LocalService {
         route: &str,
         request: &B,
     ) -> Res<Option<R>> {
+        self.uploader_query_within(route, request, std::time::Duration::from_secs(8))
+            .await
+    }
+
+    async fn uploader_query_within<B: serde::Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        route: &str,
+        request: &B,
+        timeout: std::time::Duration,
+    ) -> Res<Option<R>> {
         let ctx = self.ctx.read().await.clone();
         if !ctx.config.coordinator.enabled {
             return Ok(None);
         }
         coordinated::client_for(&ctx)
             .map_err(err)?
-            .uploader_query(route, request)
+            .uploader_query_within(route, request, timeout)
+            .await
+            .map_err(|e| match e {
+                // Codes the app shows with its own text.
+                coordinated::CoordError::Http(code) if code.starts_with("preview_") => code,
+                e => err(e),
+            })
+    }
+
+    /// One page of the catalogue tab; `None` when the coordinator has no
+    /// catalogue tab (older) or this worker is not joined.
+    pub async fn uploader_catalog_browse(
+        &self,
+        request: reborn_protocol::CatalogBrowseRequest,
+    ) -> Res<Option<reborn_protocol::CatalogBrowseResponse>> {
+        self.uploader_query_within(
+            "catalog-browse",
+            &request,
+            std::time::Duration::from_secs(30),
+        )
+        .await
+    }
+
+    pub async fn uploader_catalog_facets(
+        &self,
+    ) -> Res<Option<reborn_protocol::CatalogFacetsResponse>> {
+        self.uploader_query_within(
+            "catalog-facets",
+            &reborn_protocol::CatalogFacetsRequest::default(),
+            std::time::Duration::from_secs(30),
+        )
+        .await
+    }
+
+    pub async fn uploader_catalog_title_versions(
+        &self,
+        request: reborn_protocol::CatalogTitleVersionsRequest,
+    ) -> Res<Option<reborn_protocol::CatalogTitleVersionsResponse>> {
+        self.uploader_query_within(
+            "catalog-title-versions",
+            &request,
+            std::time::Duration::from_secs(30),
+        )
+        .await
+    }
+
+    /// Opens the main video of a catalogue version to watch it: its NZB
+    /// comes from the coordinator and is read with the download account.
+    /// Returns the source, its size and a name for the player.
+    pub async fn open_catalog_preview(
+        &self,
+        preview: &str,
+    ) -> Res<(
+        std::sync::Arc<dyn reborn_providers::ByteSource>,
+        u64,
+        String,
+    )> {
+        let response: reborn_protocol::CatalogPreviewResponse = self
+            .uploader_query_within(
+                "catalog-preview",
+                &reborn_protocol::CatalogPreviewRequest {
+                    preview: preview.to_string(),
+                },
+                std::time::Duration::from_secs(60),
+            )
+            .await?
+            .ok_or_else(|| "catalog_unsupported".to_string())?;
+        let ctx = self.ctx.read().await.clone();
+        ctx.open_catalog_preview(&response.nzb_xml, &response.name)
             .await
             .map_err(err)
     }
@@ -376,6 +454,16 @@ impl LocalService {
     ) -> Res<Vec<RemoteListing>> {
         let ctx = self.ctx.read().await.clone();
         ctx.list_disk_archives(paths, password).await.map_err(err)
+    }
+
+    /// One file of a remote origin, opened to watch it before uploading.
+    pub async fn open_preview(
+        &self,
+        origin: &crate::local_remote::RemoteOrigin,
+        file: &crate::local_remote::RemoteFileRef,
+    ) -> Res<std::sync::Arc<dyn reborn_providers::ByteSource>> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.open_preview(origin, file).await.map_err(err)
     }
 
     /// Videos and subtitles of an NZB file on this computer for «Subir».

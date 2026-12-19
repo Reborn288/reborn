@@ -3800,6 +3800,9 @@ dependencies = [
 name = "reborn-renamer"
 version = "0.1.43"
 dependencies = [
+ "axum",
+ "bytes",
+ "futures",
  "libc",
  "libloading",
  "quick-xml",

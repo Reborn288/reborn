@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../components/ui";
 import { formatBytes, uploads, type CatalogIdentity, type CatalogVersion, type CatalogVersions, type LocalUpload, type PublicationReview } from "../lib/ipc";
@@ -103,7 +103,8 @@ export function ReviewLabel({ publication }: { publication: PublicationReview })
   return <span className={color}>{t(`upload.review.${status}`)}</span>;
 }
 
-function VersionDetails({ version, identity }: { version: CatalogVersion; identity?: CatalogIdentity }) {
+/** One catalogue version (NZB) in full; `children` adds actions under it («Catálogo»). */
+export function VersionDetails({ version, identity, className, children }: { version: CatalogVersion; identity?: CatalogIdentity; className?: string; children?: ReactNode }) {
   const { t, i18n } = useTranslation();
   const info = version.media_info;
   const videoQualities = [version.resolution, version.quality_extra || (version.resolution ? null : version.quality), version.edition, version.hdr, version.video];
@@ -117,7 +118,7 @@ function VersionDetails({ version, identity }: { version: CatalogVersion; identi
     ? t("upload.catalog.seconds", { seconds: info.duration_secs })
     : t("upload.catalog.minutes", { minutes: Math.round(info.duration_secs / 60) })) : null;
   return (
-    <li className="space-y-0.5 border-t border-line py-2 first:border-t-0">
+    <li className={`space-y-0.5 border-t border-line py-2 first:border-t-0 ${className ?? ""}`}>
       {version.title && <p className="font-medium text-ink">{version.title}{version.year ? ` (${version.year})` : ""}</p>}
       <p className="font-medium text-ink">{technical.join(" · ") || t("upload.catalog.unknownQuality")}</p>
       {version.season !== null && <p>{t("upload.catalog.episodes", { season: version.season, episodes: version.episodes.join(", ") || "?" })}</p>}
@@ -133,6 +134,7 @@ function VersionDetails({ version, identity }: { version: CatalogVersion; identi
         date,
       ].filter(Boolean).join(" · ")}</p>
       <p><ReviewLabel publication={version.publication} /></p>
+      {children}
     </li>
   );
 }

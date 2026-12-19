@@ -421,6 +421,20 @@ struct RemotePart {
     hint: Option<String>,
 }
 
+/// The main video of an item, to watch it before uploading
+/// ([`Session::preview_target`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewTarget {
+    /// A plain file on this computer.
+    Local(PathBuf),
+    /// A file of a link, NZB, Telegram message or archive (read in
+    /// streaming, as when uploading it).
+    Remote {
+        origin: RemoteOrigin,
+        file: RemoteFileRef,
+    },
+}
+
 /// What an item is uploaded as («Subir» tab): normalized names and folders,
 /// the same the renamer would give the files. Nothing is renamed on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1136,6 +1150,20 @@ impl Session {
 
     pub fn remove(&mut self, ids: &[u32]) {
         self.items.retain(|i| !ids.contains(&i.id));
+    }
+
+    /// Where the main video of item `id` is read from, to watch it before
+    /// uploading: a file on this computer, or a file of a remote origin.
+    pub fn preview_target(&self, id: u32) -> Option<PreviewTarget> {
+        let it = self.items.iter().find(|i| i.id == id)?;
+        let part = it.parts.first()?;
+        Some(match self.remote.get(&part.path) {
+            Some(r) => PreviewTarget::Remote {
+                origin: r.origin.clone(),
+                file: r.file.clone(),
+            },
+            None => PreviewTarget::Local(part.path.clone()),
+        })
     }
 
     // --------------------------------------------------------- planning --
@@ -2827,6 +2855,20 @@ mod tests {
             added,
             s.views().iter().map(|view| view.id).collect::<Vec<_>>()
         );
+        // the preview reads the video of each item from the link, not its subtitle
+        let mut previewed: Vec<usize> = added
+            .iter()
+            .map(|&id| match s.preview_target(id) {
+                Some(PreviewTarget::Remote { origin: o, file }) => {
+                    assert_eq!(o, origin);
+                    file.index
+                }
+                other => panic!("unexpected preview target {other:?}"),
+            })
+            .collect();
+        previewed.sort();
+        assert_eq!(previewed, [0, 2]);
+        assert_eq!(s.preview_target(999), None);
         // the same link again adds nothing
         assert!(s.add_remote(&listing, ScanMode::Movies).is_empty());
 

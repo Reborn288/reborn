@@ -11,7 +11,9 @@
 //!   own pull loop (no inbound ports, no remote commands).
 //! * Capabilities restrict the webview to these commands.
 
+mod catalog;
 mod media_renamer;
+mod preview;
 mod requests;
 mod telegram;
 mod upload;
@@ -176,6 +178,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::clone(&state))
         .manage(upload::DirectDownload::default())
+        .manage(reborn_renamer::preview::PreviewServer::default())
         .manage(media_renamer::commands::RenamerState::new(
             state.secrets(),
             state.data_dir().join("renamer-history.jsonl"),
@@ -291,6 +294,11 @@ pub fn run() {
             upload::up_add_nzb,
             upload::up_add_archives,
             upload::up_add_telegram,
+            preview::up_preview,
+            preview::catalog_preview,
+            catalog::catalog_browse,
+            catalog::catalog_facets,
+            catalog::catalog_title_versions,
             telegram::tg_status,
             telegram::tg_set_api,
             telegram::tg_forget,

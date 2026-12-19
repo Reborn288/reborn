@@ -63,6 +63,10 @@ const MEMBER_PROBES: usize = 4;
 /// Files looked at under a folder for archives on this computer.
 const MAX_DISK_FILES: usize = 5000;
 const SEVEN_ZIP_DOWNLOAD_REQUIRED: &str = "archive_7z_download_required";
+/// Most Usenet connections used to watch a file of an NZB (the download
+/// account's own limit applies first). A 2160p remux needs ~10 MB/s:
+/// several connections with pipelined commands keep the player fed.
+const PREVIEW_NZB_CONNECTIONS: usize = 16;
 
 /// Where the files of a remote «Subir» upload come from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2003,6 +2007,79 @@ impl WorkerContext {
             skipped: Vec::new(),
             incomplete: Vec::new(),
         }))
+    }
+
+    /// Opens one file of a remote origin to watch it before uploading
+    /// («Subir» preview): the same reading as the upload, a few Usenet
+    /// connections for an NZB. The browser origin is not offered (its
+    /// files are on the computer that asks).
+    pub async fn open_preview(
+        &self,
+        origin: &RemoteOrigin,
+        file: &RemoteFileRef,
+    ) -> Result<Arc<dyn ByteSource>, WorkerError> {
+        if matches!(origin, RemoteOrigin::Browser { .. }) {
+            return Err(WorkerError::Other("preview_unavailable".into()));
+        }
+        let fetch = NzbFetch {
+            connections: self.preview_connections(),
+            pipeline: crate::nzb_source::DEFAULT_PIPELINE,
+            split: None,
+        };
+        let sources = self.prepare_remote(origin, &[file], fetch, 2).await?;
+        sources.open(0).await.map_err(WorkerError::Source)
+    }
+
+    /// Connections to watch an NZB file: those of the download account, up
+    /// to [`PREVIEW_NZB_CONNECTIONS`].
+    pub fn preview_connections(&self) -> usize {
+        self.config
+            .download_profiles()
+            .first()
+            .map_or(1, |p| p.max_connections)
+            .clamp(1, PREVIEW_NZB_CONNECTIONS)
+    }
+
+    /// Opens the main video of an NZB of the catalogue to watch it (the
+    /// «Catálogo» tab): the largest video it holds, read with the download
+    /// account. The NZB is kept on disk only while it is opened. Returns
+    /// the source, its size and `name` with the video's extension.
+    pub async fn open_catalog_preview(
+        &self,
+        nzb_xml: &str,
+        name: &str,
+    ) -> Result<(Arc<dyn ByteSource>, u64, String), WorkerError> {
+        let dir = self.paths.data_dir.join("preview");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| WorkerError::Other(format!("preview folder: {e}")))?;
+        let digest = data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(nzb_xml.as_bytes()));
+        let path = dir.join(format!("{}.nzb", &digest[..32]));
+        std::fs::write(&path, nzb_xml)
+            .map_err(|e| WorkerError::Other(format!("preview NZB: {e}")))?;
+        let opened = async {
+            let listing = self.list_remote_nzb(&path).await?;
+            let main = listing
+                .files
+                .iter()
+                .filter(|f| f.sniffed_ext.is_some() || classify(&f.file.name) == FileClass::Video)
+                .max_by_key(|f| f.file.size)
+                .ok_or_else(|| WorkerError::Other("preview_unavailable".into()))?;
+            let ext = main.sniffed_ext.clone().or_else(|| {
+                main.file
+                    .name
+                    .rsplit_once('.')
+                    .map(|(_, e)| e.to_ascii_lowercase())
+            });
+            let source = self.open_preview(&listing.origin, &main.file).await?;
+            let shown = match ext {
+                Some(ext) if !name.is_empty() => format!("{name}.{ext}"),
+                _ => main.file.name.clone(),
+            };
+            Ok::<_, WorkerError>((source, main.file.size, shown))
+        }
+        .await;
+        let _ = std::fs::remove_file(&path);
+        opened
     }
 
     /// Opens the origin of a remote job for the files `wanted`, checking

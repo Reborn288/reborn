@@ -12,6 +12,7 @@ pub mod mediainfo;
 mod mock_tests;
 pub mod naming;
 pub mod parse;
+pub mod preview;
 pub mod providers;
 pub mod roots;
 pub mod service;

@@ -127,6 +127,34 @@ archivo para cualquier enlace (antes sólo con `source_id`, es decir, magnets).
   coordinador antiguo indica que la consulta no está disponible. Se conserva
   el `204` de `POST /local-publication` al recibir la subida.
 
+### Pestaña «Catálogo» de los uploaders
+
+- `POST /catalog-browse` (`CatalogBrowseRequest`) devuelve una página de
+  títulos (máximo `MAX_BROWSE_PAGE_SIZE` = 50) con `total` y `has_more`.
+  Filtra por tipo, búsqueda en el título, resolución, fuente, HDR, códec de
+  vídeo, idiomas de audio y subtítulos (códigos ISO 639-2, `spa`, `eng`…;
+  `lat` para el latino), géneros TMDB, año, tamaño por versión, estado de
+  revisión (`visible`, `verified`, `pending`, `unavailable`), número de
+  versiones del título (`single`, `multiple`) y `mine` (subidas del worker
+  autenticado). Cada lista admite hasta `MAX_BROWSE_FILTER_VALUES` = 32
+  valores. Un título trae hasta `BROWSE_VERSIONS_PER_TITLE` = 12 versiones
+  (primero las que cumplen los filtros, `matches`), con `version_count` y
+  `matching_count`. Cada versión es una `CatalogVersion` con `mine`,
+  `files` y `preview`, un token opaco que caduca a las 12 h.
+- `POST /catalog-title-versions` pagina el resto de versiones de un título
+  (`offset`, de 50 en 50), con los mismos filtros para ordenar.
+- `POST /catalog-facets` (cuerpo `{}`) da los valores con recuento de cada
+  filtro, el rango de años, totales y `complete: false` mientras el
+  coordinador indexa versiones antiguas.
+- `POST /catalog-preview` (`{ "preview": token }`) devuelve el NZB
+  (`nzb_xml`) y un nombre para reproducirlo; la app no ofrece descargarlo.
+  `410 preview_expired` si el token caducó o es de otro worker,
+  `404 preview_unavailable` si la versión ya no está, `429 preview_limit`
+  pasadas 120 reproducciones en una hora por worker. El coordinador las
+  registra.
+- Son de solo lectura y no actualizan `last_seen`. Un `404` sin código de un
+  coordinador antiguo indica que la pestaña no está disponible.
+
 ## Estados de un trabajo
 
 `pending → assigned → running → completed` (o `reused`), con `retrying` tras

@@ -6,6 +6,7 @@
 
 use super::{ApiError, call};
 use reborn_renamer::RenamerState;
+use reborn_renamer::preview::{self, PreviewStreams};
 use reborn_renamer::providers::{Candidate, MediaKind};
 use reborn_renamer::roots::UploadRoots;
 use reborn_renamer::session::ScanMode;
@@ -26,6 +27,8 @@ pub struct WebState {
     pub download: DirectDownload,
     /// Where NZBs sent from the browser are kept (inside the data folder).
     pub nzb_dir: PathBuf,
+    /// Files of the «Subir» list ready to be watched (`/preview/…`).
+    pub previews: Arc<PreviewStreams>,
 }
 
 impl WebState {
@@ -37,6 +40,7 @@ impl WebState {
             service,
             roots,
             download: DirectDownload::default(),
+            previews: Arc::default(),
         }
     }
 }
@@ -79,6 +83,20 @@ struct CatalogVersions {
     #[serde(default)]
     offset: u32,
 }
+#[derive(Deserialize)]
+struct CatalogBrowse {
+    request: reborn_protocol::CatalogBrowseRequest,
+}
+#[derive(Deserialize)]
+struct CatalogTitleVersions {
+    request: reborn_protocol::CatalogTitleVersionsRequest,
+}
+#[derive(Deserialize)]
+struct CatalogPreview {
+    preview: String,
+}
+#[derive(Deserialize)]
+struct NoArgs {}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PublicationStatus {
@@ -158,6 +176,10 @@ struct Start {
 #[derive(Deserialize)]
 struct Id {
     id: String,
+}
+#[derive(Deserialize)]
+struct Item {
+    id: u32,
 }
 #[derive(Deserialize)]
 struct Paused {
@@ -338,6 +360,13 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
             call::<Start, _, _, _>(args, |a| upload::start(app, r, a.ids, a.account)).await
         }
         "up_list" => call::<Empty, _, _, _>(args, |_| upload::list(app)).await,
+        // every file streamed: the server's files are not on this computer
+        "up_preview" => {
+            call::<Item, _, _, _>(args, |a| {
+                preview::prepare(app, r, &st.previews, a.id, false)
+            })
+            .await
+        }
         "up_pause" => call::<Paused, _, _, _>(args, |a| upload::pause(app, a.id, a.paused)).await,
         "up_cancel" => call::<Id, _, _, _>(args, |a| upload::cancel(app, a.id)).await,
         "up_dismiss" => call::<Id, _, _, _>(args, |a| upload::dismiss(app, a.id)).await,
@@ -362,6 +391,25 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
                     queries: a.queries,
                     offset: a.offset,
                 })
+            })
+            .await
+        }
+        // «Catálogo»: the coordinator's catalogue by title
+        "catalog_browse" => {
+            call::<CatalogBrowse, _, _, _>(args, |a| app.uploader_catalog_browse(a.request)).await
+        }
+        "catalog_facets" => call::<NoArgs, _, _, _>(args, |_| app.uploader_catalog_facets()).await,
+        "catalog_title_versions" => {
+            call::<CatalogTitleVersions, _, _, _>(args, |a| {
+                app.uploader_catalog_title_versions(a.request)
+            })
+            .await
+        }
+        "catalog_preview" => {
+            call::<CatalogPreview, _, _, _>(args, |a| async move {
+                let (source, size, name) = app.open_catalog_preview(&a.preview).await?;
+                let path = st.previews.add(source, size, &name);
+                Ok(preview::PreviewOpen::Stream { path, name })
             })
             .await
         }

@@ -348,6 +348,13 @@ async fn session_protects_routes_and_api_commands_use_simulated_services() {
         .command("up_publication_status", json!({"jobIds": ["web-job"]}))
         .await;
     assert_eq!((status, publications), (StatusCode::OK, Value::Null));
+    // the catalogue tab without a coordinator: nothing to show
+    let (status, page) = client
+        .command("catalog_browse", json!({"request": {"page": 0}}))
+        .await;
+    assert_eq!((status, page), (StatusCode::OK, Value::Null));
+    let (status, facets) = client.command("catalog_facets", json!({})).await;
+    assert_eq!((status, facets), (StatusCode::OK, Value::Null));
 
     let (status, overview) = client.command("overview", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{overview}");
@@ -797,6 +804,35 @@ async fn upload_routes_keep_paths_inside_the_upload_folders() {
     assert_eq!(status, StatusCode::OK, "{state}");
     assert_eq!(state["items"].as_array().unwrap().len(), 1);
     assert_eq!(state["items"][0]["original"], "La.Pelicula.2024.1080p.mkv");
+
+    // watching it before uploading: a URL with a token, seekable, that a
+    // player opens without the session (only a signed-in session gets one)
+    let id = state["items"][0]["id"].clone();
+    let (status, preview) = client.command("up_preview", json!({"id": id})).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["kind"], "stream");
+    let path = preview["path"].as_str().unwrap().to_owned();
+    assert!(
+        path.starts_with("/preview/") && path.ends_with(".mkv"),
+        "{path}"
+    );
+    let player = Client::new(client.app.clone());
+    let mut request = player.request(Method::GET, &path, None, false);
+    request
+        .headers_mut()
+        .insert("range", "bytes=100-199".parse().unwrap());
+    let response = player.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(response.headers()["content-range"], "bytes 100-199/4096");
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(bytes.len(), 100);
+    let wrong = format!("/preview/{}/x.mkv", "0".repeat(64));
+    let response = player.send(Method::GET, &wrong, None, false).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let (status, _) = player.command("up_preview", json!({"id": id})).await;
+    assert_ne!(status, StatusCode::OK);
+    let (status, body) = client.command("up_preview", json!({"id": 999})).await;
+    assert_eq!(body["error"], "item_not_found", "{status}");
 
     // an NZB sent from the browser is kept under the data folder with a safe name
     let mut request = client.request(

@@ -15,6 +15,10 @@
 //! | `POST /api/v1/worker/local-publication` | submit a local upload for verification |
 //! | `POST /api/v1/worker/catalog-versions` | list existing versions of identified media |
 //! | `POST /api/v1/worker/local-publication-status` | read review status of own uploads |
+//! | `POST /api/v1/worker/catalog-browse` | page through the whole catalogue with filters |
+//! | `POST /api/v1/worker/catalog-title-versions` | more versions of one catalogue title |
+//! | `POST /api/v1/worker/catalog-facets` | filter values with counts |
+//! | `POST /api/v1/worker/catalog-preview` | NZB of one version, only to watch it |
 //! | `POST /api/v1/worker/heartbeat`   | renew lease, report progress, learn cancel|
 //! | `POST /api/v1/worker/complete`    | submit NZB + file hashes (idempotent)     |
 //! | `POST /api/v1/worker/fail`        | report failure                            |
