@@ -24,7 +24,7 @@ const statusTone: Record<RequestItem["status"], string> = {
   rejected: "bg-red-50 text-red-700 ring-red-200 dark:bg-red-950/40 dark:text-red-300 dark:ring-red-900/60",
   done: "bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:ring-emerald-900/60",
 };
-const OPEN = new Set<RequestItem["status"]>(["pending", "approved", "in_progress"]);
+const OPEN = new Set<RequestItem["status"]>(["pending", "in_progress"]);
 
 /** Text for an error code from the request site («requests_…[: detail]»). */
 export function useRequestsError() {

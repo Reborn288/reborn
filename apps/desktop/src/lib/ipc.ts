@@ -814,6 +814,7 @@ export const telegram = {
 // «Peticiones» (src-tauri/src/requests.rs): the request site, signed in with
 // this worker's coordinator token. Finished uploads are reported by the worker.
 
+/** «approved» («Aceptada») only from a request site before 2026-12-19. */
 export type RequestStatus = "pending" | "approved" | "in_progress" | "rejected" | "done";
 export interface RequestItem {
   id: number;

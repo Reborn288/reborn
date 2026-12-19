@@ -446,8 +446,9 @@ real en la app Mac.
 >   (`node src/sync.ts … Moria FALTAN.json` en la web), conservando quién tenía cada temporada.
 > - «Soltar» devuelve la petición a «Pendiente» y sin nadie (antes quedaba «Aceptada» a nombre
 >   de quien la soltó). La web trata el «approved» de las apps anteriores como «pendiente» y
->   migra las que ya estaban así (4 en producción el 2026-12-19). «Aceptada» queda solo como
->   decisión de un colaborador.
+>   migra las que ya estaban así (4 en producción el 2026-12-19). El estado «Aceptada» se ha
+>   quitado del todo (petición del usuario): los estados son Pendiente, En curso, Hecha y
+>   Rechazada.
 
 > **Pestaña «Peticiones» de la app de escritorio (2026-12-13)** — **Implementado; simulado**
 > (sin servicios reales): la app habla con la web de peticiones (`reborn-requests`, servicio

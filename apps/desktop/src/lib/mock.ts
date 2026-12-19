@@ -622,7 +622,7 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
     case "rq_me": return { label: "zeta", uploader: true };
     case "rq_list": {
       const q = a.query as { status?: string; kind?: string; q?: string; tmdb?: number[]; offset?: number };
-      const statuses = q.status === "done" ? ["done"] : q.status === "in_progress" ? ["in_progress"] : ["pending", "approved", "in_progress"];
+      const statuses = q.status === "done" ? ["done"] : q.status === "in_progress" ? ["in_progress"] : ["pending", "in_progress"];
       const items = st.items
         .filter((r) => statuses.includes(r.status))
         .filter((r) => !q.kind || r.type === q.kind)
@@ -633,7 +633,7 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
     }
     case "rq_titles": {
       const q = a.query as { status?: string; kind?: string; q?: string; offset?: number };
-      const statuses = q.status === "done" ? ["done"] : q.status === "in_progress" ? ["in_progress"] : ["pending", "approved", "in_progress"];
+      const statuses = q.status === "done" ? ["done"] : q.status === "in_progress" ? ["in_progress"] : ["pending", "in_progress"];
       const rows = st.items
         .filter((r) => statuses.includes(r.status))
         .filter((r) => !q.kind || r.type === q.kind)
@@ -682,13 +682,13 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
 
 const requestsState = (() => {
   const now = Math.floor(Date.now() / 1000);
-  type R = { id: number; type: "movie" | "series"; tmdb_id: number; season: number | null; episode: number | null; status: "pending" | "approved" | "in_progress" | "done"; votes: number; title: string; year: number; poster: string | null; note: string | null; handled_by: string | null; source: string | null; mine: boolean; created_at: number; updated_at: number };
+  type R = { id: number; type: "movie" | "series"; tmdb_id: number; season: number | null; episode: number | null; status: "pending" | "in_progress" | "done"; votes: number; title: string; year: number; poster: string | null; note: string | null; handled_by: string | null; source: string | null; mine: boolean; created_at: number; updated_at: number };
   const r = (id: number, type: R["type"], tmdb_id: number, title: string, year: number, votes: number, extra: Partial<R> = {}): R => ({
     id, type, tmdb_id, season: null, episode: null, status: "pending", votes, title, year, poster: null, note: null, handled_by: null, source: null, mine: false, created_at: now - id * 3600, updated_at: now - id * 600, ...extra,
   });
   return {
     items: [
-      r(1, "movie", 693134, "Dune: Parte dos", 2024, 14, { status: "approved" }),
+      r(1, "movie", 693134, "Dune: Parte dos", 2024, 14),
       r(2, "series", 136315, "The Bear", 2022, 9, { season: 3 }),
       r(3, "movie", 348, "Alien, el octavo pasajero", 1979, 6, { status: "in_progress", handled_by: "kiko88" }),
       r(4, "series", 1399, "Juego de tronos", 2011, 4, { season: 2, episode: 5, status: "in_progress", handled_by: "zeta", mine: true }),
