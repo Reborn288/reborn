@@ -432,8 +432,9 @@ real en la app Mac.
 > - Todo aplica igual en `reborn web` (mismo frontend embebido y mismos comandos).
 
 > **Peticiones por título, con ficha de TMDB y capítulos (2026-12-19)** — **Implementado;
-> simulado** (app con `VITE_MOCK=1`, web con una copia local de su base; sin desplegar). Necesita
-> la web de peticiones con `/api/titles` (rama `feat/titles-episodes` de `Reborn288/reborn-requests`).
+> publicado en la 0.1.45; web desplegada** (reborn-requests #7 y #8, con la sincronización de
+> Moria por capítulo). La app se ha probado con `VITE_MOCK=1`; falta verla contra la web real
+> con un token de subidor.
 > - La pestaña muestra una fila por película o serie (antes, una por temporada o capítulo con los
 >   capítulos que faltaban en texto). Al abrirla: ficha de TMDB (sinopsis, géneros, nota,
 >   duración, estado, enlaces a TMDB e IMDb) y, en series, cada temporada con sus capítulos
