@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, ChevronRight, Film, Loader2, Play, RotateCcw, Search, SlidersHorizontal, Tv } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, Film, Loader2, Play, RotateCcw, Search, SlidersHorizontal, Tv } from "lucide-react";
 import { Button, Input, Notice } from "../components/ui";
 import {
   catalog,
@@ -74,6 +74,7 @@ function poster(path: string | null): string | null {
 }
 
 type Status = { kind: "loading" } | { kind: "ready"; data: CatalogBrowseResponse; req: CatalogBrowseRequest } | { kind: "unsupported" } | { kind: "error"; error: string };
+type VersionAction = { kind: "play" | "download"; token: string };
 
 export default function Catalog({ ov }: { ov: Overview }) {
   const { t } = useTranslation();
@@ -84,7 +85,7 @@ export default function Catalog({ ov }: { ov: Overview }) {
   const [status, setStatus] = useState<Status>({ kind: "loading" });
   const [reload, setReload] = useState(0);
   const [message, setMessage] = useState<{ tone: "info" | "good" | "bad"; text: string } | null>(null);
-  const [playing, setPlaying] = useState<string | null>(null);
+  const [action, setAction] = useState<VersionAction | null>(null);
   const problem = useProblem();
   const topRef = useRef<HTMLDivElement>(null);
 
@@ -117,7 +118,7 @@ export default function Catalog({ ov }: { ov: Overview }) {
   }
 
   async function play(v: CatalogBrowseVersion) {
-    setPlaying(v.preview);
+    setAction({ kind: "play", token: v.preview });
     setMessage({ tone: "info", text: t("catalog.opening") });
     try {
       const r = await catalog.preview(v.preview);
@@ -136,7 +137,28 @@ export default function Catalog({ ov }: { ov: Overview }) {
         setMessage({ tone: "bad", text: t("upload.preview.failed", { error: problem(raw) ?? raw }) });
       }
     } finally {
-      setPlaying(null);
+      setAction(null);
+    }
+  }
+
+  async function downloadNzb(v: CatalogBrowseVersion) {
+    setAction({ kind: "download", token: v.preview });
+    setMessage({ tone: "info", text: t("catalog.downloading") });
+    try {
+      const result = await catalog.downloadNzb(v.preview);
+      setMessage({ tone: result === "downloadSaved" ? "good" : "info", text: t(`catalog.${result}`) });
+    } catch (e) {
+      const raw = errorText(e);
+      if (raw === "preview_expired") {
+        setMessage({ tone: "info", text: t("catalog.downloadExpired") });
+        setReload((n) => n + 1);
+      } else if (raw === "preview_limit" || raw === "preview_unavailable" || raw === "catalog_unsupported") {
+        setMessage({ tone: "bad", text: t(`catalog.downloadError.${raw}`) });
+      } else {
+        setMessage({ tone: "bad", text: t("catalog.downloadFailed", { error: problem(raw) ?? raw }) });
+      }
+    } finally {
+      setAction(null);
     }
   }
 
@@ -219,7 +241,7 @@ export default function Catalog({ ov }: { ov: Overview }) {
               <Pager page={page} pages={pages} total={data.total} loading={loading} onPage={setPage} />
               <ul className={`flex flex-col gap-2 transition-opacity ${loading ? "opacity-60" : ""}`}>
                 {data.titles.map((title) => (
-                  <TitleCard key={`${title.kind}:${title.tmdb_id ?? ""}:${title.tvdb_id ?? ""}`} title={title} filters={req} playing={playing} onPlay={play} />
+                  <TitleCard key={`${title.kind}:${title.tmdb_id ?? ""}:${title.tvdb_id ?? ""}`} title={title} filters={req} action={action} onPlay={play} onDownload={downloadNzb} />
                 ))}
               </ul>
               <Pager page={page} pages={pages} total={data.total} loading={loading} onPage={(p) => { setPage(p); topRef.current?.scrollIntoView(); }} />
@@ -383,7 +405,13 @@ function Pager({ page, pages, total, loading, onPage }: { page: number; pages: n
   );
 }
 
-function TitleCard({ title, filters, playing, onPlay }: { title: CatalogTitle; filters: CatalogBrowseRequest; playing: string | null; onPlay: (v: CatalogBrowseVersion) => void }) {
+function TitleCard({ title, filters, action, onPlay, onDownload }: {
+  title: CatalogTitle;
+  filters: CatalogBrowseRequest;
+  action: VersionAction | null;
+  onPlay: (v: CatalogBrowseVersion) => void;
+  onDownload: (v: CatalogBrowseVersion) => void;
+}) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [extra, setExtra] = useState<CatalogBrowseVersion[]>([]);
@@ -444,8 +472,11 @@ function TitleCard({ title, filters, playing, onPlay }: { title: CatalogTitle; f
             {versions.map((v) => (
               <VersionDetails key={v.preview} version={v} className={v.matches ? "" : "opacity-60"}>
                 <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <Button variant="secondary" className="h-7 px-2 text-xs" icon={<Play size={13} />} loading={playing === v.preview} disabled={!!playing || v.publication.unavailable} onClick={() => onPlay(v)}>
+                  <Button variant="secondary" className="h-7 px-2 text-xs" icon={<Play size={13} />} loading={action?.kind === "play" && action.token === v.preview} disabled={!!action || v.publication.unavailable} onClick={() => onPlay(v)}>
                     {t("catalog.play")}
+                  </Button>
+                  <Button variant="secondary" className="h-7 px-2 text-xs" icon={<Download size={13} />} loading={action?.kind === "download" && action.token === v.preview} disabled={!!action || v.publication.unavailable} onClick={() => onDownload(v)}>
+                    {t("catalog.downloadNzb")}
                   </Button>
                   {v.files > 1 && <span>{t("catalog.files", { count: v.files })}</span>}
                   {v.mine && <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{t("catalog.mine")}</span>}

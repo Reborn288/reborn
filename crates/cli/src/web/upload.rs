@@ -464,6 +464,12 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
             })
             .await
         }
+        "catalog_download_nzb" => {
+            call::<CatalogPreview, _, _, _>(args, |a| async move {
+                app.download_catalog_nzb(&a.preview).await
+            })
+            .await
+        }
         "up_publication_status" => {
             call::<PublicationStatus, _, _, _>(args, |a| {
                 app.uploader_publication_status(reborn_protocol::LocalPublicationStatusRequest {

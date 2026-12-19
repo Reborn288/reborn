@@ -736,7 +736,29 @@ export const catalog = {
   /** Watches a version: its NZB is read with the download account and
    * streamed to VLC (or the default app); a new tab in the web interface. */
   preview: (token: string) => catalogPreview(token),
+  downloadNzb: (token: string) => catalogDownloadNzb(token),
 };
+
+async function catalogDownloadNzb(token: string): Promise<"downloadStarted" | "downloadSaved" | "downloadCancelled"> {
+  if (!isWeb() && !mockMode) {
+    const saved = await call<boolean>("catalog_download_nzb", { preview: token });
+    return saved ? "downloadSaved" : "downloadCancelled";
+  }
+  const result = await call<{ name: string; nzb_xml: string }>("catalog_download_nzb", { preview: token });
+  const url = URL.createObjectURL(new Blob([result.nzb_xml], { type: "application/x-nzb" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = result.name;
+  try {
+    document.body.append(link);
+    link.click();
+    return "downloadStarted";
+  } finally {
+    link.remove();
+    // Let the browser consume the URL before releasing it.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
 
 async function catalogPreview(token: string): Promise<PreviewReport> {
   if (!isWeb()) return call<PreviewReport>("catalog_preview", { preview: token });

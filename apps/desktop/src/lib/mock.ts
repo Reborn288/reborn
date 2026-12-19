@@ -886,6 +886,20 @@ function catalogMock(cmd: string, a: Record<string, unknown>, joined: () => bool
       if (token.endsWith("expired")) throw "preview_expired";
       return wait({ player: token.includes("dune") ? "default" : "vlc", url: `http://127.0.0.1:53127/preview/${"7f".repeat(32)}/${token}.mkv` }, 1200);
     }
+    case "catalog_download_nzb": {
+      const token = String(a.preview);
+      const version = titles.flatMap((title) => title.versions).find((v) => v.preview === token);
+      if (!version || scenario === "download-expired") throw "preview_expired";
+      if (version.publication.unavailable) throw "preview_unavailable";
+      const nzb_xml = `<?xml version="1.0" encoding="UTF-8"?>
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+  <file poster="mock" date="1700000000" subject="${token}.mkv">
+    <groups><group>alt.binaries.mock</group></groups>
+    <segments><segment bytes="1" number="1">mock-${token}@example.invalid</segment></segments>
+  </file>
+</nzb>`;
+      return wait({ name: `${token}.nzb`, nzb_xml }, 500);
+    }
   }
   throw `catalog mock: unknown command ${cmd}`;
 }

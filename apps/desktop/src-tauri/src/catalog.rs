@@ -8,8 +8,10 @@ use reborn_protocol::{
     CatalogTitleVersionsRequest, CatalogTitleVersionsResponse,
 };
 use reborn_worker::service::{LocalService, Res};
+use std::io::Write;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
 
 #[tauri::command]
 pub async fn catalog_browse(
@@ -32,4 +34,33 @@ pub async fn catalog_title_versions(
     request: CatalogTitleVersionsRequest,
 ) -> Res<Option<CatalogTitleVersionsResponse>> {
     app.uploader_catalog_title_versions(request).await
+}
+
+#[tauri::command]
+pub async fn catalog_download_nzb(
+    handle: AppHandle,
+    app: State<'_, Arc<LocalService>>,
+    preview: String,
+) -> Res<bool> {
+    let download = app.download_catalog_nzb(&preview).await?;
+    let save = tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = handle
+            .dialog()
+            .file()
+            .set_file_name(download.name)
+            .add_filter("NZB", &["nzb"])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = path.into_path().map_err(std::io::Error::other)?;
+        let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(download.nzb_xml.as_bytes())?;
+        file.persist(path).map_err(|error| error.error)?;
+        Ok::<_, std::io::Error>(true)
+    });
+    save.await
+        .map_err(|e| reborn_core::redact(&e.to_string()))?
+        .map_err(|e| reborn_core::redact(&e.to_string()))
 }

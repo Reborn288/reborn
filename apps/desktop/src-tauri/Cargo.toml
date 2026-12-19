@@ -45,6 +45,7 @@ reborn-providers = { path = "../../../crates/providers" }
 reborn-provider-telegram = { path = "../../../crates/provider-telegram" }
 reborn-renamer = { path = "../../../crates/renamer" }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
+tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -53,7 +54,6 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
-tempfile = "3"
 reborn-testkit = { path = "../../../crates/testkit" }
 
 [profile.release]
