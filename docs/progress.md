@@ -431,6 +431,20 @@ real en la app Mac.
 >   «Ir a mi posición» y tu fila fija al final si estás por debajo del 50).
 > - Todo aplica igual en `reborn web` (mismo frontend embebido y mismos comandos).
 
+> **Peticiones por título, con ficha de TMDB y capítulos (2026-12-19)** — **Implementado;
+> simulado** (app con `VITE_MOCK=1`, web con una copia local de su base; sin desplegar). Necesita
+> la web de peticiones con `/api/titles` (rama `feat/titles-episodes` de `Reborn288/reborn-requests`).
+> - La pestaña muestra una fila por película o serie (antes, una por temporada o capítulo con los
+>   capítulos que faltaban en texto). Al abrirla: ficha de TMDB (sinopsis, géneros, nota,
+>   duración, estado, enlaces a TMDB e IMDb) y, en series, cada temporada con sus capítulos
+>   pedidos y su nombre. Se marcan uno, varios o la temporada entera y se pasan a la vez a «En
+>   curso», «Soltar» o «Hecha»; el resto sigue como estaba y los que lleva otro no se pueden
+>   marcar. Comandos nuevos `rq_titles`, `rq_title`, `rq_episodes` y `rq_set_status_many`, también
+>   en `reborn web`. «Me la quedo» por fila se sustituye por marcar y pulsar; `rq_list` y
+>   `rq_set_status` siguen (los usa «Subir»).
+> - Lo que falta respecto a Moria pasa a ser una petición por película o capítulo
+>   (`node src/sync.ts … Moria FALTAN.json` en la web), conservando quién tenía cada temporada.
+
 > **Pestaña «Peticiones» de la app de escritorio (2026-12-13)** — **Implementado; simulado**
 > (sin servicios reales): la app habla con la web de peticiones (`reborn-requests`, servicio
 > aparte) con el token de su worker. La web copia cada 5 min de la base del coordinador el id,

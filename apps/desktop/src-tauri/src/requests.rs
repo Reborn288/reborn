@@ -2,7 +2,10 @@
 //! take a request («En curso»), let it go or mark it done; finished uploads
 //! are reported by the worker on their own.
 
-use reborn_worker::requests::{RequestPage, RequestQuery, RequestsMe};
+use reborn_worker::requests::{
+    BulkOutcome, EpisodeName, RequestPage, RequestQuery, RequestsMe, TitleDetail, TitlePage,
+    TitleQuery,
+};
 use reborn_worker::service::{LocalService, Res};
 use std::sync::Arc;
 use tauri::State;
@@ -21,4 +24,37 @@ pub async fn rq_list(app: State<'_, Arc<LocalService>>, query: RequestQuery) -> 
 #[tauri::command]
 pub async fn rq_set_status(app: State<'_, Arc<LocalService>>, id: u64, status: String) -> Res<()> {
     app.requests_set_status(id, &status).await
+}
+
+#[tauri::command]
+pub async fn rq_titles(app: State<'_, Arc<LocalService>>, query: TitleQuery) -> Res<TitlePage> {
+    app.requests_titles(query).await
+}
+
+#[tauri::command]
+pub async fn rq_title(
+    app: State<'_, Arc<LocalService>>,
+    kind: String,
+    tmdb_id: u64,
+) -> Res<TitleDetail> {
+    app.requests_title(&kind, tmdb_id).await
+}
+
+#[tauri::command]
+pub async fn rq_episodes(
+    app: State<'_, Arc<LocalService>>,
+    tmdb_id: u64,
+    season: u32,
+) -> Res<Vec<EpisodeName>> {
+    app.requests_episodes(tmdb_id, season).await
+}
+
+/// Several at once: `in_progress` (take them), `approved` (let them go) or `done`.
+#[tauri::command]
+pub async fn rq_set_status_many(
+    app: State<'_, Arc<LocalService>>,
+    ids: Vec<u64>,
+    status: String,
+) -> Res<BulkOutcome> {
+    app.requests_set_status_many(ids, &status).await
 }

@@ -312,7 +312,11 @@ pub fn run() {
             upload::up_nzb,
             requests::rq_me,
             requests::rq_list,
-            requests::rq_set_status
+            requests::rq_set_status,
+            requests::rq_titles,
+            requests::rq_title,
+            requests::rq_episodes,
+            requests::rq_set_status_many
         ])
         .run(tauri::generate_context!())
         .expect("error while running reborn");

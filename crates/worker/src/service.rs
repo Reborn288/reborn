@@ -3,7 +3,10 @@
 use crate::config::{Paths, SourceKind, UsenetProfile};
 use crate::local_remote::RemoteListing;
 use crate::local_upload::{LocalJob, LocalPublicationStatus, LocalUploadView, LocalUploads};
-use crate::requests::{RequestPage, RequestQuery, RequestsClient, RequestsMe};
+use crate::requests::{
+    BulkOutcome, EpisodeName, RequestPage, RequestQuery, RequestsClient, RequestsMe, TitleDetail,
+    TitlePage, TitleQuery,
+};
 use crate::runner::{self, RunObserver, WorkerContext};
 use crate::secrets::{LayeredStore, SecretStore, names};
 use crate::{WorkerConfig, coordinated};
@@ -244,6 +247,48 @@ impl LocalService {
         self.requests_client()
             .await?
             .list(&query)
+            .await
+            .map_err(err)
+    }
+
+    /// Requests on the request site, grouped by title.
+    pub async fn requests_titles(&self, query: TitleQuery) -> Res<TitlePage> {
+        self.requests_client()
+            .await?
+            .titles(&query)
+            .await
+            .map_err(err)
+    }
+
+    /// One title on the request site, with TMDB's sheet.
+    pub async fn requests_title(&self, kind: &str, tmdb_id: u64) -> Res<TitleDetail> {
+        self.requests_client()
+            .await?
+            .title(kind, tmdb_id)
+            .await
+            .map_err(err)
+    }
+
+    /// The names of a season's episodes.
+    pub async fn requests_episodes(&self, tmdb_id: u64, season: u32) -> Res<Vec<EpisodeName>> {
+        self.requests_client()
+            .await?
+            .episodes(tmdb_id, season)
+            .await
+            .map_err(err)
+    }
+
+    /// Takes, lets go or finishes several requests at once.
+    pub async fn requests_set_status_many(&self, ids: Vec<u64>, status: &str) -> Res<BulkOutcome> {
+        if !matches!(status, "in_progress" | "approved" | "done") {
+            return Err("requests_forbidden".into());
+        }
+        if ids.is_empty() {
+            return Ok(BulkOutcome::default());
+        }
+        self.requests_client()
+            .await?
+            .set_status_many(&ids, status)
             .await
             .map_err(err)
     }

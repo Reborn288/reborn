@@ -704,6 +704,13 @@ async fn the_web_serves_requests_and_metadata_keys() {
         ("rq_me", json!({})),
         ("rq_list", json!({"query": {"tmdb": [], "offset": 0}})),
         ("rq_set_status", json!({"id": 1, "status": "in_progress"})),
+        ("rq_titles", json!({"query": {"offset": 0}})),
+        ("rq_title", json!({"kind": "series", "tmdbId": 82})),
+        ("rq_episodes", json!({"tmdbId": 82, "season": 1})),
+        (
+            "rq_set_status_many",
+            json!({"ids": [1, 2], "status": "in_progress"}),
+        ),
     ] {
         let (_, body) = client.command(command, args).await;
         assert!(

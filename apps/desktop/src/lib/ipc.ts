@@ -843,8 +843,49 @@ export interface RequestQuery {
   tmdb?: number[];
   offset?: number;
 }
+export interface TitleGroup {
+  type: "movie" | "series";
+  tmdb_id: number;
+  title: string | null;
+  year: number | null;
+  poster: string | null;
+  votes: number;
+  /** By season and episode. */
+  requests: RequestItem[];
+}
+export interface TitleQuery {
+  status?: "open" | "in_progress" | "done";
+  kind?: "movie" | "series";
+  q?: string;
+  offset?: number;
+}
+export interface TitleSheet {
+  title?: string | null;
+  original_title?: string | null;
+  year?: number | null;
+  poster?: string | null;
+  backdrop?: string | null;
+  overview?: string | null;
+  tagline?: string | null;
+  genres: string[];
+  rating?: number | null;
+  runtime?: number | null;
+  status?: string | null;
+  imdb_id?: string | null;
+  seasons: { season: number; name: string | null; episodes: number; air_date?: string | null }[];
+}
+export type TitleDetail = TitleGroup & { info: TitleSheet | null };
+export interface EpisodeName {
+  episode: number;
+  name: string | null;
+  air_date?: string | null;
+}
 export const requests = {
   me: () => call<{ label: string; uploader: boolean }>("rq_me"),
+  titles: (query: TitleQuery) => call<{ total: number; items: TitleGroup[] }>("rq_titles", { query: { offset: 0, ...query } }),
+  title: (kind: "movie" | "series", tmdbId: number) => call<TitleDetail>("rq_title", { kind, tmdbId }),
+  episodes: (tmdbId: number, season: number) => call<EpisodeName[]>("rq_episodes", { tmdbId, season }),
+  setStatusMany: (ids: number[], status: "in_progress" | "approved" | "done") => call<{ changed: number[]; skipped: number[] }>("rq_set_status_many", { ids, status }),
   list: (query: RequestQuery) => call<{ total: number; items: RequestItem[] }>("rq_list", { query: { tmdb: [], offset: 0, ...query } }),
   setStatus: (id: number, status: "in_progress" | "approved" | "done") => call<null>("rq_set_status", { id, status }),
 };
