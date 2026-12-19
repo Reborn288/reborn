@@ -622,7 +622,7 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
     case "rq_me": return { label: "zeta", uploader: true };
     case "rq_list": {
       const q = a.query as { status?: string; kind?: string; q?: string; tmdb?: number[]; offset?: number };
-      const statuses = q.status === "done" ? ["done"] : q.status === "in_progress" ? ["in_progress"] : ["pending", "approved", "in_progress"];
+      const statuses = q.status === "done" ? ["done"] : q.status === "in_progress" ? ["in_progress"] : ["pending", "in_progress"];
       const items = st.items
         .filter((r) => statuses.includes(r.status))
         .filter((r) => !q.kind || r.type === q.kind)
@@ -631,13 +631,66 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
         .sort((x, y) => y.votes - x.votes);
       return structuredClone({ total: items.length, items: items.slice(q.offset ?? 0, (q.offset ?? 0) + 200) });
     }
+    case "rq_titles": {
+      const q = a.query as { status?: string; kind?: string; q?: string; offset?: number };
+      const statuses = q.status === "done" ? ["done"] : q.status === "in_progress" ? ["in_progress"] : ["pending", "in_progress"];
+      const rows = st.items
+        .filter((r) => statuses.includes(r.status))
+        .filter((r) => !q.kind || r.type === q.kind)
+        .filter((r) => !q.q || (r.title ?? "").toLowerCase().includes(q.q.toLowerCase()));
+      const groups = new Map<string, typeof rows>();
+      for (const r of rows) groups.set(`${r.type}:${r.tmdb_id}`, [...(groups.get(`${r.type}:${r.tmdb_id}`) ?? []), r]);
+      const items = [...groups.values()]
+        .map((rs) => ({ type: rs[0]!.type, tmdb_id: rs[0]!.tmdb_id, title: rs[0]!.title, year: rs[0]!.year, poster: null, votes: rs.reduce((n, r) => n + r.votes, 0), requests: rs.sort((x, y) => (x.season ?? -1) - (y.season ?? -1) || (x.episode ?? -1) - (y.episode ?? -1)) }))
+        .sort((x, y) => y.votes - x.votes);
+      return structuredClone({ total: items.length, items: items.slice(q.offset ?? 0, (q.offset ?? 0) + 40) });
+    }
+    case "rq_title": {
+      const rs = st.items.filter((r) => r.type === a.kind && r.tmdb_id === a.tmdbId).sort((x, y) => (x.season ?? -1) - (y.season ?? -1) || (x.episode ?? -1) - (y.episode ?? -1));
+      if (!rs.length) throw "requests_not_found";
+      return structuredClone({ type: rs[0]!.type, tmdb_id: rs[0]!.tmdb_id, title: rs[0]!.title, year: rs[0]!.year, poster: null, votes: rs.reduce((n, r) => n + r.votes, 0), requests: rs, info: requestsSheet(String(a.kind), Number(a.tmdbId)) });
+    }
+    case "rq_episodes": {
+      const n = Number(a.tmdbId) === 65733 ? 24 : 70;
+      return {
+        episodes: Array.from({ length: n }, (_, i) => ({ episode: i + 1, name: `Episodio ${i + 1} de la temporada ${a.season}`, air_date: null })),
+        have: Number(a.tmdbId) === 65733 ? [1, 2, 3] : null,
+      };
+    }
+    case "rq_set_status_many": {
+      const out = { changed: [] as number[], skipped: [] as number[] };
+      // single episodes of a series asked for whole become their own request
+      const ids = [...(a.ids as number[])];
+      for (const x of (a.episodes as { season: number; episode: number }[] | undefined) ?? []) {
+        const whole = st.items.find((w) => w.type === "series" && w.tmdb_id === a.tmdbId && w.episode === null && (w.season === null || w.season === x.season) && w.status !== "done");
+        if (!whole) continue;
+        let one = st.items.find((w) => w.type === "series" && w.tmdb_id === a.tmdbId && w.season === x.season && w.episode === x.episode);
+        if (!one) {
+          one = { ...whole, id: Math.max(...st.items.map((w) => w.id)) + 1, season: x.season, episode: x.episode, votes: 0, status: "pending", handled_by: null, mine: false };
+          st.items.push(one);
+        }
+        ids.push(one.id);
+      }
+      for (const id of ids) {
+        const r = st.items.find((x) => x.id === id);
+        if (!r || (r.status === "in_progress" && !r.mine)) {
+          out.skipped.push(id);
+          continue;
+        }
+        r.status = a.status as typeof r.status;
+        r.mine = a.status === "in_progress";
+        r.handled_by = a.status === "pending" ? null : "zeta";
+        out.changed.push(id);
+      }
+      return out;
+    }
     case "rq_set_status": {
       const r = st.items.find((x) => x.id === a.id);
       if (!r) throw "requests_not_found";
       if (r.status === "in_progress" && !r.mine) throw "requests_taken";
       r.status = a.status as typeof r.status;
       r.mine = a.status === "in_progress";
-      r.handled_by = a.status === "approved" ? null : "zeta";
+      r.handled_by = a.status === "pending" ? null : "zeta";
       return null;
     }
     default: return null;
@@ -646,21 +699,36 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
 
 const requestsState = (() => {
   const now = Math.floor(Date.now() / 1000);
-  type R = { id: number; type: "movie" | "series"; tmdb_id: number; season: number | null; episode: number | null; status: "pending" | "approved" | "in_progress" | "done"; votes: number; title: string; year: number; poster: string | null; note: string | null; handled_by: string | null; source: string | null; mine: boolean; created_at: number; updated_at: number };
+  type R = { id: number; type: "movie" | "series"; tmdb_id: number; season: number | null; episode: number | null; status: "pending" | "in_progress" | "done"; votes: number; title: string; year: number; poster: string | null; note: string | null; handled_by: string | null; source: string | null; mine: boolean; created_at: number; updated_at: number };
   const r = (id: number, type: R["type"], tmdb_id: number, title: string, year: number, votes: number, extra: Partial<R> = {}): R => ({
     id, type, tmdb_id, season: null, episode: null, status: "pending", votes, title, year, poster: null, note: null, handled_by: null, source: null, mine: false, created_at: now - id * 3600, updated_at: now - id * 600, ...extra,
   });
   return {
     items: [
-      r(1, "movie", 693134, "Dune: Parte dos", 2024, 14, { status: "approved" }),
+      r(1, "movie", 693134, "Dune: Parte dos", 2024, 14),
       r(2, "series", 136315, "The Bear", 2022, 9, { season: 3 }),
       r(3, "movie", 348, "Alien, el octavo pasajero", 1979, 6, { status: "in_progress", handled_by: "kiko88" }),
       r(4, "series", 1399, "Juego de tronos", 2011, 4, { season: 2, episode: 5, status: "in_progress", handled_by: "zeta", mine: true }),
       r(5, "movie", 603, "Matrix", 1999, 0, { source: "Moria", note: "Enlaces caídos" }),
       r(6, "movie", 27205, "Origen", 2010, 3, { status: "done", handled_by: "n0va" }),
+      // a series missing from Moria, one request per episode
+      ...[1, 2, 3, 7, 8].map((e, i) => r(20 + i, "series", 82, "Animaniacs", 1993, 0, { season: 1, episode: 50 + e, source: "Moria", note: "Enlace de Moria caído" })),
+      ...[4, 5].map((e, i) => r(30 + i, "series", 82, "Animaniacs", 1993, 0, { season: 2, episode: e, source: "Moria", note: "Enlace de Moria caído", ...(i === 0 ? { status: "in_progress" as const, handled_by: "kiko88" } : {}) })),
+      r(40, "series", 82, "Animaniacs", 1993, 0, { season: 3, episode: 1, source: "Moria", note: "El enlace de Moria es el mismo fichero que Reborn tiene como serie TMDB 4 T1E1: revisar" }),
+      // a series asked for whole: every episode can be picked
+      r(50, "series", 65733, "Doraemon, el gato cósmico", 2005, 10),
     ],
   };
 })();
+
+const requestsSheet = (type: string, id: number) =>
+  id === 82
+    ? { title: "Animaniacs", original_title: "Animaniacs", year: 1993, poster: null, backdrop: null, overview: "Yakko, Wakko y Dot, los hermanos Warner, escapan de la torre de agua del estudio y siembran el caos.", tagline: null, genres: ["Animación", "Comedia", "Familia"], rating: 8.1, runtime: 22, status: "Ended", imdb_id: "tt0105941", seasons: [{ season: 1, name: "Temporada 1", episodes: 65 }, { season: 2, name: "Temporada 2", episodes: 4 }, { season: 3, name: "Temporada 3", episodes: 13 }] }
+    : id === 65733
+      ? { title: "Doraemon, el gato cósmico", original_title: "ドラえもん", year: 2005, overview: "Doraemon es un gato robot cósmico que viene del futuro.", genres: ["Animación", "Comedia"], rating: 8, runtime: 11, status: "Returning Series", imdb_id: null, seasons: [{ season: 1, name: "Temporada 1", episodes: 24 }, { season: 2, name: "Temporada 2", episodes: 24 }] }
+    : type === "movie" && id === 693134
+      ? { title: "Dune: Parte dos", original_title: "Dune: Part Two", year: 2024, overview: "Paul Atreides se une a los Fremen.", genres: ["Ciencia ficción", "Aventura"], rating: 8.2, runtime: 167, status: "Released", imdb_id: "tt15239678", seasons: [] }
+      : null;
 
 // «Catálogo»: a synthetic catalogue (films and series with several versions)
 // filtered and paged like the coordinator does.

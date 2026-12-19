@@ -107,6 +107,133 @@ pub struct RequestQuery {
     pub offset: u64,
 }
 
+/// What to list grouped by title. Everything empty = titles with open
+/// requests, most voted first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TitleQuery {
+    /// `open` (default), `in_progress`, `done` or `rejected`.
+    #[serde(default)]
+    pub status: Option<String>,
+    /// `movie` or `series`.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Title contains this.
+    #[serde(default)]
+    pub q: Option<String>,
+    /// Titles to skip (pages of 40).
+    #[serde(default)]
+    pub offset: u64,
+}
+
+/// A film, or a series with its requests (whole, by season or by episode).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TitleGroup {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub tmdb_id: u64,
+    pub title: Option<String>,
+    pub year: Option<i32>,
+    pub poster: Option<String>,
+    /// All its requests' votes.
+    pub votes: i64,
+    /// By season and episode.
+    pub requests: Vec<RequestItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TitlePage {
+    pub total: u64,
+    pub items: Vec<TitleGroup>,
+}
+
+/// One season, as TMDB lists it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SheetSeason {
+    pub season: u32,
+    pub name: Option<String>,
+    pub episodes: u32,
+    #[serde(default)]
+    pub air_date: Option<String>,
+}
+
+/// TMDB's sheet of a title, as the request site keeps it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct TitleSheet {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub original_title: Option<String>,
+    #[serde(default)]
+    pub year: Option<i32>,
+    #[serde(default)]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub backdrop: Option<String>,
+    #[serde(default)]
+    pub overview: Option<String>,
+    #[serde(default)]
+    pub tagline: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub rating: Option<f64>,
+    /// Minutes (a film, or a usual episode).
+    #[serde(default)]
+    pub runtime: Option<u32>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub imdb_id: Option<String>,
+    #[serde(default)]
+    pub seasons: Vec<SheetSeason>,
+}
+
+/// One title with every request for it and TMDB's sheet (`None` when the
+/// site could not get it).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TitleDetail {
+    #[serde(flatten)]
+    pub group: TitleGroup,
+    #[serde(default)]
+    pub info: Option<TitleSheet>,
+}
+
+/// An episode's name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EpisodeName {
+    pub episode: u32,
+    pub name: Option<String>,
+    #[serde(default)]
+    pub air_date: Option<String>,
+}
+
+/// A season's episodes, and which of them Reborn has (`None` when the site
+/// cannot tell, or is older than this field).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SeasonEpisodes {
+    pub episodes: Vec<EpisodeName>,
+    #[serde(default)]
+    pub have: Option<Vec<u32>>,
+}
+
+/// An episode by season and number.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SeasonEpisode {
+    pub season: u32,
+    pub episode: u32,
+}
+
+/// What a change of several requests did.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BulkOutcome {
+    pub changed: Vec<u64>,
+    /// «En curso» with someone else (or gone): left as they were.
+    pub skipped: Vec<u64>,
+}
+
+/// At most this many requests change in one call (the site's limit).
+pub const BULK_MAX: usize = 2000;
+
 /// A finished upload, as the site wants it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UploadReport {
@@ -273,13 +400,97 @@ impl RequestsClient {
             .ok_or_else(|| RequestsError::Http("empty answer".into()))
     }
 
-    /// `in_progress` (take it), `approved` (let it go) or `done`.
+    /// `in_progress` (take it), `pending` (let it go) or `done`.
     pub async fn set_status(&self, id: u64, status: &str) -> Result<(), RequestsError> {
         let req = self
             .http
             .post(self.url(&format!("api/requests/{id}/status"))?)
             .json(&serde_json::json!({ "status": status }));
         self.send::<serde_json::Value>(req).await.map(|_| ())
+    }
+
+    /// Requests grouped by title.
+    pub async fn titles(&self, q: &TitleQuery) -> Result<TitlePage, RequestsError> {
+        let mut url = self.url("api/titles")?;
+        {
+            let mut p = url.query_pairs_mut();
+            p.append_pair("status", q.status.as_deref().unwrap_or("open"));
+            if let Some(k) = q
+                .kind
+                .as_deref()
+                .filter(|k| matches!(*k, "movie" | "series"))
+            {
+                p.append_pair("type", k);
+            }
+            if let Some(text) = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                p.append_pair("q", text);
+            }
+            if q.offset > 0 {
+                p.append_pair("offset", &q.offset.to_string());
+            }
+        }
+        self.send(self.http.get(url))
+            .await?
+            .ok_or_else(|| RequestsError::Http("empty answer".into()))
+    }
+
+    /// One title: TMDB's sheet and every request for it.
+    pub async fn title(&self, kind: &str, tmdb_id: u64) -> Result<TitleDetail, RequestsError> {
+        if !matches!(kind, "movie" | "series") || tmdb_id == 0 {
+            return Err(RequestsError::NotFound);
+        }
+        let url = self.url(&format!("api/titles/{kind}/{tmdb_id}"))?;
+        self.send(self.http.get(url))
+            .await?
+            .ok_or_else(|| RequestsError::Http("empty answer".into()))
+    }
+
+    /// A season's episodes (names from TMDB) and which Reborn has.
+    pub async fn episodes(
+        &self,
+        tmdb_id: u64,
+        season: u32,
+    ) -> Result<SeasonEpisodes, RequestsError> {
+        let url = self.url(&format!("api/tv/{tmdb_id}/season/{season}"))?;
+        self.send(self.http.get(url))
+            .await?
+            .ok_or_else(|| RequestsError::Http("empty answer".into()))
+    }
+
+    /// Changes several requests at once (`in_progress`, `pending` or `done`),
+    /// and single `episodes` of series `tmdb_id` asked for whole (the site
+    /// makes each its own request first).
+    pub async fn set_status_many(
+        &self,
+        ids: &[u64],
+        status: &str,
+        tmdb_id: Option<u64>,
+        episodes: &[SeasonEpisode],
+    ) -> Result<BulkOutcome, RequestsError> {
+        let mut out = BulkOutcome::default();
+        if let Some(tmdb_id) = tmdb_id {
+            for chunk in episodes.chunks(BULK_MAX) {
+                let req =
+                    self.http
+                        .post(self.url("api/requests/status")?)
+                        .json(&serde_json::json!({
+                            "ids": [], "status": status, "tmdb_id": tmdb_id, "episodes": chunk,
+                        }));
+                let r: BulkOutcome = self.send(req).await?.unwrap_or_default();
+                out.changed.extend(r.changed);
+                out.skipped.extend(r.skipped);
+            }
+        }
+        for chunk in ids.chunks(BULK_MAX) {
+            let req = self
+                .http
+                .post(self.url("api/requests/status")?)
+                .json(&serde_json::json!({ "ids": chunk, "status": status }));
+            let r: BulkOutcome = self.send(req).await?.unwrap_or_default();
+            out.changed.extend(r.changed);
+            out.skipped.extend(r.skipped);
+        }
+        Ok(out)
     }
 
     pub async fn report_upload(&self, r: &UploadReport) -> Result<UploadOutcome, RequestsError> {
@@ -368,6 +579,63 @@ mod tests {
         )
         .unwrap();
         assert_eq!(json, serde_json::json!({ "type": "movie", "tmdb_id": 78 }));
+    }
+
+    #[test]
+    fn reads_titles_and_their_sheet() {
+        let page: TitlePage = serde_json::from_value(serde_json::json!({
+            "total": 1,
+            "items": [{
+                "type": "series", "tmdb_id": 82, "title": "Animaniacs", "year": 1993, "poster": null, "votes": 0,
+                "requests": [{
+                    "id": 7, "type": "series", "tmdb_id": 82, "season": 1, "episode": 51, "status": "pending",
+                    "votes": 0, "nick": null, "title": "Animaniacs", "year": 1993, "poster": null,
+                    "note": "Enlace de Moria caído", "handled_by": null, "source": "Moria",
+                    "created_at": 1, "updated_at": 1
+                }]
+            }]
+        }))
+        .unwrap();
+        assert_eq!(page.items[0].requests[0].episode, Some(51));
+        let detail: TitleDetail = serde_json::from_value(serde_json::json!({
+            "type": "movie", "tmdb_id": 78, "title": "Blade Runner", "year": 1982, "poster": null, "votes": 3,
+            "requests": [],
+            "info": { "title": "Blade Runner", "genres": ["Ciencia ficción"], "rating": 7.9, "runtime": 117,
+                      "imdb_id": "tt0083658", "seasons": [], "something_new": true }
+        }))
+        .unwrap();
+        assert_eq!(detail.group.tmdb_id, 78);
+        let info = detail.info.unwrap();
+        assert_eq!(info.genres, vec!["Ciencia ficción".to_string()]);
+        assert_eq!(info.runtime, Some(117));
+        let none: TitleDetail = serde_json::from_value(serde_json::json!({
+            "type": "series", "tmdb_id": 1, "title": null, "year": null, "poster": null, "votes": 0, "requests": [], "info": null
+        }))
+        .unwrap();
+        assert!(none.info.is_none());
+    }
+
+    #[test]
+    fn reads_a_season_with_what_reborn_has() {
+        let now: SeasonEpisodes = serde_json::from_value(serde_json::json!({
+            "episodes": [{ "episode": 1, "name": "Uno", "air_date": null }, { "episode": 2, "name": null }],
+            "have": [2]
+        }))
+        .unwrap();
+        assert_eq!(now.episodes.len(), 2);
+        assert_eq!(now.have, Some(vec![2]));
+        // a site from before «have», or one that cannot ask Reborn
+        let old: SeasonEpisodes =
+            serde_json::from_value(serde_json::json!({ "episodes": [], "have": null })).unwrap();
+        assert_eq!(old.have, None);
+        assert_eq!(
+            serde_json::to_value(SeasonEpisode {
+                season: 1,
+                episode: 2
+            })
+            .unwrap(),
+            serde_json::json!({ "season": 1, "episode": 2 })
+        );
     }
 
     #[test]

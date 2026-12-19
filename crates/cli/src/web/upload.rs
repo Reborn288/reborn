@@ -223,6 +223,32 @@ struct RequestStatus {
     status: String,
 }
 #[derive(Deserialize)]
+struct Titles {
+    query: reborn_worker::requests::TitleQuery,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Title {
+    kind: String,
+    tmdb_id: u64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Episodes {
+    tmdb_id: u64,
+    season: u32,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestStatusMany {
+    ids: Vec<u64>,
+    status: String,
+    #[serde(default)]
+    tmdb_id: Option<u64>,
+    #[serde(default)]
+    episodes: Vec<reborn_worker::requests::SeasonEpisode>,
+}
+#[derive(Deserialize)]
 struct TgSearch {
     query: String,
     cursor: Option<String>,
@@ -453,6 +479,23 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
         "rq_set_status" => {
             call::<RequestStatus, _, _, _>(args, |a| async move {
                 app.requests_set_status(a.id, &a.status).await
+            })
+            .await
+        }
+        "rq_titles" => call::<Titles, _, _, _>(args, |a| app.requests_titles(a.query)).await,
+        "rq_title" => {
+            call::<Title, _, _, _>(args, |a| async move {
+                app.requests_title(&a.kind, a.tmdb_id).await
+            })
+            .await
+        }
+        "rq_episodes" => {
+            call::<Episodes, _, _, _>(args, |a| app.requests_episodes(a.tmdb_id, a.season)).await
+        }
+        "rq_set_status_many" => {
+            call::<RequestStatusMany, _, _, _>(args, |a| async move {
+                app.requests_set_status_many(a.ids, &a.status, a.tmdb_id, a.episodes)
+                    .await
             })
             .await
         }
