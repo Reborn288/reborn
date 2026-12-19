@@ -84,6 +84,20 @@ struct CatalogVersions {
     offset: u32,
 }
 #[derive(Deserialize)]
+struct CatalogBrowse {
+    request: reborn_protocol::CatalogBrowseRequest,
+}
+#[derive(Deserialize)]
+struct CatalogTitleVersions {
+    request: reborn_protocol::CatalogTitleVersionsRequest,
+}
+#[derive(Deserialize)]
+struct CatalogPreview {
+    preview: String,
+}
+#[derive(Deserialize)]
+struct NoArgs {}
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PublicationStatus {
     job_ids: Vec<String>,
@@ -377,6 +391,25 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
                     queries: a.queries,
                     offset: a.offset,
                 })
+            })
+            .await
+        }
+        // «Catálogo»: the coordinator's catalogue by title
+        "catalog_browse" => {
+            call::<CatalogBrowse, _, _, _>(args, |a| app.uploader_catalog_browse(a.request)).await
+        }
+        "catalog_facets" => call::<NoArgs, _, _, _>(args, |_| app.uploader_catalog_facets()).await,
+        "catalog_title_versions" => {
+            call::<CatalogTitleVersions, _, _, _>(args, |a| {
+                app.uploader_catalog_title_versions(a.request)
+            })
+            .await
+        }
+        "catalog_preview" => {
+            call::<CatalogPreview, _, _, _>(args, |a| async move {
+                let (source, size, name) = app.open_catalog_preview(&a.preview).await?;
+                let path = st.previews.add(source, size, &name);
+                Ok(preview::PreviewOpen::Stream { path, name })
             })
             .await
         }

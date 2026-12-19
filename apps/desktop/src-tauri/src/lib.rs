@@ -11,6 +11,7 @@
 //!   own pull loop (no inbound ports, no remote commands).
 //! * Capabilities restrict the webview to these commands.
 
+mod catalog;
 mod media_renamer;
 mod preview;
 mod requests;
@@ -294,6 +295,10 @@ pub fn run() {
             upload::up_add_archives,
             upload::up_add_telegram,
             preview::up_preview,
+            preview::catalog_preview,
+            catalog::catalog_browse,
+            catalog::catalog_facets,
+            catalog::catalog_title_versions,
             telegram::tg_status,
             telegram::tg_set_api,
             telegram::tg_forget,

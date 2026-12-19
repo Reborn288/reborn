@@ -4,9 +4,10 @@
 // URL flags: `?setup` starts in the setup; `?state=paused|problem|waiting|
 // resting|stopped|outside|quota|cap` forces a dashboard state; `?fail=destination`
 // makes the destination check fail with a login error; `?rank=low` puts you
-// below the top 50 of the ranking.
+// below the top 50 of the ranking. `?catalog=unsupported|offline|indexing`
+// changes the «Catálogo» tab.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { roleDownloads, roleUploads, type CatalogIdentity, type CatalogVersion, type DirectDownloadProgress, type PublicationReview, type RenameItem, type WorkerConfig } from "./ipc";
+import { roleDownloads, roleUploads, type CatalogBrowseRequest, type CatalogBrowseVersion, type CatalogFacetValue, type CatalogIdentity, type CatalogTitle, type CatalogVersion, type DirectDownloadProgress, type PublicationReview, type RenameItem, type WorkerConfig } from "./ipc";
 
 export function installMocks() {
   mockWindows("main");
@@ -62,6 +63,7 @@ export function installMocks() {
     if (cmd.startsWith("up_") || cmd === "browser_status") return uploadsMock(cmd, (args ?? {}) as Record<string, unknown>);
     if (cmd === "fs_browse") return fsMock((args ?? {}) as Record<string, unknown>);
     if (cmd.startsWith("tg_")) return telegramMock(cmd, (args ?? {}) as Record<string, unknown>);
+    if (cmd.startsWith("catalog_")) return catalogMock(cmd, (args ?? {}) as Record<string, unknown>, () => joined, q.get("catalog"));
     if (cmd.startsWith("rq_")) return requestsMock(cmd, (args ?? {}) as Record<string, unknown>, () => joined, q.get("requests"));
     const el = (Date.now() - t0) / 1000;
     const now = Math.floor(Date.now() / 1000);
@@ -659,3 +661,127 @@ const requestsState = (() => {
     ],
   };
 })();
+
+// «Catálogo»: a synthetic catalogue (films and series with several versions)
+// filtered and paged like the coordinator does.
+function catalogMock(cmd: string, a: Record<string, unknown>, joined: () => boolean, scenario: string | null) {
+  if (!joined() || scenario === "unsupported") return null;
+  if (scenario === "offline") throw "coordinator error: HTTP 503";
+  const titles = mockCatalog();
+  const wait = <T,>(value: T, ms = 250) => new Promise<T>((resolve) => setTimeout(() => resolve(value), ms));
+  switch (cmd) {
+    case "catalog_facets": {
+      const versions = titles.flatMap((t) => t.versions);
+      const count = (values: (string | null | undefined)[]) => {
+        const m = new Map<string, number>();
+        for (const v of values) if (v) m.set(v, (m.get(v) ?? 0) + 1);
+        return [...m].map(([value, count]): CatalogFacetValue => ({ value, count })).sort((x, y) => y.count - x.count);
+      };
+      const langs = (lists: (string | null)[]) => count(lists.flatMap((l) => (l ?? "").split(",").map((x) => x.trim()).filter(Boolean)));
+      const genres = count(titles.flatMap((t) => t.genres)).map((g) => ({ id: GENRES.indexOf(g.value) + 1, name: g.value, count: g.count }));
+      return wait({
+        resolutions: count(versions.map((v) => v.resolution)),
+        sources: count(versions.map((v) => v.quality_extra)),
+        hdr: [...count(versions.map((v) => v.hdr)), { value: "SDR", count: versions.filter((v) => !v.hdr).length }],
+        video_codecs: count(versions.map((v) => v.video)),
+        audio_languages: langs(versions.map((v) => v.audio)),
+        subtitle_languages: langs(versions.map((v) => v.subtitles)),
+        genres, year_min: 1979, year_max: 2025, versions: versions.length, titles: titles.length,
+        complete: scenario !== "indexing",
+      });
+    }
+    case "catalog_browse": {
+      const r = (a.request ?? {}) as CatalogBrowseRequest;
+      const has = (list: string | null, want: string) => (list ?? "").split(",").map((x) => x.trim()).includes(want);
+      const passes = (v: CatalogBrowseVersion) =>
+        (!r.resolutions?.length || r.resolutions.includes(v.resolution ?? ""))
+        && (!r.sources?.length || r.sources.includes(v.quality_extra ?? ""))
+        && (!r.hdr?.length || r.hdr.includes(v.hdr ?? "SDR"))
+        && (!r.video_codecs?.length || r.video_codecs.includes(v.video ?? ""))
+        && (r.audio_languages ?? []).every((l) => has(v.audio, l))
+        && (r.subtitle_languages ?? []).every((l) => has(v.subtitles, l))
+        && (r.size_min == null || v.size_bytes >= r.size_min) && (r.size_max == null || v.size_bytes <= r.size_max)
+        && (!r.mine || v.mine)
+        && (r.review == null || (r.review === "visible" ? v.publication.visible_in_api : r.review === "pending" ? !v.publication.visible_in_api && !v.publication.unavailable
+          : r.review === "verified" ? v.publication.verified : v.publication.unavailable));
+      const search = (r.search ?? "").trim().toLowerCase();
+      let found = titles
+        .filter((t) => !r.kind || t.kind === r.kind)
+        .filter((t) => !search || (t.title ?? "").toLowerCase().includes(search) || String(t.tmdb_id) === search)
+        .filter((t) => !r.genres?.length || t.genres.some((g) => r.genres!.includes(GENRES.indexOf(g) + 1)))
+        .filter((t) => (r.year_min == null || (t.year ?? 0) >= r.year_min) && (r.year_max == null || (t.year ?? 9999) <= r.year_max))
+        .filter((t) => r.versions == null || (r.versions === "single" ? t.version_count === 1 : t.version_count > 1))
+        .map((t) => {
+          const marked = t.versions.map((v) => ({ ...v, matches: passes(v) }));
+          return { ...t, matching_count: marked.filter((v) => v.matches).length, versions: [...marked].sort((x, y) => Number(y.matches) - Number(x.matches) || y.published_at - x.published_at) };
+        })
+        .filter((t) => t.matching_count > 0);
+      const newest = (t: CatalogTitle) => Math.max(...t.versions.map((v) => v.published_at));
+      const size = (t: CatalogTitle) => Math.max(...t.versions.map((v) => v.size_bytes));
+      const sort = r.sort ?? "newest";
+      found = found.sort((x, y) =>
+        sort === "oldest" ? newest(x) - newest(y) : sort === "largest" ? size(y) - size(x) : sort === "smallest" ? size(x) - size(y)
+          : sort === "title" ? (x.title ?? "").localeCompare(y.title ?? "") : sort === "year" ? (y.year ?? 0) - (x.year ?? 0)
+          : sort === "versions" ? y.version_count - x.version_count : newest(y) - newest(x));
+      const pageSize = Math.min(r.page_size || 50, 50);
+      const page = r.page ?? 0;
+      const slice = found.slice(page * pageSize, (page + 1) * pageSize).map((t) => ({ ...t, versions: t.versions.slice(0, 12) }));
+      return wait({ titles: slice, total: found.length, has_more: (page + 1) * pageSize < found.length }, 400);
+    }
+    case "catalog_title_versions": {
+      const r = a.request as { tmdb_id: number | null; season?: number | null; offset?: number };
+      const t = titles.find((x) => x.tmdb_id === r.tmdb_id);
+      const versions = (t?.versions ?? []).filter((v) => r.season == null || v.season === r.season).slice(r.offset ?? 0);
+      return wait({ versions: versions.map((v) => ({ ...v, matches: true })), has_more: false });
+    }
+    case "catalog_preview": {
+      const token = String(a.preview);
+      if (token.endsWith("expired")) throw "preview_expired";
+      return wait({ player: token.includes("dune") ? "default" : "vlc", url: `http://127.0.0.1:53127/preview/${"7f".repeat(32)}/${token}.mkv` }, 1200);
+    }
+  }
+  throw `catalog mock: unknown command ${cmd}`;
+}
+
+const GENRES = ["Acción", "Aventura", "Animación", "Comedia", "Crimen", "Documental", "Drama", "Familia", "Fantasía", "Terror", "Ciencia ficción", "Suspense"];
+
+let catalogCache: CatalogTitle[] | null = null;
+function mockCatalog(): CatalogTitle[] {
+  if (catalogCache) return catalogCache;
+  const now = Math.floor(Date.now() / 1000);
+  const names = ["Dune: Parte dos", "Alien, el octavo pasajero", "Blade Runner", "Cosmos", "La casa de papel", "El señor de los anillos", "Interstellar", "Breaking Bad",
+    "Arrival", "Dark", "Mad Max: Furia en la carretera", "Chernobyl", "Parásitos", "The Office", "Matrix", "Stranger Things", "Coco", "Los Soprano",
+    "Oppenheimer", "Fargo", "Amélie", "Better Call Saul", "Gladiator", "Shōgun"];
+  const qualities: [string, string | null, string | null, string, number][] = [
+    ["2160p", "Remux", "DV HDR10", "h265", 58e9], ["2160p", "WEB-DL", "HDR10+", "h265", 18e9], ["1080p", "BluRay", null, "h264", 12e9],
+    ["1080p", "WEB-DL", null, "h264", 6.5e9], ["720p", "WEB", null, "h264", 2.4e9], ["1080p", "WEB-DL", null, "h265", 3.1e9]];
+  const audios = ["spa,eng", "spa", "eng", "spa,eng,cat", "lat,eng", "jpn,spa"];
+  const out: CatalogTitle[] = [];
+  for (let i = 0; i < 120; i++) {
+    const base = names[i % names.length];
+    const tv = /Cosmos|casa|Breaking|Dark|Chernobyl|Office|Stranger|Soprano|Fargo|Saul|Shōgun/.test(base);
+    const title = i < names.length ? base : `${base} ${Math.floor(i / names.length) + 1}`;
+    const n = 1 + ((i * 7) % (tv ? 9 : 4));
+    const versions: CatalogBrowseVersion[] = Array.from({ length: n }, (_, j) => {
+      const [resolution, source, hdr, video, size] = qualities[(i + j * 3) % qualities.length];
+      const verified = (i + j) % 5 !== 0;
+      return {
+        title, year: 1979 + (i * 3) % 47, season: tv ? 1 + Math.floor(j / 4) : null, episodes: tv ? [1 + (j % 4)] : [],
+        resolution, quality: [resolution, source].filter(Boolean).join(" "), quality_extra: source, edition: i % 11 === 0 && !tv ? "IMAX" : null, hdr, video,
+        audio: audios[(i + j) % audios.length], audio_codecs: hdr ? "TrueHD, EAC3" : "EAC3", audio_channels: hdr ? "7.1" : "5.1", subtitles: j % 2 ? "spa,eng" : "spa",
+        media_info: { width: resolution === "2160p" ? 3840 : resolution === "1080p" ? 1920 : 1280, height: resolution === "2160p" ? 2160 : resolution === "1080p" ? 1080 : 720, duration_secs: tv ? 2700 : 8400, container_ext: "mkv",
+          audio: audios[(i + j) % audios.length].split(",").map((language) => ({ codec: hdr ? "TrueHD" : "EAC3", channels: hdr ? 8 : 6, language })), subtitles: [{ language: "spa", forced: j === 0 }] },
+        size_bytes: tv ? size / 8 : size, published_at: now - (i * 37 + j * 5) * 3600,
+        publication: { visible_in_api: verified, verified, identification_confirmed: (i + j) % 7 !== 0, unavailable: false },
+        preview: `${i === 0 ? "dune" : "v"}-${i}-${j}`, mine: (i + j) % 6 === 0, matches: true, files: tv && j % 4 === 3 ? 2 : 1,
+      };
+    });
+    out.push({
+      kind: tv ? "tv" : "movie", tmdb_id: 1000 + i, tvdb_id: null, title, year: versions[0].year,
+      poster_path: null, genres: [GENRES[i % GENRES.length], GENRES[(i * 5 + 3) % GENRES.length]].filter((g, k, all) => all.indexOf(g) === k),
+      version_count: n, matching_count: n, versions,
+    });
+  }
+  catalogCache = out;
+  return out;
+}

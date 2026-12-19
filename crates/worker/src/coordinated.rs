@@ -330,16 +330,33 @@ impl CoordinatorClient {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn uploader_query<B: serde::Serialize, R: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         request: &B,
     ) -> Result<Option<R>, CoordError> {
+        self.uploader_query_within(path, request, Duration::from_secs(8))
+            .await
+    }
+
+    /// [`Self::uploader_query`] with its own time limit (catalogue pages
+    /// and NZBs take longer). `410` and `429` come back as the
+    /// `preview_expired` and `preview_limit` codes.
+    pub(crate) async fn uploader_query_within<
+        B: serde::Serialize,
+        R: serde::de::DeserializeOwned,
+    >(
+        &self,
+        path: &str,
+        request: &B,
+        timeout: Duration,
+    ) -> Result<Option<R>, CoordError> {
         let response = self
             .http
             .post(format!("{}/api/v1/worker/{path}", self.base()))
             .bearer_auth(self.token.expose())
-            .timeout(Duration::from_secs(8))
+            .timeout(timeout)
             .json(request)
             .send()
             .await
@@ -352,6 +369,8 @@ impl CoordinatorClient {
                 .map_err(|_| CoordError::Http("invalid coordinator response".into())),
             404 => Ok(None),
             401 | 403 => Err(CoordError::Unauthorized),
+            410 => Err(CoordError::Http("preview_expired".into())),
+            429 => Err(CoordError::Http("preview_limit".into())),
             status => Err(CoordError::Http(format!("HTTP {status}"))),
         }
     }
@@ -2169,6 +2188,104 @@ mod tests {
     use crate::config::{Paths, UsenetProfile, WorkerConfig};
     use crate::runner::Overrides;
     use crate::secrets::{MemorySecretStore, SecretStore};
+
+    #[tokio::test]
+    async fn catalogue_tab_queries_handle_old_coordinator_and_preview_tokens() {
+        let server = reborn_testkit::coordinator_mock::CoordinatorMock::start().await;
+        let (_, token) = server.register_worker("owner");
+        let client = CoordinatorClient::new(&server.url, Secret::new(token)).unwrap();
+        let wait = Duration::from_secs(5);
+        let browse = proto::CatalogBrowseRequest::default();
+        let old: Option<proto::CatalogBrowseResponse> = client
+            .uploader_query_within("catalog-browse", &browse, wait)
+            .await
+            .unwrap();
+        assert!(old.is_none(), "a coordinator without the tab answers 404");
+
+        server.enable_catalog_browse();
+        let version = proto::CatalogVersion {
+            title: Some("Alien".into()),
+            year: Some(1979),
+            season: None,
+            episodes: vec![],
+            resolution: Some("2160p".into()),
+            quality: None,
+            quality_extra: None,
+            edition: None,
+            hdr: None,
+            video: None,
+            audio: None,
+            audio_codecs: None,
+            audio_channels: None,
+            subtitles: None,
+            media_info: None,
+            size_bytes: 10,
+            published_at: 20,
+            publication: proto::PublicationReview {
+                visible_in_api: true,
+                verified: true,
+                identification_confirmed: true,
+                unavailable: false,
+            },
+        };
+        server.seed_catalog_title(
+            proto::CatalogTitle {
+                kind: proto::LocalMediaKind::Movie,
+                tmdb_id: Some(348),
+                tvdb_id: None,
+                title: Some("Alien".into()),
+                year: Some(1979),
+                poster_path: None,
+                genres: vec![],
+                version_count: 1,
+                matching_count: 1,
+                versions: vec![proto::CatalogBrowseVersion {
+                    version,
+                    preview: "tok".into(),
+                    mine: false,
+                    matches: true,
+                    files: 1,
+                }],
+            },
+            vec![("<nzb/>".into(), "Alien 2160p".into())],
+        );
+        let page: proto::CatalogBrowseResponse = client
+            .uploader_query_within("catalog-browse", &browse, wait)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.titles[0].versions[0].preview, "tok");
+        let facets: proto::CatalogFacetsResponse = client
+            .uploader_query_within("catalog-facets", &proto::CatalogFacetsRequest {}, wait)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(facets.resolutions[0].value, "2160p");
+        let nzb: proto::CatalogPreviewResponse = client
+            .uploader_query_within(
+                "catalog-preview",
+                &proto::CatalogPreviewRequest {
+                    preview: "tok".into(),
+                },
+                wait,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(nzb.name, "Alien 2160p");
+        let expired = client
+            .uploader_query_within::<_, proto::CatalogPreviewResponse>(
+                "catalog-preview",
+                &proto::CatalogPreviewRequest {
+                    preview: "old".into(),
+                },
+                wait,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(expired, CoordError::Http(code) if code == "preview_expired"));
+    }
 
     #[tokio::test]
     async fn uploader_queries_handle_old_coordinator_and_scope_submission_review() {

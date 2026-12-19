@@ -8,12 +8,13 @@ import { ipc, isWeb, onAuthenticationRequired, webLogin, webLogout, webSession, 
 import ServerPicker from "./components/ServerPicker";
 import Dashboard from "./pages/Dashboard";
 import MediaRenamer from "./pages/MediaRenamer";
+import Catalog from "./pages/Catalog";
 import Requests from "./pages/Requests";
 import SettingsSheet from "./pages/SettingsSheet";
 import Upload from "./pages/Upload";
 import Setup from "./pages/Setup";
 
-type Tab = "collaborate" | "upload" | "requests" | "renamer";
+type Tab = "collaborate" | "upload" | "catalog" | "requests" | "renamer";
 
 /** Top tab bar: the collaboration flow, uploading your own files and the
  * independent media renamer, plus the global settings. */
@@ -37,7 +38,7 @@ function Tabs({
   const { t } = useTranslation();
   // the web interface has «Subir» (files from its upload folders, links, NZBs
   // and Telegram) and «Peticiones»; the renamer stays in the desktop app
-  const tabs: Tab[] = webUi() ? ["collaborate", "upload", "requests"] : ["collaborate", "upload", "requests", "renamer"];
+  const tabs: Tab[] = webUi() ? ["collaborate", "upload", "catalog", "requests"] : ["collaborate", "upload", "catalog", "requests", "renamer"];
   return (
     <nav className="sticky top-0 z-30 border-b border-line bg-card/90 backdrop-blur">
       <div className="mx-auto flex w-full max-w-6xl items-center gap-1 px-4 py-1.5 sm:px-6" role="tablist">
@@ -190,6 +191,7 @@ export default function App() {
   let body;
   if (tab === "renamer" && !isWeb()) body = <MediaRenamer onSettings={openSettings} settingsVersion={settingsVersion} />;
   else if (tab === "upload") body = <Upload ov={ov} onSettings={openSettings} settingsVersion={settingsVersion} />;
+  else if (tab === "catalog") body = <Catalog ov={ov} />;
   else if (tab === "requests") body = <Requests />;
   else if (setup)
     body = (

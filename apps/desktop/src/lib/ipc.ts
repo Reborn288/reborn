@@ -655,6 +655,104 @@ async function preview(id: number): Promise<PreviewReport> {
 }
 
 // ---------------------------------------------------------------------------
+// «Catálogo» (src-tauri/src/catalog.rs): the coordinator's whole catalogue by
+// title, filtered and paged; `null` when the coordinator has no catalogue tab
+// (older) or the app is not joined to one.
+
+export type CatalogSort = "newest" | "oldest" | "largest" | "smallest" | "title" | "year" | "versions";
+export type CatalogReviewFilter = "visible" | "pending" | "verified" | "unavailable";
+export interface CatalogBrowseRequest {
+  kind?: "movie" | "tv" | null;
+  search?: string | null;
+  resolutions?: string[];
+  sources?: string[];
+  hdr?: string[];
+  video_codecs?: string[];
+  audio_languages?: string[];
+  subtitle_languages?: string[];
+  genres?: number[];
+  year_min?: number | null;
+  year_max?: number | null;
+  size_min?: number | null;
+  size_max?: number | null;
+  review?: CatalogReviewFilter | null;
+  versions?: "single" | "multiple" | null;
+  mine?: boolean;
+  sort?: CatalogSort;
+  page?: number;
+  page_size?: number;
+}
+export interface CatalogBrowseVersion extends CatalogVersion {
+  /** Opaque, short-lived token to watch it. */
+  preview: string;
+  mine: boolean;
+  /** Passes the version filters. */
+  matches: boolean;
+  files: number;
+}
+export interface CatalogTitle {
+  kind: "movie" | "tv";
+  tmdb_id: number | null;
+  tvdb_id: number | null;
+  title: string | null;
+  year: number | null;
+  poster_path: string | null;
+  genres: string[];
+  version_count: number;
+  matching_count: number;
+  versions: CatalogBrowseVersion[];
+}
+export interface CatalogBrowseResponse { titles: CatalogTitle[]; total: number; has_more: boolean }
+export interface CatalogFacetValue { value: string; count: number }
+export interface CatalogFacets {
+  resolutions: CatalogFacetValue[];
+  sources: CatalogFacetValue[];
+  hdr: CatalogFacetValue[];
+  video_codecs: CatalogFacetValue[];
+  audio_languages: CatalogFacetValue[];
+  subtitle_languages: CatalogFacetValue[];
+  genres: { id: number; name: string; count: number }[];
+  year_min: number | null;
+  year_max: number | null;
+  versions: number;
+  titles: number;
+  /** False while the coordinator is still indexing older versions. */
+  complete: boolean;
+}
+export interface CatalogTitleVersionsRequest {
+  kind: "movie" | "tv";
+  tmdb_id: number | null;
+  tvdb_id: number | null;
+  season?: number | null;
+  offset?: number;
+  filters?: CatalogBrowseRequest | null;
+}
+
+export const catalog = {
+  browse: (request: CatalogBrowseRequest) => call<CatalogBrowseResponse | null>("catalog_browse", { request }),
+  facets: () => call<CatalogFacets | null>("catalog_facets"),
+  titleVersions: (request: CatalogTitleVersionsRequest) =>
+    call<{ versions: CatalogBrowseVersion[]; has_more: boolean } | null>("catalog_title_versions", { request }),
+  /** Watches a version: its NZB is read with the download account and
+   * streamed to VLC (or the default app); a new tab in the web interface. */
+  preview: (token: string) => catalogPreview(token),
+};
+
+async function catalogPreview(token: string): Promise<PreviewReport> {
+  if (!isWeb()) return call<PreviewReport>("catalog_preview", { preview: token });
+  const tab = window.open("", "_blank");
+  try {
+    const r = await call<{ kind: "stream"; path: string }>("catalog_preview", { preview: token });
+    const url = new URL(r.path, location.origin).href;
+    if (tab) { tab.opener = null; tab.location.href = url; }
+    return { player: "browser", url };
+  } catch (e) {
+    tab?.close();
+    throw e;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Telegram (src-tauri/src/telegram.rs): the user's own account, linked in
 // Ajustes with their api_id/api_hash; searched from «Subir».
 

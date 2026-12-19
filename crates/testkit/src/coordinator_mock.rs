@@ -38,6 +38,11 @@ struct Inner {
     local_publications_unavailable: bool,
     accepts_uploader_queries: bool,
     catalog_versions: Vec<(proto::CatalogIdentity, proto::CatalogVersion)>,
+    /// The «Catálogo» tab: off until [`CoordinatorMock::enable_catalog_browse`].
+    accepts_catalog_browse: bool,
+    catalog_titles: Vec<proto::CatalogTitle>,
+    /// Preview token → (NZB XML, name).
+    catalog_previews: HashMap<String, (String, String)>,
     duplicate_hashes: Vec<(u64, String)>,
     /// Duplicate checks still to answer with a server error.
     failing_duplicate_checks: u32,
@@ -101,6 +106,10 @@ impl CoordinatorMock {
             .route("/check-duplicate", post(check_duplicate))
             .route("/catalog-versions", post(catalog_versions))
             .route("/local-publication-status", post(local_publication_status))
+            .route("/catalog-browse", post(catalog_browse))
+            .route("/catalog-facets", post(catalog_facets))
+            .route("/catalog-title-versions", post(catalog_title_versions))
+            .route("/catalog-preview", post(catalog_preview))
             .route(
                 "/local-publication",
                 post(local_publication).layer(DefaultBodyLimit::max(proto::MAX_NZB_BYTES * 2)),
@@ -177,6 +186,22 @@ impl CoordinatorMock {
 
     pub fn enable_uploader_queries(&self) {
         self.state.lock().unwrap().accepts_uploader_queries = true;
+    }
+
+    /// Serves the routes of the «Catálogo» tab (absent by default, as in a
+    /// coordinator older than 0.1.59).
+    pub fn enable_catalog_browse(&self) {
+        self.state.lock().unwrap().accepts_catalog_browse = true;
+    }
+
+    /// Adds a title to the catalogue tab; `nzbs` gives, per version (in
+    /// order), the NZB its preview token opens.
+    pub fn seed_catalog_title(&self, title: proto::CatalogTitle, nzbs: Vec<(String, String)>) {
+        let mut state = self.state.lock().unwrap();
+        for (version, nzb) in title.versions.iter().zip(nzbs) {
+            state.catalog_previews.insert(version.preview.clone(), nzb);
+        }
+        state.catalog_titles.push(title);
     }
 
     pub fn seed_catalog_version(
@@ -504,6 +529,129 @@ async fn fail(
     s.active.remove(&req.assignment_id);
     s.failed.push(req);
     StatusCode::NO_CONTENT
+}
+
+fn catalog_gate(state: &Inner, headers: &HeaderMap) -> Result<String, StatusCode> {
+    if !state.accepts_catalog_browse {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    worker_of(state, headers).ok_or(StatusCode::UNAUTHORIZED)
+}
+
+/// Kind, `mine` and pages; the real coordinator filters much more.
+async fn catalog_browse(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<proto::CatalogBrowseRequest>,
+) -> Response {
+    let state = st.lock().unwrap();
+    if let Err(status) = catalog_gate(&state, &headers) {
+        return status.into_response();
+    }
+    let size = match request.page_size {
+        0 => proto::MAX_BROWSE_PAGE_SIZE,
+        n => n.min(proto::MAX_BROWSE_PAGE_SIZE),
+    } as usize;
+    let matching: Vec<&proto::CatalogTitle> = state
+        .catalog_titles
+        .iter()
+        .filter(|t| request.kind.is_none_or(|k| k == t.kind))
+        .filter(|t| !request.mine || t.versions.iter().any(|v| v.mine))
+        .collect();
+    let start = request.page as usize * size;
+    let titles: Vec<proto::CatalogTitle> = matching
+        .iter()
+        .skip(start)
+        .take(size)
+        .map(|t| (*t).clone())
+        .collect();
+    Json(proto::CatalogBrowseResponse {
+        has_more: start + titles.len() < matching.len(),
+        total: matching.len() as u64,
+        titles,
+    })
+    .into_response()
+}
+
+async fn catalog_facets(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    Json(_): Json<proto::CatalogFacetsRequest>,
+) -> Response {
+    let state = st.lock().unwrap();
+    if let Err(status) = catalog_gate(&state, &headers) {
+        return status.into_response();
+    }
+    let mut resolutions: Vec<proto::CatalogFacetValue> = vec![];
+    for version in state.catalog_titles.iter().flat_map(|t| &t.versions) {
+        let Some(resolution) = &version.version.resolution else {
+            continue;
+        };
+        match resolutions.iter_mut().find(|v| &v.value == resolution) {
+            Some(v) => v.count += 1,
+            None => resolutions.push(proto::CatalogFacetValue {
+                value: resolution.clone(),
+                count: 1,
+            }),
+        }
+    }
+    Json(proto::CatalogFacetsResponse {
+        resolutions,
+        titles: state.catalog_titles.len() as u64,
+        versions: state
+            .catalog_titles
+            .iter()
+            .map(|t| t.versions.len() as u64)
+            .sum(),
+        complete: true,
+        ..Default::default()
+    })
+    .into_response()
+}
+
+async fn catalog_title_versions(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<proto::CatalogTitleVersionsRequest>,
+) -> Response {
+    let state = st.lock().unwrap();
+    if let Err(status) = catalog_gate(&state, &headers) {
+        return status.into_response();
+    }
+    let versions = state
+        .catalog_titles
+        .iter()
+        .filter(|t| {
+            t.kind == request.kind && t.tmdb_id == request.tmdb_id && t.tvdb_id == request.tvdb_id
+        })
+        .flat_map(|t| t.versions.iter().cloned())
+        .filter(|v| request.season.is_none_or(|s| v.version.season == Some(s)))
+        .skip(request.offset as usize)
+        .collect();
+    Json(proto::CatalogTitleVersionsResponse {
+        versions,
+        has_more: false,
+    })
+    .into_response()
+}
+
+async fn catalog_preview(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<proto::CatalogPreviewRequest>,
+) -> Response {
+    let state = st.lock().unwrap();
+    if let Err(status) = catalog_gate(&state, &headers) {
+        return status.into_response();
+    }
+    match state.catalog_previews.get(&request.preview) {
+        Some((nzb_xml, name)) => Json(proto::CatalogPreviewResponse {
+            nzb_xml: nzb_xml.clone(),
+            name: name.clone(),
+        })
+        .into_response(),
+        None => StatusCode::GONE.into_response(),
+    }
 }
 
 #[cfg(test)]

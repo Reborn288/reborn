@@ -5,6 +5,22 @@
 Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real**
 (probado con servicios reales) · **Pendiente** · **Bloqueado**.
 
+> **Pestaña «Catálogo» (2026-12-19)** — **Implementado y simulado; pendiente de
+> validar con el coordinador real**: pestaña principal en la app y en la interfaz web
+> con todo el catálogo de la red por título (páginas de 50) y todas sus versiones (NZB)
+> con su información completa. Filtros: tipo, búsqueda, resolución, fuente, HDR, códec,
+> idioma de audio y subtítulos, género TMDB, año, tamaño, estado de revisión, número de
+> versiones y «solo mis subidas»; varios órdenes. ▶ reproduce cada versión: el
+> coordinador da su NZB solo con un token de 12 h por worker (máx. 120 por hora y
+> registrado) y la app lo lee con la cuenta de descarga y lo sirve como «Ver antes de
+> subir»; no hay botón para guardar el NZB. Coordinador: facetas precalculadas en
+> `catalog_facets` (relleno en segundo plano por lotes de 500 y triggers para lo nuevo);
+> con una copia de la base real (282k versiones) el relleno tarda 9 s y cada página
+> 0,25–0,3 s. Las previsualizaciones usan ahora las conexiones de la cuenta de descarga
+> (máx. 16) en lugar de 3. Tests: protocolo, coordinador (filtros, paginación, «mis
+> subidas», tokens, límite), cliente con `coordinator_mock`, NZB → vídeo principal con
+> NNTP simulado (`standalone.rs`) y UI con `VITE_MOCK=1`.
+
 > **Ver antes de subir en «Subir» (2026-12-19)** — **Implementado y simulado; sin
 > validar con un reproductor ni servicios reales**: cada elemento de la lista lleva un
 > botón ▶ que abre su vídeo principal. Un archivo normal del equipo se abre tal cual;
@@ -14,7 +30,7 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > escritorio lo abre en VLC si está instalado (IINA en macOS, mpv en Linux) y si no con la
 > app predeterminada, y enseña la dirección para otro reproductor. En la interfaz web,
 > `up_preview` da una dirección `/preview/<token>/<nombre>` que se abre en una pestaña
-> nueva (o en VLC). Un NZB se lee con 3 conexiones de la cuenta de descarga. No se ofrece
+> nueva (o en VLC). Un NZB se lee con las conexiones de la cuenta de descarga (máx. 16). No se ofrece
 > para los archivos elegidos en el navegador (están en el equipo del usuario).
 > Tests: rangos y servidor local (`preview.rs`), elemento → archivo (`session.rs`),
 > salto a mitad de un RAR repartido en enlaces de AllDebrid (`standalone.rs`) y flujo web

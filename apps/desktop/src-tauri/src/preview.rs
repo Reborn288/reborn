@@ -39,6 +39,26 @@ pub async fn up_preview(
             (url.clone().into(), Some(url))
         }
     };
+    play(&handle, target, url)
+}
+
+/// «Catálogo»: watches a version of the catalogue, read from its NZB with
+/// the download account and streamed from `127.0.0.1`.
+#[tauri::command]
+pub async fn catalog_preview(
+    handle: AppHandle,
+    app: State<'_, Arc<LocalService>>,
+    server: State<'_, PreviewServer>,
+    preview: String,
+) -> Res<PreviewReport> {
+    let (source, size, name) = app.open_catalog_preview(&preview).await?;
+    let path = server.streams.add(source, size, &name);
+    let url = format!("{}{path}", server.base_url().await?);
+    play(&handle, url.clone().into(), Some(url))
+}
+
+/// Opens `target` (a file, or the stream at `url`) in a player.
+fn play(handle: &AppHandle, target: std::ffi::OsString, url: Option<String>) -> Res<PreviewReport> {
     if let Some((player, program)) = find_player() {
         if launch(&program, &target).is_ok() {
             return Ok(PreviewReport { player, url });

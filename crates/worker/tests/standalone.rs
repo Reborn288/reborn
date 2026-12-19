@@ -2036,6 +2036,73 @@ async fn nzb_contents_are_uploaded_again() {
 }
 
 #[tokio::test]
+async fn catalog_versions_are_watched_from_their_nzb() {
+    use reborn_worker::local_upload::{LocalFile, LocalJob};
+    let mut e = env(Default::default()).await;
+    // a version already published: its NZB is what the catalogue hands over
+    let src = tempfile::tempdir().unwrap();
+    let video = synthetic::bytes(11, 0, 444_444);
+    let path = src.path().join("x.mkv");
+    std::fs::write(&path, &video).unwrap();
+    let job = LocalJob {
+        title: "published".into(),
+        files: vec![LocalFile {
+            path,
+            name: "Alien.1979.2160p.mkv".into(),
+            folder: vec![],
+            remote: None,
+            media_info: None,
+        }],
+        account: None,
+        metadata: None,
+        fresh: None,
+        remote: None,
+    };
+    let r = e
+        .ctx
+        .run_local(&job, &TransferControl::new(), None, 3)
+        .await
+        .unwrap();
+    // without a download account nothing is read
+    assert!(
+        e.ctx
+            .open_catalog_preview(&r.nzb_xml, "Alien")
+            .await
+            .is_err()
+    );
+    add_download_account(&mut e);
+    let (source, size, name) = e
+        .ctx
+        .open_catalog_preview(&r.nzb_xml, "Alien 2160p")
+        .await
+        .unwrap();
+    assert_eq!(size, 444_444);
+    assert_eq!(name, "Alien 2160p.mkv");
+    let (start, end) = (200_000u64, 300_000u64);
+    let opened = source.open_range(start, end).await.unwrap();
+    let mut got = Vec::new();
+    let mut stream = opened.stream;
+    while let Some(chunk) = futures::StreamExt::next(&mut stream).await {
+        got.extend_from_slice(&chunk.unwrap());
+        if opened.start_offset + got.len() as u64 >= end {
+            break;
+        }
+    }
+    let skip = (start - opened.start_offset) as usize;
+    assert_eq!(
+        got[skip..skip + (end - start) as usize],
+        video[start as usize..end as usize]
+    );
+    // the NZB is not kept once opened
+    let kept = std::fs::read_dir(e.ctx.paths.data_dir.join("preview"))
+        .unwrap()
+        .count();
+    assert_eq!(kept, 0);
+    // as many connections as the download account allows
+    assert_eq!(e.ctx.preview_connections(), 3);
+}
+
+#[tokio::test]
 async fn nzb_upload_repairs_a_missing_rar_article_after_listing() {
     use reborn_nntp::{Article, NntpConnection};
     use reborn_nzb::{NzbFile, Segment};

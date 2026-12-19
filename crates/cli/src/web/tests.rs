@@ -348,6 +348,13 @@ async fn session_protects_routes_and_api_commands_use_simulated_services() {
         .command("up_publication_status", json!({"jobIds": ["web-job"]}))
         .await;
     assert_eq!((status, publications), (StatusCode::OK, Value::Null));
+    // the catalogue tab without a coordinator: nothing to show
+    let (status, page) = client
+        .command("catalog_browse", json!({"request": {"page": 0}}))
+        .await;
+    assert_eq!((status, page), (StatusCode::OK, Value::Null));
+    let (status, facets) = client.command("catalog_facets", json!({})).await;
+    assert_eq!((status, facets), (StatusCode::OK, Value::Null));
 
     let (status, overview) = client.command("overview", json!({})).await;
     assert_eq!(status, StatusCode::OK, "{overview}");
