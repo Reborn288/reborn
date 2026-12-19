@@ -278,9 +278,9 @@ impl LocalService {
             .map_err(err)
     }
 
-    /// Takes, lets go or finishes several requests at once.
+    /// Takes, lets go (`pending`) or finishes several requests at once.
     pub async fn requests_set_status_many(&self, ids: Vec<u64>, status: &str) -> Res<BulkOutcome> {
-        if !matches!(status, "in_progress" | "approved" | "done") {
+        if !matches!(status, "in_progress" | "pending" | "done") {
             return Err("requests_forbidden".into());
         }
         if ids.is_empty() {
@@ -293,9 +293,9 @@ impl LocalService {
             .map_err(err)
     }
 
-    /// Takes a request («En curso»), lets it go (`approved`) or marks it done.
+    /// Takes a request («En curso»), lets it go (`pending`) or marks it done.
     pub async fn requests_set_status(&self, id: u64, status: &str) -> Res<()> {
-        if !matches!(status, "in_progress" | "approved" | "done") {
+        if !matches!(status, "in_progress" | "pending" | "done") {
             return Err("requests_forbidden".into());
         }
         self.requests_client()

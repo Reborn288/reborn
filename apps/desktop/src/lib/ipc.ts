@@ -885,9 +885,9 @@ export const requests = {
   titles: (query: TitleQuery) => call<{ total: number; items: TitleGroup[] }>("rq_titles", { query: { offset: 0, ...query } }),
   title: (kind: "movie" | "series", tmdbId: number) => call<TitleDetail>("rq_title", { kind, tmdbId }),
   episodes: (tmdbId: number, season: number) => call<EpisodeName[]>("rq_episodes", { tmdbId, season }),
-  setStatusMany: (ids: number[], status: "in_progress" | "approved" | "done") => call<{ changed: number[]; skipped: number[] }>("rq_set_status_many", { ids, status }),
+  setStatusMany: (ids: number[], status: "in_progress" | "pending" | "done") => call<{ changed: number[]; skipped: number[] }>("rq_set_status_many", { ids, status }),
   list: (query: RequestQuery) => call<{ total: number; items: RequestItem[] }>("rq_list", { query: { tmdb: [], offset: 0, ...query } }),
-  setStatus: (id: number, status: "in_progress" | "approved" | "done") => call<null>("rq_set_status", { id, status }),
+  setStatus: (id: number, status: "in_progress" | "pending" | "done") => call<null>("rq_set_status", { id, status }),
 };
 
 /** True when uploading this identified item answers (part of) the request. */

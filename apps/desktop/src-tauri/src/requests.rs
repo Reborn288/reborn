@@ -20,7 +20,7 @@ pub async fn rq_list(app: State<'_, Arc<LocalService>>, query: RequestQuery) -> 
     app.requests_list(query).await
 }
 
-/// `in_progress` (take it), `approved` (let it go) or `done`.
+/// `in_progress` (take it), `pending` (let it go) or `done`.
 #[tauri::command]
 pub async fn rq_set_status(app: State<'_, Arc<LocalService>>, id: u64, status: String) -> Res<()> {
     app.requests_set_status(id, &status).await
@@ -49,7 +49,7 @@ pub async fn rq_episodes(
     app.requests_episodes(tmdb_id, season).await
 }
 
-/// Several at once: `in_progress` (take them), `approved` (let them go) or `done`.
+/// Several at once: `in_progress` (take them), `pending` (let them go) or `done`.
 #[tauri::command]
 pub async fn rq_set_status_many(
     app: State<'_, Arc<LocalService>>,

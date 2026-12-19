@@ -389,7 +389,7 @@ impl RequestsClient {
             .ok_or_else(|| RequestsError::Http("empty answer".into()))
     }
 
-    /// `in_progress` (take it), `approved` (let it go) or `done`.
+    /// `in_progress` (take it), `pending` (let it go) or `done`.
     pub async fn set_status(&self, id: u64, status: &str) -> Result<(), RequestsError> {
         let req = self
             .http
@@ -448,7 +448,7 @@ impl RequestsClient {
         Ok(list.episodes)
     }
 
-    /// Changes several requests at once (`in_progress`, `approved` or `done`).
+    /// Changes several requests at once (`in_progress`, `pending` or `done`).
     pub async fn set_status_many(
         &self,
         ids: &[u64],

@@ -2,7 +2,7 @@
 // or series. Opening one shows TMDB's sheet and, for a series, its seasons
 // with the requested episodes; an uploader ticks one, several or a whole
 // season and takes them («En curso», so nobody else repeats them), lets them
-// go or marks them done, and the rest stay as they were. Uploads from
+// go (back to pending) or marks them done, and the rest stay as they were. Uploads from
 // «Subir» are reported by the worker, and the site closes the requests they
 // answer by itself.
 import { ChevronDown, ChevronRight, Clapperboard, ExternalLink, Hand, ListChecks, RefreshCw, Search, Star, Tv, Undo2 } from "lucide-react";
@@ -15,7 +15,7 @@ import { cx, errorText } from "./MediaRenamer";
 
 type Show = "open" | "in_progress" | "done";
 type Kind = "" | "movie" | "series";
-type Action = "in_progress" | "approved" | "done";
+type Action = "in_progress" | "pending" | "done";
 
 const statusTone: Record<RequestItem["status"], string> = {
   pending: "bg-field text-muted ring-line",
@@ -326,7 +326,7 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
     });
 
   async function act(status: Action) {
-    const ids = picked.filter((r) => r.status !== status && (status !== "approved" || r.mine)).map((r) => r.id);
+    const ids = picked.filter((r) => r.status !== status && (status !== "pending" || r.mine)).map((r) => r.id);
     if (ids.length === 0) return;
     setBusy(status);
     try {
@@ -406,7 +406,7 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
             </Button>
           )}
           {picked.some((r) => r.mine) && (
-            <Button variant="ghost" className="h-8 px-3 text-xs" icon={<Undo2 size={14} />} loading={busy === "approved"} disabled={busy !== null} onClick={() => act("approved")}>
+            <Button variant="ghost" className="h-8 px-3 text-xs" icon={<Undo2 size={14} />} loading={busy === "pending"} disabled={busy !== null} onClick={() => act("pending")}>
               {t("requests.release")}
             </Button>
           )}

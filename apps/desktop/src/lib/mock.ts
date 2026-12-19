@@ -662,7 +662,7 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
         }
         r.status = a.status as typeof r.status;
         r.mine = a.status === "in_progress";
-        r.handled_by = a.status === "approved" ? null : "zeta";
+        r.handled_by = a.status === "pending" ? null : "zeta";
         out.changed.push(id);
       }
       return out;
@@ -673,7 +673,7 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
       if (r.status === "in_progress" && !r.mine) throw "requests_taken";
       r.status = a.status as typeof r.status;
       r.mine = a.status === "in_progress";
-      r.handled_by = a.status === "approved" ? null : "zeta";
+      r.handled_by = a.status === "pending" ? null : "zeta";
       return null;
     }
     default: return null;
