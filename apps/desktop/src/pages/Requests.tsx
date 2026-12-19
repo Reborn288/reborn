@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { Button, Notice } from "../components/ui";
-import { requests, type EpisodeName, type RequestItem, type TitleDetail, type TitleGroup, type TitleQuery } from "../lib/ipc";
+import { requests, type EpisodeName, type RequestItem, type TitleDetail, type TitleGroup, type TitleQuery, openExternal } from "../lib/ipc";
 import { cx, errorText } from "./MediaRenamer";
 import Reports from "./Reports";
 
@@ -86,6 +86,15 @@ function Poster({ src, type, className }: { src: string | null | undefined; type
       {type === "series" ? <Tv size={16} /> : <Clapperboard size={16} />}
     </div>
   );
+}
+
+/** In the desktop app a link with `target="_blank"` opens nothing: the
+ * system browser is asked through the opener instead. */
+function external(url: string) {
+  return (e: React.MouseEvent) => {
+    e.preventDefault();
+    void openExternal(url);
+  };
 }
 
 export default function Requests() {
@@ -510,11 +519,11 @@ function Sheet({ group: g, detail, failed }: { group: TitleGroup; detail: TitleD
         {i?.tagline && <p className="text-[12px] text-muted italic">{i.tagline}</p>}
         <p className="text-[13px] leading-relaxed text-ink/90">{i?.overview ?? (detail ? (i ? t("requests.noOverview") : t("requests.noSheet")) : failed ? t("requests.noSheet") : "…")}</p>
         <div className="flex flex-wrap gap-3 text-[12px]">
-          <a href={tmdbUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-violet-600 hover:underline dark:text-violet-400">
+          <a href={tmdbUrl} target="_blank" rel="noreferrer" onClick={external(tmdbUrl)} className="inline-flex items-center gap-1 text-violet-600 hover:underline dark:text-violet-400">
             TMDB {g.tmdb_id} <ExternalLink size={11} />
           </a>
           {i?.imdb_id && (
-            <a href={`https://www.imdb.com/title/${i.imdb_id}/`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-violet-600 hover:underline dark:text-violet-400">
+            <a href={`https://www.imdb.com/title/${i.imdb_id}/`} target="_blank" rel="noreferrer" onClick={external(`https://www.imdb.com/title/${i.imdb_id}/`)} className="inline-flex items-center gap-1 text-violet-600 hover:underline dark:text-violet-400">
               IMDb <ExternalLink size={11} />
             </a>
           )}
