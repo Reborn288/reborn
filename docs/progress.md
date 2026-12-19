@@ -447,12 +447,14 @@ real en la app Mac.
 >   «Ir a mi posición» y tu fila fija al final si estás por debajo del 50).
 > - Todo aplica igual en `reborn web` (mismo frontend embebido y mismos comandos).
 
-> **Reportes de lo que falla, en «Peticiones» (2026-12-19)** — **Implementado; simulado**
-> (sin servicios reales; web sin desplegar y app sin publicar). La web de peticiones tiene
+> **Reportes de lo que falla, en «Peticiones» (2026-12-19)** — **Implementado; web
+> desplegada (reborn-requests #9, sin fusionar); app sin publicar** (probada solo con
+> `VITE_MOCK=1`). La web de peticiones tiene
 > una pestaña «Reportes» (rama `reportes` de reborn-requests) y la app la muestra dentro de
 > «Peticiones» (selector Peticiones | Reportes):
 > - Se elige la versión exacta buscando en el catálogo de Reborn (la web consulta su API
->   Newznab, `t=search`, y toma de ahí título, temporada, capítulo y nombre de la versión);
+>   Newznab, `t=search`, o `t=tvsearch` si se escribe S03E02, 3x02 o «temporada 3»; el año
+>   y la calidad filtran) y toma de ahí título, temporada, capítulo y nombre de la versión;
 >   lo que no está en el catálogo, o no es de un título, se reporta sin título con asunto
 >   opcional y descripción obligatoria.
 > - Motivos: no descarga o incompleto, contenido equivocado, anuncio de AllDebrid, audio o
@@ -461,9 +463,9 @@ real en la app Mac.
 > - Los subidores lo pasan a «En revisión» (suyo hasta soltarlo), «Resuelto» o
 >   «Descartado» con una respuesta visible. Comandos `rq_catalog`, `rq_reports`,
 >   `rq_report`, `rq_report_vote`, `rq_report_status` (también en `reborn web`).
-> - Probado: tests de la web con un Reborn y un TMDB falsos, tests del cliente Rust y la
->   app con `VITE_MOCK=1`. Pendiente: desplegar la web, publicar la app y probarlo contra
->   el catálogo real.
+> - Probado: tests de la web con un Reborn y un TMDB falsos, búsquedas en la web desplegada
+>   contra el catálogo real (capítulo, temporada, año, calidad), tests del cliente Rust y
+>   la app con `VITE_MOCK=1`. Pendiente: publicar la app y enviar un reporte real.
 
 > **Peticiones por título, con ficha de TMDB y capítulos (2026-12-19)** — **Implementado;
 > publicado en la 0.1.45; web desplegada** (reborn-requests #7 y #8, con la sincronización de
