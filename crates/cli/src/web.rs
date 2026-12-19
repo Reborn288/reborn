@@ -149,6 +149,7 @@ fn app_with(state: Arc<WebState>, auth: AuthState) -> Router {
         .route("/api/logout", post(auth::logout))
         .with_state(auth.clone());
 
+    let previews = reborn_renamer::preview::router(Arc::clone(&state.previews));
     Router::new()
         .route("/api/{command}", post(command))
         .route(
@@ -169,6 +170,8 @@ fn app_with(state: Arc<WebState>, auth: AuthState) -> Router {
         )
         .with_state(state)
         .merge(auth_routes)
+        // only a token given to a signed-in session opens a file
+        .merge(previews)
         .fallback(static_asset)
         .layer(middleware::from_fn_with_state(
             auth,

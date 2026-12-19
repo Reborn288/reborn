@@ -1,9 +1,26 @@
 # Estado del proyecto
 
-Última actualización: 2026-12-16.
+Última actualización: 2026-12-19.
 
 Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real**
 (probado con servicios reales) · **Pendiente** · **Bloqueado**.
+
+> **Ver antes de subir en «Subir» (2026-12-19)** — **Implementado y simulado; sin
+> validar con un reproductor ni servicios reales**: cada elemento de la lista lleva un
+> botón ▶ que abre su vídeo principal. Un archivo normal del equipo se abre tal cual;
+> el resto (dentro de RAR/ZIP/`.001`, enlace de AllDebrid o directo, NZB, Telegram) se
+> lee igual que al subirlo y se sirve por HTTP con rangos desde `127.0.0.1` con un token
+> de un solo archivo (`reborn_renamer::preview`), así que se puede avanzar. La app de
+> escritorio lo abre en VLC si está instalado (IINA en macOS, mpv en Linux) y si no con la
+> app predeterminada, y enseña la dirección para otro reproductor. En la interfaz web,
+> `up_preview` da una dirección `/preview/<token>/<nombre>` que se abre en una pestaña
+> nueva (o en VLC). Un NZB se lee con 3 conexiones de la cuenta de descarga. No se ofrece
+> para los archivos elegidos en el navegador (están en el equipo del usuario).
+> Tests: rangos y servidor local (`preview.rs`), elemento → archivo (`session.rs`),
+> salto a mitad de un RAR repartido en enlaces de AllDebrid (`standalone.rs`) y flujo web
+> completo (`web/tests.rs`); botón comprobado en la UI con `VITE_MOCK=1`.
+> Probado en VLC real (macOS, 2026-12-19): un vídeo partido en `.001…` servido por
+> `PreviewServer` se reproduce y salta hacia atrás y adelante. Falta con servicios reales.
 
 > **«Subir» en la interfaz web y en la CLI (D45, 2026-12-16)** — **Simulado**:
 > la pestaña Subir aparece en `reborn web`. Puede subir archivos del servidor
@@ -1002,5 +1019,7 @@ real en la app Mac.
   servicios reales (un NZB con RAR 5 cifrado de verdad). Pendientes: RAR comprimido
   (descompresor RAR 5 secuencial), RAR 4 cifrado y magnets que AllDebrid aún prepara.
 - «Subir» desde Telegram: validar con una cuenta real (D44); 7z desde Telegram.
+- Ver antes de subir: probar con AllDebrid, NZB y Telegram reales, el botón dentro de
+  la app de escritorio y la interfaz web desde otro equipo.
 - Renombrador multimedia: validar con claves reales de TMDB/TheTVDB y con las
   instalaciones de la release (macOS, Windows y Linux) que la `libmediainfo` incluida carga.

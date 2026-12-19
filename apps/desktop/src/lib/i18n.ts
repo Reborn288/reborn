@@ -313,6 +313,16 @@ const es = {
     },
     warning: { duplicate_check_unsupported: "No se pudo comprobar si ya existía porque el coordinador no admite la consulta.", duplicate_check_failed: "Falló la comprobación de duplicados.", duplicate_after_upload: "Al terminar se vio que ya estaba en el catálogo; no se ha enviado al coordinador. El NZB y el manifiesto se quedan en tu equipo." },
     state: { queued: "En cola", running: "Subiendo", done: "Subido", failed: "Error", cancelled: "Cancelado", duplicate: "Duplicado", paused: "En pausa" },
+    preview: {
+      button: "Ver antes de subir",
+      opening: "Abriendo la vista previa…",
+      vlc: "Abierto en VLC.", iina: "Abierto en IINA.", mpv: "Abierto en mpv.",
+      default: "Abierto con la aplicación predeterminada. Para ver cualquier formato y poder avanzar, instala VLC.",
+      stream: "También puedes abrir esta dirección en otro reproductor (Archivo → Abrir red): {{url}}",
+      browser: "Abierto en una pestaña nueva. Si el navegador no reproduce este formato, abre esta dirección en VLC (Archivo → Abrir red): {{url}}",
+      unavailable: "Los archivos elegidos en el navegador están en tu equipo: ábrelos allí.",
+      failed: "No se pudo abrir la vista previa: {{error}}",
+    },
     remote: {
       addLink: "Añadir enlace", addNzb: "Añadir NZB",
       linkSource: "Origen del enlace", direct: "Enlace directo",
@@ -803,6 +813,16 @@ const en: typeof es = {
     },
     warning: { duplicate_check_unsupported: "Could not check for duplicates because this coordinator does not support the check.", duplicate_check_failed: "Duplicate check failed.", duplicate_after_upload: "Once finished, it turned out to be in the catalog already, so it was not sent to the coordinator. The NZB and manifest stay on your computer." },
     state: { queued: "Queued", running: "Uploading", done: "Uploaded", failed: "Error", cancelled: "Cancelled", duplicate: "Duplicate", paused: "Paused" },
+    preview: {
+      button: "Watch before uploading",
+      opening: "Opening the preview…",
+      vlc: "Opened in VLC.", iina: "Opened in IINA.", mpv: "Opened in mpv.",
+      default: "Opened with the default app. To watch any format and seek, install VLC.",
+      stream: "You can also open this address in another player (File → Open Network): {{url}}",
+      browser: "Opened in a new tab. If the browser cannot play this format, open this address in VLC (File → Open Network): {{url}}",
+      unavailable: "Files chosen in the browser are on your computer: open them there.",
+      failed: "Could not open the preview: {{error}}",
+    },
     remote: {
       addLink: "Add link", addNzb: "Add NZB",
       linkSource: "Link source", direct: "Direct link",

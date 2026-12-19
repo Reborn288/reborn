@@ -1268,6 +1268,35 @@ async fn remote_hoster_links_are_uploaded_as_one_rar_set() {
         listing.origin.key()
     );
 
+    // watching it before uploading: seeking to the middle reads across volumes
+    let preview = e.ctx.open_preview(&listing.origin, file).await.unwrap();
+    let (start, end) = (150_000u64, 330_000u64);
+    let opened = preview.open_range(start, end).await.unwrap();
+    let mut got = Vec::new();
+    let mut stream = opened.stream;
+    while let Some(chunk) = futures::StreamExt::next(&mut stream).await {
+        got.extend_from_slice(&chunk.unwrap());
+        if opened.start_offset + got.len() as u64 >= end {
+            break;
+        }
+    }
+    let skip = (start - opened.start_offset) as usize;
+    assert_eq!(
+        got[skip..skip + (end - start) as usize],
+        video[start as usize..end as usize]
+    );
+    // the browser of the web interface is not offered
+    let browser = reborn_worker::local_remote::RemoteOrigin::Browser { files: vec![] };
+    assert_eq!(
+        e.ctx
+            .open_preview(&browser, file)
+            .await
+            .err()
+            .unwrap()
+            .to_string(),
+        "preview_unavailable"
+    );
+
     let job = LocalJob {
         title: "Travel".into(),
         files: vec![LocalFile {

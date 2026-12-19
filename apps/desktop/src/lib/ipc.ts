@@ -607,6 +607,10 @@ export const uploads = {
   /** Queues a finished upload again from scratch (new articles, no checkpoints); returns the new id. */
   fresh: (id: string) => call<string>("up_fresh", { id }),
   nzb: (id: string) => call<string | null>("up_nzb", { id }),
+  /** Opens the main video of «Subir» item `id` before uploading it: in VLC
+   * (or the default app) on the desktop, in a new tab in the web interface.
+   * `url` is the stream's address, to open it in another player. */
+  preview: (id: number) => preview(id),
   /** Adds videos from AllDebrid or direct HTTPS files, with optional local download. */
   addLink: (link: string, mode: ScanMode, password?: string, direct = false, allowDownload = false, download?: { id: string; onProgress: (progress: DirectDownloadProgress) => void }) =>
     call<RemoteAddReport>("up_add_link", {
@@ -628,6 +632,27 @@ export const uploads = {
   /** Web interface: an NZB file chosen in the browser. */
   addNzbUpload: (file: File, mode: ScanMode) => addNzbUpload(file, mode),
 };
+
+export interface PreviewReport {
+  /** `vlc`, `iina`, `mpv`, `default` (desktop) or `browser` (web). */
+  player: string;
+  url: string | null;
+}
+
+async function preview(id: number): Promise<PreviewReport> {
+  if (!isWeb()) return call<PreviewReport>("up_preview", { id });
+  // opened before waiting, so the browser does not block it as a popup
+  const tab = window.open("", "_blank");
+  try {
+    const r = await call<{ kind: "stream"; path: string }>("up_preview", { id });
+    const url = new URL(r.path, location.origin).href;
+    if (tab) { tab.opener = null; tab.location.href = url; }
+    return { player: "browser", url };
+  } catch (e) {
+    tab?.close();
+    throw e;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Telegram (src-tauri/src/telegram.rs): the user's own account, linked in

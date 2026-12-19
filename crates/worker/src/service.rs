@@ -378,6 +378,16 @@ impl LocalService {
         ctx.list_disk_archives(paths, password).await.map_err(err)
     }
 
+    /// One file of a remote origin, opened to watch it before uploading.
+    pub async fn open_preview(
+        &self,
+        origin: &crate::local_remote::RemoteOrigin,
+        file: &crate::local_remote::RemoteFileRef,
+    ) -> Res<std::sync::Arc<dyn reborn_providers::ByteSource>> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.open_preview(origin, file).await.map_err(err)
+    }
+
     /// Videos and subtitles of an NZB file on this computer for «Subir».
     pub async fn list_remote_nzb(&self, path: &std::path::Path) -> Res<RemoteListing> {
         let ctx = self.ctx.read().await.clone();

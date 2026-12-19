@@ -63,6 +63,8 @@ const MEMBER_PROBES: usize = 4;
 /// Files looked at under a folder for archives on this computer.
 const MAX_DISK_FILES: usize = 5000;
 const SEVEN_ZIP_DOWNLOAD_REQUIRED: &str = "archive_7z_download_required";
+/// Usenet connections used to watch a file of an NZB before uploading it.
+const PREVIEW_NZB_CONNECTIONS: usize = 3;
 
 /// Where the files of a remote «Subir» upload come from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2003,6 +2005,27 @@ impl WorkerContext {
             skipped: Vec::new(),
             incomplete: Vec::new(),
         }))
+    }
+
+    /// Opens one file of a remote origin to watch it before uploading
+    /// («Subir» preview): the same reading as the upload, a few Usenet
+    /// connections for an NZB. The browser origin is not offered (its
+    /// files are on the computer that asks).
+    pub async fn open_preview(
+        &self,
+        origin: &RemoteOrigin,
+        file: &RemoteFileRef,
+    ) -> Result<Arc<dyn ByteSource>, WorkerError> {
+        if matches!(origin, RemoteOrigin::Browser { .. }) {
+            return Err(WorkerError::Other("preview_unavailable".into()));
+        }
+        let fetch = NzbFetch {
+            connections: PREVIEW_NZB_CONNECTIONS,
+            pipeline: crate::nzb_source::DEFAULT_PIPELINE,
+            split: None,
+        };
+        let sources = self.prepare_remote(origin, &[file], fetch, 2).await?;
+        sources.open(0).await.map_err(WorkerError::Source)
     }
 
     /// Opens the origin of a remote job for the files `wanted`, checking

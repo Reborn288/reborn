@@ -6,6 +6,7 @@
 
 use super::{ApiError, call};
 use reborn_renamer::RenamerState;
+use reborn_renamer::preview::{self, PreviewStreams};
 use reborn_renamer::providers::{Candidate, MediaKind};
 use reborn_renamer::roots::UploadRoots;
 use reborn_renamer::session::ScanMode;
@@ -26,6 +27,8 @@ pub struct WebState {
     pub download: DirectDownload,
     /// Where NZBs sent from the browser are kept (inside the data folder).
     pub nzb_dir: PathBuf,
+    /// Files of the «Subir» list ready to be watched (`/preview/…`).
+    pub previews: Arc<PreviewStreams>,
 }
 
 impl WebState {
@@ -37,6 +40,7 @@ impl WebState {
             service,
             roots,
             download: DirectDownload::default(),
+            previews: Arc::default(),
         }
     }
 }
@@ -158,6 +162,10 @@ struct Start {
 #[derive(Deserialize)]
 struct Id {
     id: String,
+}
+#[derive(Deserialize)]
+struct Item {
+    id: u32,
 }
 #[derive(Deserialize)]
 struct Paused {
@@ -338,6 +346,13 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
             call::<Start, _, _, _>(args, |a| upload::start(app, r, a.ids, a.account)).await
         }
         "up_list" => call::<Empty, _, _, _>(args, |_| upload::list(app)).await,
+        // every file streamed: the server's files are not on this computer
+        "up_preview" => {
+            call::<Item, _, _, _>(args, |a| {
+                preview::prepare(app, r, &st.previews, a.id, false)
+            })
+            .await
+        }
         "up_pause" => call::<Paused, _, _, _>(args, |a| upload::pause(app, a.id, a.paused)).await,
         "up_cancel" => call::<Id, _, _, _>(args, |a| upload::cancel(app, a.id)).await,
         "up_dismiss" => call::<Id, _, _, _>(args, |a| upload::dismiss(app, a.id)).await,

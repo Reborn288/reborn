@@ -412,6 +412,15 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
           resolve(u.submitted ? "submitted" : "failed");
         }, 500));
       }
+      case "up_preview": {
+        const it = (mr("mr_state", {}) as { items: RenameItem[] }).items.find((i) => i.id === a.id);
+        if (!it) throw "item_not_found";
+        if (it.origin === "browser") throw "preview_unavailable";
+        const report = it.origin || it.archive
+          ? { player: "default", url: `http://127.0.0.1:53127/preview/${"7f".repeat(32)}/${it.original.replace(/[^A-Za-z0-9._-]/g, "_")}` }
+          : { player: "vlc", url: null };
+        return new Promise((resolve) => setTimeout(() => resolve(report), it.origin ? 900 : 200));
+      }
       case "up_nzb": return list.some((u) => u.id === a.id) ? "<?xml version=\"1.0\"?><nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\"></nzb>" : null;
       case "up_pause": {
         const u = list.find((x) => x.id === a.id);

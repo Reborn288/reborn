@@ -91,6 +91,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: "good" | "bad" | "info"; text: string } | null>(null);
   const [importWarning, setImportWarning] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState<number | null>(null);
   const [dropBlocked, setDropBlocked] = useState(false);
   const importing = useRef(false);
   const [openId, setOpenId] = useState<number | null>(null);
@@ -543,6 +544,25 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
     });
   }
 
+  /** Opens the main video of `it` to watch it before uploading (VLC or the
+   * default app; a new tab in the web interface). */
+  async function preview(it: RenameItem) {
+    setPreviewing(it.id);
+    setMessage({ tone: "info", text: t("upload.preview.opening") });
+    try {
+      const r = await uploads.preview(it.id);
+      const text = r.player === "browser"
+        ? t("upload.preview.browser", { url: r.url })
+        : [t(`upload.preview.${r.player}`, { defaultValue: t("upload.preview.default") }), r.player === "default" && r.url ? t("upload.preview.stream", { url: r.url }) : ""].filter(Boolean).join(" ");
+      setMessage({ tone: r.player === "default" || r.player === "browser" ? "info" : "good", text });
+    } catch (e) {
+      const raw = errorText(e);
+      setMessage({ tone: "bad", text: raw === "preview_unavailable" ? t("upload.preview.unavailable") : t("upload.preview.failed", { error: problem(raw) ?? raw }) });
+    } finally {
+      setPreviewing(null);
+    }
+  }
+
   // Files or folders dragged from Finder/Explorer use the same path as the picker.
   const [dragging, setDragging] = useState(false);
   const [dropUnavailable, setDropUnavailable] = useState(false);
@@ -910,6 +930,18 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
                   <LanguageInput disabled={!!busy} onSave={(langs) => run("languages", () => api.setLanguages(it.id, langs))} />
                 )}
                 </div>
+                {it.origin !== "browser" && (
+                  <button
+                    type="button"
+                    title={t("upload.preview.button")}
+                    aria-label={`${t("upload.preview.button")}: ${it.original}`}
+                    disabled={previewing !== null}
+                    onClick={() => void preview(it)}
+                    className="mt-0.5 shrink-0 rounded-md p-1.5 text-muted hover:bg-field hover:text-violet-600 disabled:opacity-50 dark:hover:text-violet-300"
+                  >
+                    <Play size={15} className={cx(previewing === it.id && "animate-pulse text-violet-600 dark:text-violet-300")} />
+                  </button>
+                )}
               </li>
             ))}
           </ul>
