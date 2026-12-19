@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window: app commands only, opening the project's GitHub releases and my.telegram.org (Telegram API values), and the file/folder picker of the media renamer",
+  "description": "Main window: app commands only, opening the project's GitHub releases, my.telegram.org (Telegram API values) and the TMDB and IMDb pages of a request, and the file/folder picker of the media renamer",
   "windows": [
     "main"
   ],
@@ -16,6 +16,12 @@
         },
         {
           "url": "https://my.telegram.org/*"
+        },
+        {
+          "url": "https://www.themoviedb.org/*"
+        },
+        {
+          "url": "https://www.imdb.com/title/*"
         }
       ]
     }
