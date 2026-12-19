@@ -405,6 +405,48 @@ async fn session_protects_routes_and_api_commands_use_simulated_services() {
     assert!(saved.coordinator.consent_at.is_some());
     assert_eq!(saved.coordinator.worker_id, None);
 
+    coord.enable_catalog_browse();
+    let nzb = "<?xml version=\"1.0\"?><nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\"/>";
+    let title = serde_json::from_value(json!({
+        "kind": "movie", "tmdb_id": 348, "title": "Alien", "year": 1979,
+        "version_count": 1, "matching_count": 1,
+        "versions": [{
+            "preview": "version-token", "matches": true, "mine": false, "files": 1,
+            "episodes": [], "size_bytes": 100, "published_at": 20,
+            "publication": {
+                "visible_in_api": true, "verified": true,
+                "identification_confirmed": true, "unavailable": false,
+            },
+        }],
+    }))
+    .unwrap();
+    coord.seed_catalog_title(title, vec![(nzb.into(), "Alien/2160p".into())]);
+    let (status, page) = client
+        .command("catalog_browse", json!({"request": {"page": 0}}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let args = json!({"preview": page["titles"][0]["versions"][0]["preview"]});
+    assert_eq!(
+        client
+            .send(
+                Method::POST,
+                "/api/catalog_download_nzb",
+                Some(args.clone()),
+                false
+            )
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let (status, file) = client.command("catalog_download_nzb", args).await;
+    assert_eq!(status, StatusCode::OK, "{file}");
+    assert_eq!(file, json!({"name": "Alien_2160p.nzb", "nzb_xml": nzb}));
+    let (status, error) = client
+        .command("catalog_download_nzb", json!({"preview": "expired"}))
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error["error"], "preview_expired");
+
     // Changing the address keeps the token. Another coordinator does not
     // know it, so it is rejected and the saved address stays as it was.
     let other = coordinator().await;

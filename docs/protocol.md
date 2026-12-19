@@ -147,11 +147,11 @@ archivo para cualquier enlace (antes sólo con `source_id`, es decir, magnets).
   filtro, el rango de años, totales y `complete: false` mientras el
   coordinador indexa versiones antiguas.
 - `POST /catalog-preview` (`{ "preview": token }`) devuelve el NZB
-  (`nzb_xml`) y un nombre para reproducirlo; la app no ofrece descargarlo.
-  `410 preview_expired` si el token caducó o es de otro worker,
-  `404 preview_unavailable` si la versión ya no está, `429 preview_limit`
-  pasadas 120 reproducciones en una hora por worker. El coordinador las
-  registra.
+  (`nzb_xml`) y un nombre. La app usa la misma respuesta para reproducir la
+  versión y para guardar el NZB. Responde `410 preview_expired` si el token
+  caducó o es de otro worker, `404 preview_unavailable` si la versión ya no está
+  y `429 preview_limit` al superar 120 solicitudes por hora y worker. El
+  coordinador registra las solicitudes de ambas acciones.
 - Son de solo lectura y no actualizan `last_seen`. Un `404` sin código de un
   coordinador antiguo indica que la pestaña no está disponible.
 

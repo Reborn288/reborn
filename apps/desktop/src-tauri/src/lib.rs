@@ -299,6 +299,7 @@ pub fn run() {
             catalog::catalog_browse,
             catalog::catalog_facets,
             catalog::catalog_title_versions,
+            catalog::catalog_download_nzb,
             telegram::tg_status,
             telegram::tg_set_api,
             telegram::tg_forget,

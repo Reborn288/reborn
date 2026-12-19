@@ -104,9 +104,8 @@ pub struct PublicationReviewEntry {
 // with its versions (one per NZB). `POST /api/v1/worker/catalog-facets`: the
 // values the filters can take. `POST /api/v1/worker/catalog-title-versions`:
 // the further versions of one title. `POST /api/v1/worker/catalog-preview`:
-// the NZB of one version, only to watch it in the app (never offered as a
-// download). A coordinator without these routes answers 404: the app shows
-// the tab as not available.
+// the NZB of one version, for playback or saving locally. A coordinator without
+// these routes answers 404: the app shows the tab as not available.
 // ---------------------------------------------------------------------------
 
 /// Titles per page of [`CatalogBrowseRequest`].
@@ -313,10 +312,10 @@ pub struct CatalogPreviewRequest {
     pub preview: String,
 }
 
-/// The NZB of a version, to be read only to watch it.
+/// The NZB of a version.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CatalogPreviewResponse {
     pub nzb_xml: String,
-    /// A name for the player (title and quality); not a file name of the NZB.
+    /// Display name supplied by the coordinator, typically the title and quality.
     pub name: String,
 }

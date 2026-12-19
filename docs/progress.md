@@ -13,7 +13,7 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > versiones y «solo mis subidas»; varios órdenes. ▶ reproduce cada versión: el
 > coordinador da su NZB solo con un token de 12 h por worker (máx. 120 por hora y
 > registrado) y la app lo lee con la cuenta de descarga y lo sirve como «Ver antes de
-> subir»; no hay botón para guardar el NZB. Coordinador: facetas precalculadas en
+> subir». Coordinador: facetas precalculadas en
 > `catalog_facets` (relleno en segundo plano por lotes de 500 y triggers para lo nuevo);
 > con una copia de la base real (282k versiones) el relleno tarda 9 s y cada página
 > 0,25–0,3 s. Las previsualizaciones usan ahora las conexiones de la cuenta de descarga
@@ -28,6 +28,12 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > con 2.000+ versiones). Prueba HTTP de extremo a extremo de las cuatro rutas en el
 > coordinador (`tests/api.rs`). **Pendiente**: reproducir una versión real desde la app
 > con la cuenta de descarga del usuario (necesita su sesión: el token está en el llavero).
+
+> **Descarga de NZB desde «Catálogo»** — «Descargar NZB» guarda el índice de la versión
+> seleccionada desde la app o la interfaz web con el mismo token y límite horario
+> que usa «Reproducir». **Simulado** en la interfaz web y en la API local con
+> `coordinator_mock`. Pendiente de distribución y de probar el diálogo Guardar
+> desde la app empaquetada.
 
 > **Ver antes de subir en «Subir» (2026-12-19)** — **Implementado y simulado; sin
 > validar con un reproductor ni servicios reales**: cada elemento de la lista lleva un

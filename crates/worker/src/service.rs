@@ -482,20 +482,43 @@ impl LocalService {
         u64,
         String,
     )> {
-        let response: reborn_protocol::CatalogPreviewResponse = self
-            .uploader_query_within(
-                "catalog-preview",
-                &reborn_protocol::CatalogPreviewRequest {
-                    preview: preview.to_string(),
-                },
-                std::time::Duration::from_secs(60),
-            )
-            .await?
-            .ok_or_else(|| "catalog_unsupported".to_string())?;
+        let response = self.fetch_catalog_nzb(preview).await?;
         let ctx = self.ctx.read().await.clone();
         ctx.open_catalog_preview(&response.nzb_xml, &response.name)
             .await
             .map_err(err)
+    }
+
+    /// Gets the version's NZB and a safe filename for saving it locally.
+    pub async fn download_catalog_nzb(
+        &self,
+        preview: &str,
+    ) -> Res<reborn_protocol::CatalogPreviewResponse> {
+        let mut response = self.fetch_catalog_nzb(preview).await?;
+        let name = reborn_transfer::naming::sanitize_file_name(&response.name);
+        response.name = if name.is_empty() {
+            "reborn.nzb".into()
+        } else if name.to_ascii_lowercase().ends_with(".nzb") {
+            name
+        } else {
+            format!("{name}.nzb")
+        };
+        Ok(response)
+    }
+
+    async fn fetch_catalog_nzb(
+        &self,
+        preview: &str,
+    ) -> Res<reborn_protocol::CatalogPreviewResponse> {
+        self.uploader_query_within(
+            "catalog-preview",
+            &reborn_protocol::CatalogPreviewRequest {
+                preview: preview.to_string(),
+            },
+            std::time::Duration::from_secs(60),
+        )
+        .await?
+        .ok_or_else(|| "catalog_unsupported".to_string())
     }
 
     /// Videos and subtitles of an AllDebrid link for «Subir» (headers read

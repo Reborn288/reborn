@@ -120,17 +120,23 @@ impl MediaProbeInfo {
             (1280, 720, "720p"),
             (960, 720, "720p"),
             (1080, 720, "720p"),
+            // Ultrawide (2.4:1) frames keep their line count: 1728×720 is
+            // 720p, 2592×1080 is 1080p (not 1080p/2160p by width alone).
+            (1728, 720, "720p"),
             (1920, 1080, "1080p"),
             (1440, 1080, "1080p"),
             (1620, 1080, "1080p"),
+            (2592, 1080, "1080p"),
             (1920, 1440, "1440p"),
             (2160, 1440, "1440p"),
             (2560, 1440, "1440p"),
+            (3456, 1440, "1440p"),
             (3840, 2160, "2160p"),
             (3840, 1600, "2160p"),
             (4096, 2160, "2160p"),
             (4096, 1716, "2160p"),
             (3996, 2160, "2160p"),
+            (5184, 2160, "2160p"),
         ];
         for (tw, th, name) in table {
             if w <= blur(*tw) && h <= blur(*th) {
@@ -253,5 +259,41 @@ impl MatchStatus {
             "unidentified" => MatchStatus::Unidentified,
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod video_format_tests {
+    use super::MediaProbeInfo;
+
+    fn format(width: i64, height: i64) -> String {
+        MediaProbeInfo {
+            width,
+            height,
+            ..Default::default()
+        }
+        .video_format()
+    }
+
+    #[test]
+    fn ultrawide_frames_keep_their_line_count() {
+        // "Mothers Baby (La semilla) (2025) [Bluray 720p]": h264 2592×1080.
+        assert_eq!(format(2592, 1080), "1080p");
+        assert_eq!(format(2560, 1080), "1080p");
+        assert_eq!(format(1728, 720), "720p");
+        assert_eq!(format(3440, 1440), "1440p");
+        assert_eq!(format(5120, 2160), "2160p");
+    }
+
+    #[test]
+    fn standard_frames_are_unchanged() {
+        assert_eq!(format(1280, 720), "720p");
+        assert_eq!(format(1280, 536), "720p");
+        assert_eq!(format(1920, 1080), "1080p");
+        assert_eq!(format(1920, 800), "1080p");
+        assert_eq!(format(2560, 1440), "1440p");
+        assert_eq!(format(3840, 1600), "2160p");
+        assert_eq!(format(3840, 2160), "2160p");
+        assert_eq!(format(7680, 4320), "4320p");
     }
 }
