@@ -11,6 +11,16 @@
 //! * any complete MP4 (`ftyp` … `moov`) that ends before the file does and is
 //!   followed only by zeros. Real media is never padded with zeros after a
 //!   finished container, so this also catches other adverts of the same kind.
+//!
+//! Since about 2026-12-06 AllDebrid also sends a second kind (826 posted by
+//! 2026-12-19): a Matroska file whose header claims the length of the real
+//! film and whose body is a 10-second advert cluster repeated up to the
+//! announced size, with no zeros at all. Its header is unlike any real
+//! release: the segment starts straight with `Info` (no `SeekHead`), muxing
+//! and writing app are both `mkv` padded with spaces, there is no title, and
+//! the first cluster starts within the first few KiB. [`detect`] rejects
+//! that exact layout; a real `mkv`-muxed release (seen from some groups)
+//! carries a `SeekHead` and fails the first test.
 
 use sha2::{Digest, Sha256};
 
@@ -83,6 +93,9 @@ pub fn detect(head: &[u8], file_size: u64, known: &[(usize, &str)]) -> Option<St
             ));
         }
     }
+    if let Some(why) = looped_mkv_advert(head) {
+        return Some(why);
+    }
     let end = complete_mp4_end(head)?;
     let tail = &head[end..];
     let padded = end as u64 != file_size
@@ -140,6 +153,124 @@ fn complete_mp4_end(head: &[u8]) -> Option<usize> {
         pos = end as usize;
     }
     (!first && saw_moov).then_some(pos)
+}
+
+/// Matroska element ids used below.
+const EBML: u32 = 0x1A45_DFA3;
+const SEGMENT: u32 = 0x1853_8067;
+const INFO: u32 = 0x1549_A966;
+const TRACKS: u32 = 0x1654_AE6B;
+const CLUSTER: u32 = 0x1F43_B675;
+const MUXING_APP: u32 = 0x4D80;
+const WRITING_APP: u32 = 0x5741;
+const TITLE: u32 = 0x7BA9;
+const DOC_TYPE: u32 = 0x4282;
+const VOID: u32 = 0xEC;
+/// The advert's first cluster starts at about 0x1D0; real files that start
+/// clusters this early also carry a `SeekHead`, which already rules them out.
+const MAX_FIRST_CLUSTER: usize = 4096;
+
+/// The looped Matroska advert described in the module docs, or `None`.
+fn looped_mkv_advert(head: &[u8]) -> Option<String> {
+    let (id, ebml_body, ebml_end) = element(head, 0)?;
+    if id != EBML {
+        return None;
+    }
+    let doc_type = children(&head[ebml_body..ebml_end])
+        .find(|(id, _)| *id == DOC_TYPE)
+        .map(|(_, v)| v)?;
+    if doc_type != b"matroska" {
+        return None;
+    }
+    // The segment's size may be "unknown" or past the head: only its header
+    // matters here.
+    let (id, pos) = element_header(head, ebml_end)?;
+    if id != SEGMENT {
+        return None;
+    }
+    let (id, info_body, info_end) = element(head, pos)?;
+    if id != INFO {
+        return None;
+    }
+    let mut muxing = None;
+    let mut writing = None;
+    for (id, value) in children(&head[info_body..info_end]) {
+        match id {
+            MUXING_APP => muxing = Some(value),
+            WRITING_APP => writing = Some(value),
+            TITLE => return None,
+            _ => {}
+        }
+    }
+    let is_mkv = |v: Option<&[u8]>| v.is_some_and(|v| v.trim_ascii_end() == b"mkv" && v.len() > 3);
+    if !is_mkv(muxing) || !is_mkv(writing) {
+        return None;
+    }
+    let (id, _, tracks_end) = element(head, info_end)?;
+    if id != TRACKS {
+        return None;
+    }
+    // Padding (`Void`) may sit between the tracks and the first cluster.
+    let mut pos = tracks_end;
+    let id = loop {
+        if pos > MAX_FIRST_CLUSTER {
+            return None;
+        }
+        match element(head, pos) {
+            Some((VOID, _, end)) => pos = end,
+            _ => break element_header(head, pos)?.0,
+        }
+    };
+    (id == CLUSTER).then(|| {
+        "ALLDEBRID_AD: the download is the debrid advert looped in a Matroska file, not the file"
+            .to_string()
+    })
+}
+
+/// EBML variable-length integer at `pos`: (value, length). `marker` keeps the
+/// length bits, as element ids do.
+fn vint(b: &[u8], pos: usize, marker: bool) -> Option<(u64, usize)> {
+    let first = *b.get(pos)?;
+    let len = first.leading_zeros() as usize + 1;
+    if len > 8 || pos + len > b.len() {
+        return None;
+    }
+    let mut v = if marker {
+        first as u64
+    } else {
+        (first as u64) & (0xFF >> len)
+    };
+    for &x in &b[pos + 1..pos + len] {
+        v = (v << 8) | x as u64;
+    }
+    Some((v, len))
+}
+
+/// Id of the element at `pos` and where its body starts.
+fn element_header(b: &[u8], pos: usize) -> Option<(u32, usize)> {
+    let (id, il) = vint(b, pos, true)?;
+    let (_, sl) = vint(b, pos + il, false)?;
+    Some((u32::try_from(id).ok()?, pos + il + sl))
+}
+
+/// Element at `pos` that ends inside `b`: (id, body start, end).
+fn element(b: &[u8], pos: usize) -> Option<(u32, usize, usize)> {
+    let (id, il) = vint(b, pos, true)?;
+    let (size, sl) = vint(b, pos + il, false)?;
+    let body = pos + il + sl;
+    let end = body.checked_add(usize::try_from(size).ok()?)?;
+    (end <= b.len()).then_some((u32::try_from(id).ok()?, body, end))
+}
+
+/// Direct children of a master element's body, as (id, body), stopping at
+/// the first one that does not fit.
+fn children(body: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
+    let mut pos = 0;
+    std::iter::from_fn(move || {
+        let (id, start, end) = element(body, pos)?;
+        pos = end;
+        Some((id, &body[start..end]))
+    })
 }
 
 fn is_zero(b: &[u8]) -> bool {
@@ -220,6 +351,61 @@ mod tests {
         assert!(detect(&vec![0u8; HEAD_BYTES], 5_000_000_000, KNOWN_ADS).is_none());
         // Too few bytes to tell.
         assert!(detect(&ad[..1000], 5_000_000_000, KNOWN_ADS).is_none());
+    }
+
+    /// First 0x1D8 bytes of a real looped advert (posted 2026-12-19 as
+    /// «En el corazón de la bestia»), with its first cluster header.
+    const LOOPED_HEAD: &str = concat!(
+        "1a45dfa3a34286810142f7810142f2810442f381084282886d6174726f736b61",
+        "428781044285810218538067010000019b10514c1549a966c32ad7b1830f4240",
+        "4d808c6d6b7620202020202020202057418c6d6b7620202020202020202073a4",
+        "90763f264bab021d47031b8fc62f5ecd1a4489884157f4d0000000001654ae6b",
+        "40a7aeedd7810173c5889b91125fc09e54229c810022b59c83756e64868f565f",
+        "4d504547342f49534f2f41564383810123e38384027bc86b63a2ac0164001fff",
+        "e1001b6764001facd9405005ba6a021a0c800000030080015f90078c18cb0100",
+        "0668ebe08cb22ce088b0820500ba8202d0aeb6d7810273c588dd2ad3adf85964",
+        "789c810022b59c83756e648685415f41414383810263a2821190e18db58840e7",
+        "7000000000009f8102ec01000000000000a5",
+    );
+
+    fn looped_advert(size: usize) -> Vec<u8> {
+        let mut v = data_encoding::HEXLOWER
+            .decode(LOOPED_HEAD.as_bytes())
+            .unwrap();
+        // The rest of the Void, then the cluster at 0x1D7 and its data.
+        v.resize(0x1D7, 0);
+        v.extend_from_slice(&[0x1F, 0x43, 0xB6, 0x75, 0x01, 0, 0, 0, 0, 0x57, 0x79, 0x3A]);
+        v.extend((0..size.saturating_sub(v.len())).map(|i| (i * 7 + 3) as u8));
+        v
+    }
+
+    #[test]
+    fn looped_matroska_advert_is_rejected() {
+        let file = looped_advert(HEAD_BYTES);
+        let why = detect(&file, 6_896_505_216, KNOWN_ADS).unwrap();
+        assert!(why.starts_with("ALLDEBRID_AD"), "{why}");
+    }
+
+    #[test]
+    fn real_mkv_muxed_releases_pass() {
+        let ad = looped_advert(HEAD_BYTES);
+        // A release from a group that also writes `mkv` as the muxing app,
+        // but with a SeekHead before Info: here the Info id is changed into
+        // a SeekHead, as in theirs.
+        let mut seek = ad.clone();
+        let i = seek
+            .windows(4)
+            .position(|w| w == [0x15, 0x49, 0xA9, 0x66])
+            .unwrap();
+        seek[i..i + 4].copy_from_slice(&[0x11, 0x4D, 0x9B, 0x74]);
+        assert!(detect(&seek, 6_896_505_216, KNOWN_ADS).is_none());
+        // A different muxing app.
+        let mut lavf = ad.clone();
+        let i = lavf.windows(3).position(|w| w == b"mkv").unwrap();
+        lavf[i..i + 3].copy_from_slice(b"Lav");
+        assert!(detect(&lavf, 6_896_505_216, KNOWN_ADS).is_none());
+        // Too few bytes to read the header.
+        assert!(detect(&ad[..64], 6_896_505_216, KNOWN_ADS).is_none());
     }
 
     #[test]

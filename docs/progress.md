@@ -313,6 +313,22 @@ real en la app Mac.
 > (por la ficha técnica) y purga una vez los ya publicados
 > (Reborn288/reborn-coordinator, rama `fix/reject-debrid-adverts`).
 
+> **Anuncio de AllDebrid en bucle dentro de un MKV (2026-12-19)** —
+> **Simulado** (cabeceras reales de 6 anuncios y de releases reales bajadas
+> de Usenet; sin enlace real que lo provoque a demanda): la variante que no
+> cogía el filtro anterior es un MKV 1280×720 h264 + un AAC 2.0 sin idioma
+> cuya cabecera dice durar lo que la peli real y cuyo cuerpo repite un bloque
+> de 10 s del anuncio hasta el tamaño anunciado, sin ceros. Estaban publicados
+> 826 (376 pelis y 450 capítulos, de 1fichier, de 45 workers, desde el 6 de
+> diciembre), comprobados uno a uno leyendo su primer artículo; se retiraron a
+> mano el 2026-12-19. `ad_guard` lo reconoce en los primeros 256 KiB por su
+> estructura: el segmento empieza directamente con `Info` (sin `SeekHead`),
+> MuxingApp y WritingApp son `mkv` con espacios, no hay título y el primer
+> `Cluster` empieza en los primeros 4 KiB. La firma `mkv` sola no basta: hay
+> releases reales (wolfmax4k y otras) que la llevan con `SeekHead` y título.
+> El coordinador rechaza lo que mandan los workers antiguos por la ficha
+> técnica (Reborn288/reborn-coordinator, rama `fix/looped-mkv-advert`).
+
 > **Reanudar tras reiniciar (2026-12-06)** — **Simulado**: una parada limpia
 > ya no devuelve el trabajo a la cola; al volver, el coordinador re-emite la
 > asignación activa más antigua del worker con un token nuevo (el viejo queda
