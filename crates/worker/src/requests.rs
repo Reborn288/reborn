@@ -207,9 +207,20 @@ pub struct EpisodeName {
     pub air_date: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-struct EpisodeList {
-    episodes: Vec<EpisodeName>,
+/// A season's episodes, and which of them Reborn has (`None` when the site
+/// cannot tell, or is older than this field).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SeasonEpisodes {
+    pub episodes: Vec<EpisodeName>,
+    #[serde(default)]
+    pub have: Option<Vec<u32>>,
+}
+
+/// An episode by season and number.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SeasonEpisode {
+    pub season: u32,
+    pub episode: u32,
 }
 
 /// What a change of several requests did.
@@ -434,27 +445,42 @@ impl RequestsClient {
             .ok_or_else(|| RequestsError::Http("empty answer".into()))
     }
 
-    /// The names of a season's episodes.
+    /// A season's episodes (names from TMDB) and which Reborn has.
     pub async fn episodes(
         &self,
         tmdb_id: u64,
         season: u32,
-    ) -> Result<Vec<EpisodeName>, RequestsError> {
+    ) -> Result<SeasonEpisodes, RequestsError> {
         let url = self.url(&format!("api/tv/{tmdb_id}/season/{season}"))?;
-        let list: EpisodeList = self
-            .send(self.http.get(url))
+        self.send(self.http.get(url))
             .await?
-            .ok_or_else(|| RequestsError::Http("empty answer".into()))?;
-        Ok(list.episodes)
+            .ok_or_else(|| RequestsError::Http("empty answer".into()))
     }
 
-    /// Changes several requests at once (`in_progress`, `pending` or `done`).
+    /// Changes several requests at once (`in_progress`, `pending` or `done`),
+    /// and single `episodes` of series `tmdb_id` asked for whole (the site
+    /// makes each its own request first).
     pub async fn set_status_many(
         &self,
         ids: &[u64],
         status: &str,
+        tmdb_id: Option<u64>,
+        episodes: &[SeasonEpisode],
     ) -> Result<BulkOutcome, RequestsError> {
         let mut out = BulkOutcome::default();
+        if let Some(tmdb_id) = tmdb_id {
+            for chunk in episodes.chunks(BULK_MAX) {
+                let req =
+                    self.http
+                        .post(self.url("api/requests/status")?)
+                        .json(&serde_json::json!({
+                            "ids": [], "status": status, "tmdb_id": tmdb_id, "episodes": chunk,
+                        }));
+                let r: BulkOutcome = self.send(req).await?.unwrap_or_default();
+                out.changed.extend(r.changed);
+                out.skipped.extend(r.skipped);
+            }
+        }
         for chunk in ids.chunks(BULK_MAX) {
             let req = self
                 .http
@@ -587,6 +613,29 @@ mod tests {
         }))
         .unwrap();
         assert!(none.info.is_none());
+    }
+
+    #[test]
+    fn reads_a_season_with_what_reborn_has() {
+        let now: SeasonEpisodes = serde_json::from_value(serde_json::json!({
+            "episodes": [{ "episode": 1, "name": "Uno", "air_date": null }, { "episode": 2, "name": null }],
+            "have": [2]
+        }))
+        .unwrap();
+        assert_eq!(now.episodes.len(), 2);
+        assert_eq!(now.have, Some(vec![2]));
+        // a site from before «have», or one that cannot ask Reborn
+        let old: SeasonEpisodes =
+            serde_json::from_value(serde_json::json!({ "episodes": [], "have": null })).unwrap();
+        assert_eq!(old.have, None);
+        assert_eq!(
+            serde_json::to_value(SeasonEpisode {
+                season: 1,
+                episode: 2
+            })
+            .unwrap(),
+            serde_json::json!({ "season": 1, "episode": 2 })
+        );
     }
 
     #[test]

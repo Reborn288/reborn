@@ -287,6 +287,8 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
   const [detail, setDetail] = useState<TitleDetail | null>(null);
   const [failed, setFailed] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  // ticked episodes with no request of their own yet ("season:episode"), covered by a whole request
+  const [selectedEps, setSelectedEps] = useState<Set<string>>(new Set());
   const [showClosed, setShowClosed] = useState(false);
   const [busy, setBusy] = useState<Action | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -315,8 +317,12 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
     for (const r of rows) if (r.note) n.set(r.note, (n.get(r.note) ?? 0) + 1);
     return rows.length > 1 ? [...n].sort((a, b) => b[1] - a[1])[0]?.[0] : undefined;
   }, [rows]);
-  const seasons = [...new Set(rows.filter((r) => r.season !== null).map((r) => r.season!))].sort((a, b) => (a === 0 ? 1 : b === 0 ? -1 : a - b));
+  // a whole series asked for: every season shows, so a few episodes can be picked
+  const wholeSeries = group.type === "series" && (detail?.requests ?? group.requests).some((r) => r.season === null && OPEN.has(r.status));
+  const fromSheet = wholeSeries ? (detail?.info?.seasons ?? []).filter((s) => s.season > 0 && s.episodes > 0).map((s) => s.season) : [];
+  const seasons = [...new Set([...rows.filter((r) => r.season !== null).map((r) => r.season!), ...fromSheet])].sort((a, b) => (a === 0 ? 1 : b === 0 ? -1 : a - b));
   const picked = rows.filter((r) => selected.has(r.id));
+  const pickedCount = picked.length + selectedEps.size;
 
   const toggle = (ids: number[], on: boolean) =>
     setSelected((s) => {
@@ -324,14 +330,29 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
       for (const id of ids) on ? n.add(id) : n.delete(id);
       return n;
     });
+  const toggleEps = (keys: string[], on: boolean) =>
+    setSelectedEps((s) => {
+      const n = new Set(s);
+      for (const k of keys) on ? n.add(k) : n.delete(k);
+      return n;
+    });
 
   async function act(status: Action) {
     const ids = picked.filter((r) => r.status !== status && (status !== "pending" || r.mine)).map((r) => r.id);
-    if (ids.length === 0) return;
+    // episodes with no request of their own are pending: taking or finishing them makes their request
+    const episodes =
+      status === "pending"
+        ? []
+        : [...selectedEps].map((k) => {
+            const [season, episode] = k.split(":").map(Number);
+            return { season: season!, episode: episode! };
+          });
+    if (ids.length === 0 && episodes.length === 0) return;
     setBusy(status);
     try {
-      const r = await requests.setStatusMany(ids, status);
+      const r = await requests.setStatusMany(ids, status, episodes.length ? { tmdbId: group.tmdb_id, episodes } : undefined);
       setSelected(new Set());
+      setSelectedEps(new Set());
       setMessage(r.skipped.length ? t("requests.bulkSkipped", { changed: r.changed.length, skipped: r.skipped.length }) : null);
       await reload();
       onChanged();
@@ -373,7 +394,7 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
               {rows
                 .filter((r) => r.season === null)
                 .map((r) => (
-                  <RequestLine key={r.id} r={r} label={group.type === "movie" ? t("requests.film") : t("requests.whole")} commonNote={commonNote} selected={selected.has(r.id)} onSelect={(on) => toggle([r.id], on)} />
+                  <RequestLine key={r.id} r={r} label={group.type === "movie" ? t("requests.film") : t("requests.whole")} sub={group.type === "movie" ? null : t("requests.wholeHint")} commonNote={commonNote} selected={selected.has(r.id)} onSelect={(on) => toggle([r.id], on)} />
                 ))}
             </ul>
           )}
@@ -390,6 +411,9 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
               commonNote={commonNote}
               selected={selected}
               toggle={toggle}
+              wholeSeries={wholeSeries}
+              selectedEps={selectedEps}
+              toggleEps={toggleEps}
             />
           ))}
         </div>
@@ -397,10 +421,10 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
 
       {message && <Notice tone="warn">{message}</Notice>}
 
-      {picked.length > 0 && (
+      {pickedCount > 0 && (
         <div className="sticky bottom-0 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-card px-3 py-2 shadow-card">
-          <span className="flex-1 text-[13px] font-medium">{t("requests.selected", { count: picked.length })}</span>
-          {picked.some((r) => r.status !== "in_progress") && (
+          <span className="flex-1 text-[13px] font-medium">{t("requests.selected", { count: pickedCount })}</span>
+          {(selectedEps.size > 0 || picked.some((r) => r.status !== "in_progress")) && (
             <Button variant="secondary" className="h-8 px-3 text-xs" icon={<Hand size={14} />} loading={busy === "in_progress"} disabled={busy !== null} onClick={() => act("in_progress")}>
               {t("requests.take")}
             </Button>
@@ -413,7 +437,7 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
           <Button variant="secondary" className="h-8 px-3 text-xs" icon={<ListChecks size={14} />} loading={busy === "done"} disabled={busy !== null} onClick={() => act("done")}>
             {t("requests.markDone")}
           </Button>
-          <Button variant="ghost" className="h-8 px-3 text-xs" disabled={busy !== null} onClick={() => setSelected(new Set())}>
+          <Button variant="ghost" className="h-8 px-3 text-xs" disabled={busy !== null} onClick={() => (setSelected(new Set()), setSelectedEps(new Set()))}>
             {t("requests.clearSelection")}
           </Button>
         </div>
@@ -487,6 +511,9 @@ function SeasonBlock({
   commonNote,
   selected,
   toggle,
+  wholeSeries,
+  selectedEps,
+  toggleEps,
 }: {
   tmdbId: number;
   season: number;
@@ -498,13 +525,25 @@ function SeasonBlock({
   commonNote: string | undefined;
   selected: Set<number>;
   toggle: (ids: number[], on: boolean) => void;
+  wholeSeries: boolean;
+  selectedEps: Set<string>;
+  toggleEps: (keys: string[], on: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(startOpen);
   const [names, setNames] = useState<Map<number, EpisodeName> | null>(null);
+  const [have, setHave] = useState<Set<number> | null>(null);
+  // the season was ticked before its episodes were known: tick them once they are
+  const [tickWhenLoaded, setTickWhenLoaded] = useState(false);
   const editable = rows.filter(changeable);
-  const n = editable.filter((r) => selected.has(r.id)).length;
   const eps = rows.filter((r) => r.episode !== null);
+  // asked for whole (the season or the series): every episode can be picked
+  const coverWhole = rows.some((r) => r.episode === null && OPEN.has(r.status)) ? t("requests.askedWholeSeason") : wholeSeries ? t("requests.askedWhole") : null;
+  const byEp = new Set(eps.map((r) => r.episode!));
+  const virtual = coverWhole && names ? [...names.keys()].filter((e) => !byEp.has(e)).sort((a, b) => a - b) : [];
+  const free = virtual.filter((e) => !have?.has(e)).map((e) => `${season}:${e}`);
+  const n = editable.filter((r) => selected.has(r.id)).length + free.filter((k) => selectedEps.has(k)).length;
+  const all = editable.length + free.length;
   const counts = new Map<RequestItem["status"], number>();
   for (const r of rows) counts.set(r.status, (counts.get(r.status) ?? 0) + 1);
 
@@ -513,27 +552,44 @@ function SeasonBlock({
     let gone = false;
     requests
       .episodes(tmdbId, season)
-      .then((list) => !gone && setNames(new Map(list.map((e) => [e.episode, e]))))
+      .then((list) => {
+        if (gone) return;
+        setNames(new Map(list.episodes.map((e) => [e.episode, e])));
+        setHave(list.have ? new Set(list.have) : null);
+        if (tickWhenLoaded && coverWhole) {
+          const got = new Set(list.have ?? []);
+          toggleEps(list.episodes.filter((e) => !byEp.has(e.episode) && !got.has(e.episode)).map((e) => `${season}:${e.episode}`), true);
+          setTickWhenLoaded(false);
+        }
+      })
       .catch(() => {});
     return () => {
       gone = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, hasSheet, names, tmdbId, season]);
 
   const label = seasonLabel(season, t);
   return (
     <div className="rounded-xl border border-line bg-card">
       <div className="flex flex-wrap items-center gap-2 px-3 py-2">
-        {editable.length > 0 && (
+        {(editable.length > 0 || coverWhole) && (
           <input
             type="checkbox"
             className="h-4 w-4 accent-violet-600"
             aria-label={label}
-            checked={n > 0 && n === editable.length}
+            checked={n > 0 && n === all}
             ref={(el) => {
-              if (el) el.indeterminate = n > 0 && n < editable.length;
+              if (el) el.indeterminate = n > 0 && n < all;
             }}
-            onChange={(e) => toggle(editable.map((r) => r.id), e.target.checked)}
+            onChange={(e) => {
+              toggle(editable.map((r) => r.id), e.target.checked);
+              toggleEps(free, e.target.checked);
+              if (coverWhole && !names && hasSheet) {
+                setTickWhenLoaded(e.target.checked);
+                setOpen(true);
+              }
+            }}
           />
         )}
         <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left">
@@ -543,9 +599,11 @@ function SeasonBlock({
             {name && name !== label ? <span className="font-normal text-muted"> · {name}</span> : null}
           </span>
           <span className="text-[12px] text-muted">
-            {[rows.some((r) => r.episode === null) ? t("requests.wholeSeason").toLowerCase() : null, eps.length ? (total ? t("requests.seasonCount", { n: eps.length, total }) : t("requests.episodes", { count: eps.length })) : null]
-              .filter(Boolean)
-              .join(" + ")}
+            {coverWhole
+              ? [coverWhole, total ? t("requests.episodesTotal", { n: total }) : null, have?.size ? t("requests.inRebornCount", { n: have.size }) : null].filter(Boolean).join(" · ")
+              : [rows.some((r) => r.episode === null) ? t("requests.wholeSeason").toLowerCase() : null, eps.length ? (total ? t("requests.seasonCount", { n: eps.length, total }) : t("requests.episodes", { count: eps.length })) : null]
+                  .filter(Boolean)
+                  .join(" + ")}
           </span>
           <span className="flex-1" />
           {[...counts].map(([s, c]) => (
@@ -555,23 +613,43 @@ function SeasonBlock({
       </div>
       {open && (
         <ul className="divide-y divide-line border-t border-line">
-          {rows.map((r) => {
-            const e = r.episode !== null ? names?.get(r.episode) : undefined;
-            return (
-              <RequestLine
-                key={r.id}
-                r={r}
-                label={r.episode === null ? t("requests.wholeSeason") : t("requests.episode", { s: season, e: r.episode })}
-                sub={e?.name ?? null}
-                commonNote={commonNote}
-                selected={selected.has(r.id)}
-                onSelect={(on) => toggle([r.id], on)}
-              />
-            );
-          })}
+          {rows
+            .filter((r) => r.episode === null)
+            .map((r) => (
+              <RequestLine key={r.id} r={r} label={t("requests.wholeSeason")} commonNote={commonNote} selected={selected.has(r.id)} onSelect={(on) => toggle([r.id], on)} />
+            ))}
+          {coverWhole && !names && <li className="px-3 py-2 text-[12px] text-muted">{hasSheet ? t("requests.loadingEpisodes") : t("requests.noEpisodeList")}</li>}
+          {[...eps.map((r) => [r.episode!, r] as const), ...virtual.map((e) => [e, null] as const)]
+            .sort((a, b) => a[0] - b[0])
+            .map(([e, r]) => {
+              const label = t("requests.episode", { s: season, e });
+              const sub = names?.get(e)?.name ?? null;
+              if (r) return <RequestLine key={r.id} r={r} label={label} sub={sub} commonNote={commonNote} selected={selected.has(r.id)} onSelect={(on) => toggle([r.id], on)} />;
+              const inReborn = !!have?.has(e);
+              const key = `${season}:${e}`;
+              return <WholeEpisodeLine key={key} label={label} sub={sub} inReborn={inReborn} selected={selectedEps.has(key)} onSelect={(on) => toggleEps([key], on)} />;
+            })}
         </ul>
       )}
     </div>
+  );
+}
+
+/** An episode of a series (or season) asked for whole, with no request of its own yet. */
+function WholeEpisodeLine({ label, sub, inReborn, selected, onSelect }: { label: string; sub: string | null; inReborn: boolean; selected: boolean; onSelect: (on: boolean) => void }) {
+  const { t } = useTranslation();
+  return (
+    <li className={cx("flex items-center gap-3 px-3 py-2", inReborn && "opacity-60")}>
+      <input type="checkbox" className="h-4 w-4 accent-violet-600 disabled:opacity-30" aria-label={label} disabled={inReborn} checked={selected && !inReborn} onChange={(e) => onSelect(e.target.checked)} />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[13px]">
+          <span className="font-medium">{label}</span>
+          {sub ? <span className="text-muted"> · {sub}</span> : null}
+        </div>
+        {inReborn && <div className="truncate text-[11px] text-muted">{t("requests.alreadyInReborn")}</div>}
+      </div>
+      <StatusChip status={inReborn ? "done" : "pending"} text={inReborn ? t("requests.inReborn") : undefined} />
+    </li>
   );
 }
 

@@ -3,7 +3,7 @@
 //! are reported by the worker on their own.
 
 use reborn_worker::requests::{
-    BulkOutcome, EpisodeName, RequestPage, RequestQuery, RequestsMe, TitleDetail, TitlePage,
+    BulkOutcome, RequestPage, SeasonEpisode, SeasonEpisodes, RequestQuery, RequestsMe, TitleDetail, TitlePage,
     TitleQuery,
 };
 use reborn_worker::service::{LocalService, Res};
@@ -45,16 +45,20 @@ pub async fn rq_episodes(
     app: State<'_, Arc<LocalService>>,
     tmdb_id: u64,
     season: u32,
-) -> Res<Vec<EpisodeName>> {
+) -> Res<SeasonEpisodes> {
     app.requests_episodes(tmdb_id, season).await
 }
 
-/// Several at once: `in_progress` (take them), `pending` (let them go) or `done`.
+/// Several at once: `in_progress` (take them), `pending` (let them go) or `done`;
+/// `episodes` are single episodes of series `tmdb_id` asked for whole.
 #[tauri::command]
 pub async fn rq_set_status_many(
     app: State<'_, Arc<LocalService>>,
     ids: Vec<u64>,
     status: String,
+    tmdb_id: Option<u64>,
+    episodes: Option<Vec<SeasonEpisode>>,
 ) -> Res<BulkOutcome> {
-    app.requests_set_status_many(ids, &status).await
+    app.requests_set_status_many(ids, &status, tmdb_id, episodes.unwrap_or_default())
+        .await
 }

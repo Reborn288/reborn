@@ -876,6 +876,12 @@ export interface TitleSheet {
   seasons: { season: number; name: string | null; episodes: number; air_date?: string | null }[];
 }
 export type TitleDetail = TitleGroup & { info: TitleSheet | null };
+/** A season's episodes, and which of them Reborn has (null: it cannot tell). */
+export interface SeasonEpisodes {
+  episodes: EpisodeName[];
+  have: number[] | null;
+}
+
 export interface EpisodeName {
   episode: number;
   name: string | null;
@@ -885,8 +891,10 @@ export const requests = {
   me: () => call<{ label: string; uploader: boolean }>("rq_me"),
   titles: (query: TitleQuery) => call<{ total: number; items: TitleGroup[] }>("rq_titles", { query: { offset: 0, ...query } }),
   title: (kind: "movie" | "series", tmdbId: number) => call<TitleDetail>("rq_title", { kind, tmdbId }),
-  episodes: (tmdbId: number, season: number) => call<EpisodeName[]>("rq_episodes", { tmdbId, season }),
-  setStatusMany: (ids: number[], status: "in_progress" | "pending" | "done") => call<{ changed: number[]; skipped: number[] }>("rq_set_status_many", { ids, status }),
+  episodes: (tmdbId: number, season: number) => call<SeasonEpisodes>("rq_episodes", { tmdbId, season }),
+  /** `episodes`: single episodes of series `tmdbId` asked for whole (each becomes its own request). */
+  setStatusMany: (ids: number[], status: "in_progress" | "pending" | "done", whole?: { tmdbId: number; episodes: { season: number; episode: number }[] }) =>
+    call<{ changed: number[]; skipped: number[] }>("rq_set_status_many", { ids, status, tmdbId: whole?.tmdbId ?? null, episodes: whole?.episodes ?? null }),
   list: (query: RequestQuery) => call<{ total: number; items: RequestItem[] }>("rq_list", { query: { tmdb: [], offset: 0, ...query } }),
   setStatus: (id: number, status: "in_progress" | "pending" | "done") => call<null>("rq_set_status", { id, status }),
 };

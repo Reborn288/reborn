@@ -650,11 +650,28 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
       if (!rs.length) throw "requests_not_found";
       return structuredClone({ type: rs[0]!.type, tmdb_id: rs[0]!.tmdb_id, title: rs[0]!.title, year: rs[0]!.year, poster: null, votes: rs.reduce((n, r) => n + r.votes, 0), requests: rs, info: requestsSheet(String(a.kind), Number(a.tmdbId)) });
     }
-    case "rq_episodes":
-      return Array.from({ length: 70 }, (_, i) => ({ episode: i + 1, name: `Episodio ${i + 1} de la temporada ${a.season}`, air_date: null }));
+    case "rq_episodes": {
+      const n = Number(a.tmdbId) === 65733 ? 24 : 70;
+      return {
+        episodes: Array.from({ length: n }, (_, i) => ({ episode: i + 1, name: `Episodio ${i + 1} de la temporada ${a.season}`, air_date: null })),
+        have: Number(a.tmdbId) === 65733 ? [1, 2, 3] : null,
+      };
+    }
     case "rq_set_status_many": {
       const out = { changed: [] as number[], skipped: [] as number[] };
-      for (const id of a.ids as number[]) {
+      // single episodes of a series asked for whole become their own request
+      const ids = [...(a.ids as number[])];
+      for (const x of (a.episodes as { season: number; episode: number }[] | undefined) ?? []) {
+        const whole = st.items.find((w) => w.type === "series" && w.tmdb_id === a.tmdbId && w.episode === null && (w.season === null || w.season === x.season) && w.status !== "done");
+        if (!whole) continue;
+        let one = st.items.find((w) => w.type === "series" && w.tmdb_id === a.tmdbId && w.season === x.season && w.episode === x.episode);
+        if (!one) {
+          one = { ...whole, id: Math.max(...st.items.map((w) => w.id)) + 1, season: x.season, episode: x.episode, votes: 0, status: "pending", handled_by: null, mine: false };
+          st.items.push(one);
+        }
+        ids.push(one.id);
+      }
+      for (const id of ids) {
         const r = st.items.find((x) => x.id === id);
         if (!r || (r.status === "in_progress" && !r.mine)) {
           out.skipped.push(id);
@@ -698,6 +715,8 @@ const requestsState = (() => {
       ...[1, 2, 3, 7, 8].map((e, i) => r(20 + i, "series", 82, "Animaniacs", 1993, 0, { season: 1, episode: 50 + e, source: "Moria", note: "Enlace de Moria caído" })),
       ...[4, 5].map((e, i) => r(30 + i, "series", 82, "Animaniacs", 1993, 0, { season: 2, episode: e, source: "Moria", note: "Enlace de Moria caído", ...(i === 0 ? { status: "in_progress" as const, handled_by: "kiko88" } : {}) })),
       r(40, "series", 82, "Animaniacs", 1993, 0, { season: 3, episode: 1, source: "Moria", note: "El enlace de Moria es el mismo fichero que Reborn tiene como serie TMDB 4 T1E1: revisar" }),
+      // a series asked for whole: every episode can be picked
+      r(50, "series", 65733, "Doraemon, el gato cósmico", 2005, 10),
     ],
   };
 })();
@@ -705,6 +724,8 @@ const requestsState = (() => {
 const requestsSheet = (type: string, id: number) =>
   id === 82
     ? { title: "Animaniacs", original_title: "Animaniacs", year: 1993, poster: null, backdrop: null, overview: "Yakko, Wakko y Dot, los hermanos Warner, escapan de la torre de agua del estudio y siembran el caos.", tagline: null, genres: ["Animación", "Comedia", "Familia"], rating: 8.1, runtime: 22, status: "Ended", imdb_id: "tt0105941", seasons: [{ season: 1, name: "Temporada 1", episodes: 65 }, { season: 2, name: "Temporada 2", episodes: 4 }, { season: 3, name: "Temporada 3", episodes: 13 }] }
+    : id === 65733
+      ? { title: "Doraemon, el gato cósmico", original_title: "ドラえもん", year: 2005, overview: "Doraemon es un gato robot cósmico que viene del futuro.", genres: ["Animación", "Comedia"], rating: 8, runtime: 11, status: "Returning Series", imdb_id: null, seasons: [{ season: 1, name: "Temporada 1", episodes: 24 }, { season: 2, name: "Temporada 2", episodes: 24 }] }
     : type === "movie" && id === 693134
       ? { title: "Dune: Parte dos", original_title: "Dune: Part Two", year: 2024, overview: "Paul Atreides se une a los Fremen.", genres: ["Ciencia ficción", "Aventura"], rating: 8.2, runtime: 167, status: "Released", imdb_id: "tt15239678", seasons: [] }
       : null;

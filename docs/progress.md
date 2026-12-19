@@ -449,6 +449,10 @@ real en la app Mac.
 >   migra las que ya estaban así (4 en producción el 2026-12-19). El estado «Aceptada» se ha
 >   quitado del todo (petición del usuario): los estados son Pendiente, En curso, Hecha y
 >   Rechazada.
+> - Una serie o temporada pedida entera muestra todos sus capítulos (lista de TMDB; los que
+>   Reborn ya tiene, en gris): se pueden coger o marcar unos pocos y cada uno pasa a ser su
+>   propia petición, mientras la entera sigue abierta. Web desplegada el 2026-12-19
+>   (reborn-requests #8); en la app, simulado con `VITE_MOCK=1`.
 
 > **Pestaña «Peticiones» de la app de escritorio (2026-12-13)** — **Implementado; simulado**
 > (sin servicios reales): la app habla con la web de peticiones (`reborn-requests`, servicio

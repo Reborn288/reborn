@@ -239,9 +239,14 @@ struct Episodes {
     season: u32,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RequestStatusMany {
     ids: Vec<u64>,
     status: String,
+    #[serde(default)]
+    tmdb_id: Option<u64>,
+    #[serde(default)]
+    episodes: Vec<reborn_worker::requests::SeasonEpisode>,
 }
 #[derive(Deserialize)]
 struct TgSearch {
@@ -489,7 +494,8 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
         }
         "rq_set_status_many" => {
             call::<RequestStatusMany, _, _, _>(args, |a| async move {
-                app.requests_set_status_many(a.ids, &a.status).await
+                app.requests_set_status_many(a.ids, &a.status, a.tmdb_id, a.episodes)
+                    .await
             })
             .await
         }
