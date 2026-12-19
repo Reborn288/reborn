@@ -448,8 +448,10 @@ real en la app Mac.
 > - Todo aplica igual en `reborn web` (mismo frontend embebido y mismos comandos).
 
 > **Reportes de lo que falla, en «Peticiones» (2026-12-19)** — **Implementado; web
-> desplegada (reborn-requests #9, sin fusionar); app sin publicar** (probada solo con
-> `VITE_MOCK=1`). La web de peticiones tiene
+> desplegada (reborn-requests #9, sin fusionar); app publicada en la 0.1.47** (probada con
+> `VITE_MOCK=1`; falta enviar un reporte real desde la app). La 0.1.47 también abre en el
+> navegador los enlaces de TMDB e IMDb de la ficha de una petición (#14), que antes no
+> hacían nada en la app de escritorio. La web de peticiones tiene
 > una pestaña «Reportes» (rama `reportes` de reborn-requests) y la app la muestra dentro de
 > «Peticiones» (selector Peticiones | Reportes):
 > - Se elige la versión exacta buscando en el catálogo de Reborn (la web consulta su API
