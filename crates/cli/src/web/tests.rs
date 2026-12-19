@@ -711,6 +711,17 @@ async fn the_web_serves_requests_and_metadata_keys() {
             "rq_set_status_many",
             json!({"ids": [1, 2], "status": "in_progress"}),
         ),
+        ("rq_catalog", json!({"q": "blade", "kind": null})),
+        ("rq_reports", json!({"query": {"offset": 0}})),
+        (
+            "rq_report",
+            json!({"report": {"untitled": true, "reason": "other", "detail": "x"}}),
+        ),
+        ("rq_report_vote", json!({"id": 1})),
+        (
+            "rq_report_status",
+            json!({"id": 1, "status": "resolved", "note": "hecho"}),
+        ),
     ] {
         let (_, body) = client.command(command, args).await;
         assert!(

@@ -12,6 +12,7 @@ import type { TFunction } from "i18next";
 import { Button, Notice } from "../components/ui";
 import { requests, type EpisodeName, type RequestItem, type TitleDetail, type TitleGroup, type TitleQuery } from "../lib/ipc";
 import { cx, errorText } from "./MediaRenamer";
+import Reports from "./Reports";
 
 type Show = "open" | "in_progress" | "done";
 type Kind = "" | "movie" | "series";
@@ -91,6 +92,8 @@ export default function Requests() {
   const { t } = useTranslation();
   const errorOf = useRequestsError();
   const [me, setMe] = useState<string | null>(null);
+  /** «Peticiones» or «Reportes». */
+  const [view, setView] = useState<"requests" | "reports">("requests");
   const [show, setShow] = useState<Show>("open");
   const [kind, setKind] = useState<Kind>("");
   const [text, setText] = useState("");
@@ -160,6 +163,25 @@ export default function Requests() {
         {me && <span className="text-[13px] text-muted">{t("requests.you", { nick: me })}</span>}
       </header>
 
+      <div className="flex self-start rounded-xl bg-field p-0.5" role="tablist" aria-label={t("requests.title")}>
+        {(["requests", "reports"] as const).map((v) => (
+          <button
+            key={v}
+            type="button"
+            role="tab"
+            aria-selected={view === v}
+            onClick={() => setView(v)}
+            className={cx("rounded-lg px-4 py-1.5 text-sm font-medium", view === v ? "bg-card text-ink shadow-sm" : "text-muted hover:text-ink")}
+          >
+            {t(`requests.view.${v}`)}
+          </button>
+        ))}
+      </div>
+
+      {view === "reports" ? (
+        <Reports me={me} />
+      ) : (
+        <>
       {error && <Notice tone="bad">{error}</Notice>}
 
       <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-card p-3 shadow-card">
@@ -232,6 +254,8 @@ export default function Requests() {
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

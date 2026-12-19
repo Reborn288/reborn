@@ -899,6 +899,77 @@ export const requests = {
   setStatus: (id: number, status: "in_progress" | "pending" | "done") => call<null>("rq_set_status", { id, status }),
 };
 
+// «Reportes»: what does not work, on the same site. A report names a version
+// from Reborn's catalog (searched through the site) or has no title.
+
+export type ReportReason = "unavailable" | "wrong" | "advert" | "audio" | "subtitles" | "quality" | "other";
+export const REPORT_REASONS: ReportReason[] = ["unavailable", "wrong", "advert", "audio", "subtitles", "quality", "other"];
+export type ReportStatus = "open" | "in_review" | "resolved" | "dismissed";
+/** One version in Reborn's catalog. */
+export interface CatalogRelease {
+  id: string;
+  /** Release name. */
+  name: string;
+  kind: "movie" | "series";
+  tmdb_id: number | null;
+  season: number | null;
+  /** `null` with a season: a season pack. */
+  episode: number | null;
+  show: string | null;
+  year: number | null;
+  size: number;
+  resolution: string | null;
+  language: string | null;
+}
+export interface ReportItem {
+  id: number;
+  /** `null`: a report with no title. */
+  type: "movie" | "series" | null;
+  tmdb_id: number | null;
+  season: number | null;
+  episode: number | null;
+  reason: ReportReason;
+  release: string | null;
+  release_id: string | null;
+  detail: string | null;
+  status: ReportStatus;
+  votes: number;
+  nick: string | null;
+  /** The title, or what a report with no title is about. */
+  title: string | null;
+  year: number | null;
+  poster: string | null;
+  /** The answer of whoever handled it. */
+  note: string | null;
+  handled_by: string | null;
+  /** «En revisión» with this worker. */
+  mine: boolean;
+  created_at: number;
+  updated_at: number;
+}
+export interface ReportQuery {
+  status?: "active" | "resolved" | "dismissed";
+  kind?: "movie" | "series";
+  q?: string;
+  offset?: number;
+}
+export type NewReport =
+  | { release_id: string; reason: ReportReason; detail?: string; nick?: string }
+  | { untitled: true; subject?: string; reason: ReportReason; detail: string; nick?: string };
+export interface ReportOutcome {
+  report: ReportItem;
+  created: boolean;
+  counted: boolean;
+}
+export const reports = {
+  catalog: (q: string, kind?: "movie" | "series") => call<{ items: CatalogRelease[] }>("rq_catalog", { q, kind: kind ?? null }),
+  list: (query: ReportQuery) => call<{ total: number; items: ReportItem[] }>("rq_reports", { query: { offset: 0, ...query } }),
+  send: (report: NewReport) => call<ReportOutcome>("rq_report", { report }),
+  /** «A mí también». */
+  vote: (id: number) => call<ReportOutcome>("rq_report_vote", { id }),
+  setStatus: (id: number, status: ReportStatus, note?: string) => call<null>("rq_report_status", { id, status, note: note ?? null }),
+};
+
 /** True when uploading this identified item answers (part of) the request. */
 export function answersRequest(r: RequestItem, it: { kind: MediaKind; tmdb: number; season: number; episodes: number[] }): boolean {
   if (r.tmdb_id !== it.tmdb) return false;

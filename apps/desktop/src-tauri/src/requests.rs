@@ -1,10 +1,12 @@
 //! «Peticiones» tab: what people asked for on the request site. Uploaders
 //! take a request («En curso»), let it go or mark it done; finished uploads
-//! are reported by the worker on their own.
+//! are reported by the worker on their own. Its «Reportes» part lists what
+//! does not work: anyone reports a version from Reborn's catalog (or
+//! something with no title), and uploaders review, resolve or dismiss it.
 
 use reborn_worker::requests::{
-    BulkOutcome, RequestPage, SeasonEpisode, SeasonEpisodes, RequestQuery, RequestsMe, TitleDetail, TitlePage,
-    TitleQuery,
+    BulkOutcome, CatalogResults, NewReport, ReportOutcome, ReportPage, ReportQuery, RequestPage,
+    SeasonEpisode, SeasonEpisodes, RequestQuery, RequestsMe, TitleDetail, TitlePage, TitleQuery,
 };
 use reborn_worker::service::{LocalService, Res};
 use std::sync::Arc;
@@ -61,4 +63,41 @@ pub async fn rq_set_status_many(
 ) -> Res<BulkOutcome> {
     app.requests_set_status_many(ids, &status, tmdb_id, episodes.unwrap_or_default())
         .await
+}
+
+/// Reborn's catalog by text, version by version (to pick what to report).
+#[tauri::command]
+pub async fn rq_catalog(
+    app: State<'_, Arc<LocalService>>,
+    q: String,
+    kind: Option<String>,
+) -> Res<CatalogResults> {
+    app.requests_catalog(&q, kind.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn rq_reports(app: State<'_, Arc<LocalService>>, query: ReportQuery) -> Res<ReportPage> {
+    app.requests_reports(query).await
+}
+
+#[tauri::command]
+pub async fn rq_report(app: State<'_, Arc<LocalService>>, report: NewReport) -> Res<ReportOutcome> {
+    app.requests_report(report).await
+}
+
+/// «A mí también».
+#[tauri::command]
+pub async fn rq_report_vote(app: State<'_, Arc<LocalService>>, id: u64) -> Res<ReportOutcome> {
+    app.requests_report_vote(id).await
+}
+
+/// `in_review` (take it), `open` (let it go), `resolved` or `dismissed`.
+#[tauri::command]
+pub async fn rq_report_status(
+    app: State<'_, Arc<LocalService>>,
+    id: u64,
+    status: String,
+    note: Option<String>,
+) -> Res<()> {
+    app.requests_report_status(id, &status, note).await
 }

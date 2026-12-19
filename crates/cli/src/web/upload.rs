@@ -249,6 +249,31 @@ struct RequestStatusMany {
     episodes: Vec<reborn_worker::requests::SeasonEpisode>,
 }
 #[derive(Deserialize)]
+struct Catalog {
+    q: String,
+    #[serde(default)]
+    kind: Option<String>,
+}
+#[derive(Deserialize)]
+struct Reports {
+    query: reborn_worker::requests::ReportQuery,
+}
+#[derive(Deserialize)]
+struct NewReport {
+    report: reborn_worker::requests::NewReport,
+}
+#[derive(Deserialize)]
+struct ReportId {
+    id: u64,
+}
+#[derive(Deserialize)]
+struct ReportStatus {
+    id: u64,
+    status: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+#[derive(Deserialize)]
 struct TgSearch {
     query: String,
     cursor: Option<String>,
@@ -496,6 +521,23 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
             call::<RequestStatusMany, _, _, _>(args, |a| async move {
                 app.requests_set_status_many(a.ids, &a.status, a.tmdb_id, a.episodes)
                     .await
+            })
+            .await
+        }
+        "rq_catalog" => {
+            call::<Catalog, _, _, _>(args, |a| async move {
+                app.requests_catalog(&a.q, a.kind.as_deref()).await
+            })
+            .await
+        }
+        "rq_reports" => call::<Reports, _, _, _>(args, |a| app.requests_reports(a.query)).await,
+        "rq_report" => call::<NewReport, _, _, _>(args, |a| app.requests_report(a.report)).await,
+        "rq_report_vote" => {
+            call::<ReportId, _, _, _>(args, |a| app.requests_report_vote(a.id)).await
+        }
+        "rq_report_status" => {
+            call::<ReportStatus, _, _, _>(args, |a| async move {
+                app.requests_report_status(a.id, &a.status, a.note).await
             })
             .await
         }
