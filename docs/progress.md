@@ -475,6 +475,13 @@ real en la app Mac.
 >   contra el catálogo real (capítulo, temporada, año, calidad), tests del cliente Rust y
 >   la app con `VITE_MOCK=1`. Pendiente: publicar la app y enviar un reporte real.
 
+> **Catálogo: series por temporada y capítulo (2026-12-20)** — **Implementado; simulado**
+> (`VITE_MOCK=1`). Las versiones de una serie salían de la más nueva a la más vieja, con
+> temporadas y capítulos mezclados. Ahora se agrupan por temporada (como en «Peticiones»;
+> especiales y sin temporada al final) y, al abrir una, la app pide al coordinador las de esa
+> temporada (`season` de `catalog-title-versions`, ya existente) y las ordena por capítulo y
+> calidad. El coordinador no cambia.
+
 > **Peticiones por título, con ficha de TMDB y capítulos (2026-12-19)** — **Implementado;
 > publicado en la 0.1.45; web desplegada** (reborn-requests #7 y #8, con la sincronización de
 > Moria por capítulo). La app se ha probado con `VITE_MOCK=1`; falta verla contra la web real
