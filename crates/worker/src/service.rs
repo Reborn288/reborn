@@ -279,7 +279,8 @@ impl LocalService {
             .map_err(err)
     }
 
-    /// Takes, lets go (`pending`) or finishes several requests at once.
+    /// Takes, lets go (`pending`), finishes or sends to «Revisar id»
+    /// (`check_id`: Reborn has it under another id) several requests at once.
     /// `episodes` are single episodes of series `tmdb_id` asked for whole.
     pub async fn requests_set_status_many(
         &self,
@@ -288,7 +289,7 @@ impl LocalService {
         tmdb_id: Option<u64>,
         episodes: Vec<SeasonEpisode>,
     ) -> Res<BulkOutcome> {
-        if !matches!(status, "in_progress" | "pending" | "done") {
+        if !matches!(status, "in_progress" | "pending" | "done" | "check_id") {
             return Err("requests_forbidden".into());
         }
         let episodes = if tmdb_id.is_some() {
