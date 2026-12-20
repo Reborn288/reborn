@@ -475,6 +475,13 @@ real en la app Mac.
 >   contra el catálogo real (capítulo, temporada, año, calidad), tests del cliente Rust y
 >   la app con `VITE_MOCK=1`. Pendiente: publicar la app y enviar un reporte real.
 
+> **Búsqueda por id de TMDB o IMDb (2026-12-20)** — **Implementado; probado con tests** (sin
+> desplegar). «Catálogo» (coordinador, reborn-coordinator #29): `tt…` busca por IMDb (índice
+> `catalog_imdb`, EXPLAIN en la base real) y un número es id de TMDB o parte del título. Web de
+> peticiones (reborn-requests #11): pedir, las listas de «Peticiones» y «Reportes» y el catálogo de
+> «Reportes» aceptan `tt…`, enlaces de IMDb/TMDB, `tmdb:123` o un número. En la app solo cambian
+> los textos de los buscadores: la búsqueda la hacen la web y el coordinador.
+
 > **Peticiones por título, con ficha de TMDB y capítulos (2026-12-19)** — **Implementado;
 > publicado en la 0.1.45; web desplegada** (reborn-requests #7 y #8, con la sincronización de
 > Moria por capítulo). La app se ha probado con `VITE_MOCK=1`; falta verla contra la web real
