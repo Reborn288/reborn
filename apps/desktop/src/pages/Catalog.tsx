@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, ChevronRight, Download, Film, Loader2, Play, RotateCcw, Search, SlidersHorizontal, Tv } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Download, Film, Loader2, Play, RotateCcw, Search, SlidersHorizontal, Tv } from "lucide-react";
 import { Button, Input, Notice } from "../components/ui";
 import {
   catalog,
@@ -405,6 +405,90 @@ function Pager({ page, pages, total, loading, onPage }: { page: number; pages: n
   );
 }
 
+const RESOLUTION_RANK: Record<string, number> = { "2160p": 4, "1440p": 3, "1080p": 2, "720p": 1 };
+/** Inside a season: season packs first, then by episode, then the best resolution, then the newest. */
+function byEpisode(a: CatalogBrowseVersion, b: CatalogBrowseVersion): number {
+  const first = (v: CatalogBrowseVersion) => (v.episodes.length ? Math.min(...v.episodes) : 0);
+  return first(a) - first(b)
+    || (RESOLUTION_RANK[b.resolution ?? ""] ?? 0) - (RESOLUTION_RANK[a.resolution ?? ""] ?? 0)
+    || b.published_at - a.published_at;
+}
+/** Seasons in order, specials (0) and versions with no season last. */
+function bySeason(a: number | null, b: number | null): number {
+  const key = (s: number | null) => (s === null ? 1_000_001 : s === 0 ? 1_000_000 : s);
+  return key(a) - key(b);
+}
+/** Versions without repeats (by their preview token), keeping the first seen. */
+function unique(versions: CatalogBrowseVersion[]): CatalogBrowseVersion[] {
+  const seen = new Set<string>();
+  return versions.filter((v) => !seen.has(v.preview) && (seen.add(v.preview), true));
+}
+
+type SeasonLoad = { versions: CatalogBrowseVersion[]; hasMore: boolean; status: "loading" | "idle" | "error" };
+
+/**
+ * One season of a series, folded like in «Peticiones». Opening it asks the
+ * coordinator for that season's versions (the title's list comes newest
+ * first, mixing seasons), shown by episode.
+ */
+function SeasonBlock({ title, season, known, filters, render }: {
+  title: CatalogTitle;
+  season: number | null;
+  known: CatalogBrowseVersion[];
+  filters: CatalogBrowseRequest;
+  render: (v: CatalogBrowseVersion) => ReactNode;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [load, setLoad] = useState<SeasonLoad | null>(null);
+  useEffect(() => { setLoad(null); }, [title]);
+
+  async function fetchMore(offset: number) {
+    if (season === null) return;
+    setLoad((l) => ({ versions: l?.versions ?? [], hasMore: l?.hasMore ?? false, status: "loading" }));
+    try {
+      const r = await catalog.titleVersions({ kind: title.kind, tmdb_id: title.tmdb_id, tvdb_id: title.tvdb_id, season, offset, filters: { ...filters, page: 0 } });
+      if (!r) { setLoad((l) => ({ versions: l?.versions ?? [], hasMore: l?.hasMore ?? false, status: "error" })); return; }
+      setLoad((l) => ({ versions: [...(l?.versions ?? []), ...r.versions], hasMore: r.has_more, status: "idle" }));
+    } catch {
+      setLoad((l) => ({ versions: l?.versions ?? [], hasMore: l?.hasMore ?? false, status: "error" }));
+    }
+  }
+
+  function toggle() {
+    const next = !open;
+    setOpen(next);
+    if (next && !load && season !== null) void fetchMore(0);
+  }
+
+  const versions = unique([...(load?.versions ?? []), ...known]).sort(byEpisode);
+  const count = load && load.status !== "error" && !load.hasMore ? versions.length : null;
+  const name = season === null ? t("catalog.noSeason") : season === 0 ? t("catalog.specials") : t("catalog.season", { n: season });
+  return (
+    <li className="border-t border-line first:border-t-0">
+      <button type="button" className="flex w-full items-center gap-2 py-2 text-left text-ink" onClick={toggle} aria-expanded={open}>
+        {open ? <ChevronDown size={14} className="text-muted" /> : <ChevronRight size={14} className="text-muted" />}
+        <span className="font-medium">{name}</span>
+        <span className="text-muted">
+          {count !== null ? t("catalog.versionCount", { count }) : t("catalog.versionsSeen", { count: versions.length })}
+        </span>
+        {load?.status === "loading" && <Loader2 size={13} className="animate-spin text-muted" />}
+      </button>
+      {open && (
+        <div className="pb-2 pl-5">
+          <ul>{versions.map(render)}</ul>
+          {load?.status === "error" && (
+            <Button variant="secondary" className="mt-1 h-7 px-2 text-xs" onClick={() => void fetchMore(load.versions.length)}>{t("catalog.retry")}</Button>
+          )}
+          {load?.hasMore && load.status === "idle" && (
+            <Button variant="secondary" className="mt-1 h-7 px-2 text-xs" onClick={() => void fetchMore(load.versions.length)}>{t("catalog.moreInSeason")}</Button>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
 function TitleCard({ title, filters, action, onPlay, onDownload }: {
   title: CatalogTitle;
   filters: CatalogBrowseRequest;
@@ -422,7 +506,25 @@ function TitleCard({ title, filters, action, onPlay, onDownload }: {
   const hasMore = versions.length < title.version_count;
   const img = poster(title.poster_path);
   const qualities = [...new Set(title.versions.map((v) => [v.resolution, v.hdr].filter(Boolean).join(" ")).filter(Boolean))].slice(0, 4);
-  const seasons = title.kind === "tv" ? [...new Set(title.versions.map((v) => v.season).filter((s): s is number => s !== null))].sort((a, b) => a - b) : [];
+  const seasons = title.kind === "tv" ? [...new Set(versions.map((v) => v.season).filter((s): s is number => s !== null))].sort(bySeason) : [];
+  // a series by season (like «Peticiones»); a film as it comes
+  const groups = title.kind === "tv" ? [...new Set(versions.map((v) => v.season))].sort(bySeason) : [];
+
+  const renderVersion = (v: CatalogBrowseVersion) => (
+    <VersionDetails key={v.preview} version={v} className={v.matches ? "" : "opacity-60"}>
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <Button variant="secondary" className="h-7 px-2 text-xs" icon={<Play size={13} />} loading={action?.kind === "play" && action.token === v.preview} disabled={!!action || v.publication.unavailable} onClick={() => onPlay(v)}>
+          {t("catalog.play")}
+        </Button>
+        <Button variant="secondary" className="h-7 px-2 text-xs" icon={<Download size={13} />} loading={action?.kind === "download" && action.token === v.preview} disabled={!!action || v.publication.unavailable} onClick={() => onDownload(v)}>
+          {t("catalog.downloadNzb")}
+        </Button>
+        {v.files > 1 && <span>{t("catalog.files", { count: v.files })}</span>}
+        {v.mine && <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{t("catalog.mine")}</span>}
+        {!v.matches && <span>{t("catalog.noMatch")}</span>}
+      </div>
+    </VersionDetails>
+  );
 
   async function loadMore() {
     setMore("loading");
@@ -468,23 +570,15 @@ function TitleCard({ title, filters, action, onPlay, onDownload }: {
       </button>
       {open && (
         <div className="border-t border-line px-3 pb-3 text-xs text-muted">
-          <ul>
-            {versions.map((v) => (
-              <VersionDetails key={v.preview} version={v} className={v.matches ? "" : "opacity-60"}>
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <Button variant="secondary" className="h-7 px-2 text-xs" icon={<Play size={13} />} loading={action?.kind === "play" && action.token === v.preview} disabled={!!action || v.publication.unavailable} onClick={() => onPlay(v)}>
-                    {t("catalog.play")}
-                  </Button>
-                  <Button variant="secondary" className="h-7 px-2 text-xs" icon={<Download size={13} />} loading={action?.kind === "download" && action.token === v.preview} disabled={!!action || v.publication.unavailable} onClick={() => onDownload(v)}>
-                    {t("catalog.downloadNzb")}
-                  </Button>
-                  {v.files > 1 && <span>{t("catalog.files", { count: v.files })}</span>}
-                  {v.mine && <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">{t("catalog.mine")}</span>}
-                  {!v.matches && <span>{t("catalog.noMatch")}</span>}
-                </div>
-              </VersionDetails>
-            ))}
-          </ul>
+          {title.kind === "tv" ? (
+            <ul>
+              {groups.map((g) => (
+                <SeasonBlock key={g ?? "none"} title={title} season={g} known={versions.filter((v) => v.season === g)} filters={filters} render={renderVersion} />
+              ))}
+            </ul>
+          ) : (
+            <ul>{versions.map(renderVersion)}</ul>
+          )}
           {hasMore && (
             <Button variant="secondary" className="mt-1 h-7 px-2 text-xs" loading={more === "loading"} onClick={() => void loadMore()}>
               {more === "error" ? t("catalog.retry") : t("catalog.moreVersions", { count: title.version_count - versions.length })}
