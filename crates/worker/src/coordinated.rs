@@ -911,6 +911,7 @@ async fn release_assignment(client: &CoordinatorClient, a: &proto::Assignment) {
             retry_after_secs: None,
             source_account: None,
             release: true,
+            source_banned: false,
         })
         .await;
 }
@@ -946,7 +947,44 @@ fn fail_request(ctx: &WorkerContext, a: &proto::Assignment, e: &WorkerError) -> 
         retry_after_secs,
         source_account: retry_after_secs.and_then(|_| ctx.source_account()),
         release: false,
+        source_banned: false,
     }
+}
+
+/// The coordinator's view of a failed run, after checking a hoster link
+/// reported down against the account: an AllDebrid soft ban answers
+/// `LINK_DOWN` for live links, so before the link is reported down a
+/// known-good magnet is uploaded. If AllDebrid refuses it, the account is
+/// banned: the job goes back to the queue without counting as a dead link,
+/// the coordinator is told (`source_banned`), and this worker takes no more
+/// hoster jobs. Otherwise the link is reported down as usual.
+async fn checked_fail_request(
+    ctx: &WorkerContext,
+    a: &proto::Assignment,
+    e: &WorkerError,
+) -> proto::FailRequest {
+    let mut req = fail_request(ctx, a, e);
+    if req.retry_after_secs.is_none() {
+        return req;
+    }
+    if let Some(reason) = ctx.link_down_is_ban().await {
+        tracing::warn!(job = %a.job_id, %reason, "AllDebrid refused a known-good magnet: the account is banned; no more hoster jobs");
+        ctx.status.record_error(
+            crate::status::ErrorKind::Account,
+            &format!("AllDebrid account banned (a known-good magnet was refused): {reason}. Hoster jobs are off; NZB jobs go on."),
+            false,
+        );
+        req.error = reborn_core::redact(&format!(
+            "AllDebrid account banned (known-good magnet refused: {reason}); the link was not checked"
+        ))
+        .chars()
+        .take(500)
+        .collect();
+        req.retry_after_secs = None;
+        req.source_account = ctx.source_account();
+        req.source_banned = true;
+    }
+    req
 }
 
 /// How long a resolved link may sit unused before it must be resolved again
@@ -1469,7 +1507,7 @@ async fn finish_assignment(
             // the download or the link resolution was cancelled).
             let stopped_by_shutdown = reason.is_none() && stop.is_cancelled();
             if reason.is_none() && !stopped_by_shutdown {
-                let _ = client.fail(&fail_request(ctx, a, &e)).await;
+                let _ = client.fail(&checked_fail_request(ctx, a, &e).await).await;
             }
             if e.is_account_problem() {
                 let _ = client
@@ -1561,7 +1599,9 @@ async fn prefetch_next(
             Err(e) => {
                 drop(heartbeats);
                 tracing::warn!(job = %a.job_id, error = %e, "prefetched link failed to resolve");
-                if client.fail(&fail_request(ctx, &a, &e)).await.is_err() {
+                let req = checked_fail_request(ctx, &a, &e).await;
+                let banned = req.source_banned;
+                if client.fail(&req).await.is_err() || banned {
                     return None;
                 }
             }
@@ -2704,5 +2744,154 @@ mod tests {
         assert!(!c.has_size_overlap(&[mk(999_999)]));
         drop(guard);
         assert!(!c.has_size_overlap(&[mk(123_456)]));
+    }
+
+    /// A worker whose hoster links all come back `LINK_DOWN`, with an
+    /// AllDebrid account that answers `magnet_error` to the check magnet.
+    async fn dead_links_with(
+        magnet_error: Option<&str>,
+    ) -> (
+        CoordinatorMock,
+        AllDebridMock,
+        Arc<WorkerContext>,
+        CancellationToken,
+        tokio::task::JoinHandle<Result<LoopExit, WorkerError>>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let coordinator = CoordinatorMock::start().await;
+        let (_, token) = coordinator.register_worker("ban-test");
+        let ad = AllDebridMock::start().await;
+        ad.add_magnet(reborn_testkit::alldebrid_mock::MockMagnet {
+            id: 77,
+            hash: "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c".into(),
+            name: "Big Buck Bunny".into(),
+            size: 276_445_467,
+            status_code: 4,
+            files: serde_json::json!([]),
+        });
+        *ad.state.magnet_error.lock().unwrap() = magnet_error.map(str::to_owned);
+        let nntp = MockNntp::start(MockNntpConfig::default()).await;
+        for link in [
+            "https://hoster.example/dead-1",
+            "https://hoster.example/dead-2",
+        ] {
+            ad.add_link(
+                link,
+                MockLink {
+                    filename: "x.mkv".into(),
+                    size: 1_000,
+                    download_urls: vec![],
+                    delayed_polls: 0,
+                    error: Some("LINK_DOWN".into()),
+                },
+            );
+            coordinator.enqueue(link);
+        }
+        let mut cfg = WorkerConfig::default();
+        cfg.usenet_profiles.push(UsenetProfile {
+            name: "test".into(),
+            host: "127.0.0.1".into(),
+            port: nntp.addr.port(),
+            tls: false,
+            username: Some("user".into()),
+            max_connections: 1,
+            newsgroups: vec!["alt.binaries.test".into()],
+            segment_size: ByteSize(100_000),
+            ca_pem: None,
+            role: None,
+            enabled: true,
+        });
+        cfg.active_usenet_profile = Some("test".into());
+        let secrets = Arc::new(MemorySecretStore::default());
+        secrets
+            .set(names::ALLDEBRID_API_KEY, &Secret::new(MOCK_API_KEY))
+            .unwrap();
+        secrets
+            .set(&names::usenet_password("test"), &Secret::new("pass"))
+            .unwrap();
+        let mut ctx = WorkerContext::open(Paths::under(&dir.keep()), cfg, secrets).unwrap();
+        ctx.overrides = Overrides {
+            alldebrid_base_url: Some(ad.base_url()),
+            policy: NetPolicy::LOCAL_TESTING,
+            retry_base: Duration::from_millis(1),
+            ..Default::default()
+        };
+        let ctx = Arc::new(ctx);
+        let client =
+            Arc::new(CoordinatorClient::new(&coordinator.url, Secret::new(token)).unwrap());
+        let stop = CancellationToken::new();
+        let timing = LoopTiming {
+            idle_poll: Duration::from_millis(20),
+            max_idle_poll: Duration::from_millis(40),
+            ..LoopTiming::default()
+        };
+        let task = tokio::spawn(run_loop(
+            Arc::clone(&ctx),
+            client,
+            stop.clone(),
+            timing,
+            None,
+        ));
+        std::mem::forget(nntp);
+        (coordinator, ad, ctx, stop, task)
+    }
+
+    #[tokio::test]
+    async fn a_dead_link_on_a_banned_account_bans_the_account_not_the_link() {
+        let (coordinator, ad, ctx, stop, task) = dead_links_with(Some("AUTH_USER_BANNED")).await;
+        until(async || !coordinator.failed().is_empty()).await;
+        let claims_at_ban = coordinator.claims().len();
+        until(async || coordinator.claims().len() > claims_at_ban + 2).await;
+        stop.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap();
+
+        let failed = coordinator.failed();
+        assert_eq!(
+            failed.len(),
+            1,
+            "one dead link, then no more hoster jobs: {failed:?}"
+        );
+        let f = &failed[0];
+        assert!(f.source_banned);
+        assert!(f.retryable);
+        assert_eq!(f.retry_after_secs, None, "not counted as a dead link");
+        assert_eq!(f.source_account, ctx.source_account());
+        assert!(f.error.contains("AUTH_USER_BANNED"), "{}", f.error);
+        assert!(!f.error.contains(MOCK_API_KEY));
+        assert!(
+            coordinator.claims()[claims_at_ban..]
+                .iter()
+                .all(|&(_, hoster)| !hoster),
+            "no hoster jobs after the ban: {:?}",
+            coordinator.claims()
+        );
+        assert!(!ctx.source_capabilities().1);
+        assert_eq!(ad.unlock_count("https://hoster.example/dead-2"), 0);
+        assert_eq!(
+            ctx.status.snapshot().last_error.map(|e| e.kind),
+            Some(crate::status::ErrorKind::Account)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dead_link_on_a_working_account_is_reported_down_as_before() {
+        let (coordinator, ad, ctx, stop, task) = dead_links_with(None).await;
+        until(async || coordinator.failed().len() == 2).await;
+        stop.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap();
+        for f in coordinator.failed() {
+            assert!(!f.source_banned);
+            assert!(f.retry_after_secs.is_some(), "a link-down report: {f:?}");
+        }
+        assert!(ctx.source_capabilities().1);
+        assert_eq!(
+            ad.state.deleted_magnets.lock().unwrap().len(),
+            1,
+            "the check magnet once for both dead links, and removed"
+        );
     }
 }
