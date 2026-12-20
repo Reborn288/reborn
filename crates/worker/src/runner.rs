@@ -240,6 +240,8 @@ pub struct WorkerContext {
     upload_gate: std::sync::Mutex<Option<(usize, Arc<tokio::sync::Semaphore>)>>,
     /// Cached AllDebrid client (reuses HTTP/TLS keep-alive pool across jobs).
     alldebrid_cache: std::sync::Mutex<Option<CachedAllDebrid>>,
+    /// AllDebrid accounts found soft-banned (shared across reloads).
+    pub hoster_ban: Arc<crate::hoster_ban::HosterBan>,
     /// Linked Telegram account (shared across reloads).
     pub telegram: Arc<crate::telegram::TelegramHub>,
     /// Browsers connected to the web interface as an origin (shared across reloads).
@@ -342,6 +344,7 @@ impl WorkerContext {
             network,
             upload_gate: std::sync::Mutex::new(None),
             alldebrid_cache: std::sync::Mutex::new(None),
+            hoster_ban: Arc::default(),
             telegram: Arc::default(),
             browser: Arc::default(),
         })
@@ -477,8 +480,27 @@ impl WorkerContext {
     pub fn source_capabilities(&self) -> (bool, bool) {
         let nzb = self.config.accepts_nzb_links() && self.config.source_profile().is_some();
         let hoster = self.config.accepts_hoster_links()
-            && matches!(self.secrets.get(names::ALLDEBRID_API_KEY), Ok(Some(_)));
+            && matches!(self.secrets.get(names::ALLDEBRID_API_KEY), Ok(Some(_)))
+            && !self
+                .source_account()
+                .is_some_and(|a| self.hoster_ban.is_banned(&a));
         (nzb, hoster)
+    }
+
+    /// A hoster link was reported down: whether the AllDebrid account is the
+    /// cause (a soft ban refuses a known-good magnet). `Some(reason)` when
+    /// banned; `None` when the account works or AllDebrid gave no clear
+    /// answer (the link is then reported down as before).
+    pub async fn link_down_is_ban(&self) -> Option<String> {
+        let account = self.source_account()?;
+        let ad = self.alldebrid().ok()?;
+        self.hoster_ban
+            .check(
+                &account,
+                ad.client(),
+                reborn_provider_alldebrid::ACCOUNT_CHECK_MAGNET,
+            )
+            .await
     }
 
     /// Profile NZB articles are downloaded from.

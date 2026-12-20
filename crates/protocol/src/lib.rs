@@ -598,6 +598,13 @@ pub struct FailRequest {
     /// coordinators ignore the flag and treat it as a retryable failure.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub release: bool,
+    /// The link was reported down, but the hoster account itself is refused
+    /// (an AllDebrid soft ban: a known-good magnet was rejected). The
+    /// failure is the account's, not the link's: it must not count towards
+    /// giving the link up, and the account (`source_account`) should get no
+    /// more hoster jobs. Older coordinators ignore the flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub source_banned: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

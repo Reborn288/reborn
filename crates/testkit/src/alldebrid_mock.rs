@@ -61,6 +61,11 @@ pub struct AdState {
     pub invalid_json_next: AtomicBool,
     /// Error code to return for every authenticated call (e.g. AUTH_BLOCKED).
     pub account_error: Mutex<Option<String>>,
+    /// Error code `magnet/upload` returns for every magnet (an account
+    /// AllDebrid soft-banned: links say `LINK_DOWN`, magnets are refused).
+    pub magnet_error: Mutex<Option<String>>,
+    /// Ids passed to `magnet/delete`.
+    pub deleted_magnets: Mutex<Vec<u64>>,
 }
 
 struct InfoGate {
@@ -92,6 +97,7 @@ impl AllDebridMock {
             .route("/v4/magnet/upload", post(magnet_upload))
             .route("/v4.1/magnet/status", post(magnet_status))
             .route("/v4/magnet/files", post(magnet_files))
+            .route("/v4/magnet/delete", post(magnet_delete))
             .with_state(Arc::clone(&state));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -371,6 +377,9 @@ async fn magnet_upload(
     if mags.is_empty() {
         return err("MAGNET_NO_URI", "No magnet sent");
     }
+    if let Some(code) = st.magnet_error.lock().unwrap().clone() {
+        return err(&code, "Account refused");
+    }
     let map = st.magnets.lock().unwrap();
     let out: Vec<Value> = mags
         .iter()
@@ -380,6 +389,24 @@ async fn magnet_upload(
         })
         .collect();
     ok(json!({"magnets": out}))
+}
+
+async fn magnet_delete(
+    State(st): State<Arc<AdState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(r) = guard(&st, &headers) {
+        return r;
+    }
+    let f = form(&body);
+    match values(&f, "id").first().and_then(|v| v.parse::<u64>().ok()) {
+        Some(id) => {
+            st.deleted_magnets.lock().unwrap().push(id);
+            ok(json!({"message": "Magnet was successfully deleted"}))
+        }
+        None => err("MAGNET_INVALID_ID", "Magnet id is invalid"),
+    }
 }
 
 async fn magnet_status(

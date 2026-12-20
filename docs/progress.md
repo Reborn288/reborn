@@ -475,6 +475,16 @@ real en la app Mac.
 >   contra el catálogo real (capítulo, temporada, año, calidad), tests del cliente Rust y
 >   la app con `VITE_MOCK=1`. Pendiente: publicar la app y enviar un reporte real.
 
+> **Baneo «suave» de AllDebrid (2026-12-20)** — **Implementado; probado con mocks** (sin
+> validar con una cuenta baneada real ni desplegar). Una cuenta baneada sigue respondiendo, pero
+> todos los enlaces dan `LINK_DOWN`. Antes de dar un enlace por caído, el worker sube un magnet
+> que funciona (Big Buck Bunny, CC BY) y lo borra. Si AllDebrid lo rechaza por la cuenta (errores
+> de cuenta o un código desconocido), el trabajo vuelve a la cola sin contar como enlace caído,
+> se avisa al coordinador (`source_banned` en `fail`) y el worker deja de pedir trabajos de
+> hoster; los de NZB siguen. Mantenimiento, red o límites no cuentan como baneo. Una cuenta que
+> funciona no se vuelve a comprobar en 15 minutos. El coordinador lo registra en
+> reborn-coordinator (PR aparte); uno antiguo ignora el campo.
+
 > **Peticiones por título, con ficha de TMDB y capítulos (2026-12-19)** — **Implementado;
 > publicado en la 0.1.45; web desplegada** (reborn-requests #7 y #8, con la sincronización de
 > Moria por capítulo). La app se ha probado con `VITE_MOCK=1`; falta verla contra la web real

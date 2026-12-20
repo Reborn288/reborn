@@ -46,6 +46,8 @@ struct Inner {
     duplicate_hashes: Vec<(u64, String)>,
     /// Duplicate checks still to answer with a server error.
     failing_duplicate_checks: u32,
+    /// `(supports_nzb_source, supports_hoster_source)` of every claim.
+    claims: Vec<(bool, bool)>,
 }
 
 impl Inner {
@@ -171,6 +173,11 @@ impl CoordinatorMock {
     }
 
     /// Failures reported with a valid lease.
+    /// `(supports_nzb_source, supports_hoster_source)` of every claim so far.
+    pub fn claims(&self) -> Vec<(bool, bool)> {
+        self.state.lock().unwrap().claims.clone()
+    }
+
     pub fn failed(&self) -> Vec<proto::FailRequest> {
         self.state.lock().unwrap().failed.clone()
     }
@@ -434,6 +441,8 @@ async fn claim(
     let Some(worker) = worker_of(&s, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    s.claims
+        .push((req.supports_nzb_source, req.supports_hoster_source));
     let job = if req.supports_hoster_source || req.supports_nzb_source {
         s.queue.pop_front()
     } else {
@@ -706,6 +715,7 @@ mod tests {
             retry_after_secs: None,
             source_account: None,
             release: false,
+            source_banned: false,
         };
         let wrong = http
             .post(&c.url, "fail", Some(&r.worker_token), &fail("nope".into()))
