@@ -275,6 +275,22 @@ pub async fn add_link(
     added.report(st).await
 }
 
+/// Adds the Stremio source via the direct HTTPS file probe and upload session.
+pub async fn add_addon_stream(
+    app: &LocalService,
+    st: &RenamerState,
+    source: reborn_worker::stremio::StreamSource,
+    mode: ScanMode,
+) -> Res<AddReport> {
+    let mut listing = app.list_remote_direct(source.url.expose(), None).await?;
+    if let Some(filename) = source.filename {
+        listing.apply_addon_filename(&filename);
+    }
+    let mut added = Added::default();
+    add_listing(st, listing, mode, &mut added).await?;
+    added.report(st).await
+}
+
 /// Adds the videos of NZB files on this computer to the «Subir» list; they
 /// are downloaded from the Usenet download account while uploading.
 pub async fn add_nzb(

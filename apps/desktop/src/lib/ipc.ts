@@ -595,6 +595,49 @@ export interface DirectDownloadProgress {
   bytes_per_second: number;
 }
 
+export type StremioKind = "movie" | "series";
+export interface StremioAddon {
+  name: string;
+  types: StremioKind[];
+  catalogs: { id: string; kind: StremioKind; name: string; search: boolean; search_required: boolean }[];
+  episode_catalog: boolean;
+}
+export interface StremioTitle {
+  id: string;
+  name: string;
+  poster_id?: number;
+}
+export interface StremioSavedAddon {
+  id: string;
+  name: string;
+}
+export interface StremioAddonConnection {
+  addon: StremioAddon;
+  saved?: StremioSavedAddon;
+}
+export interface StremioEpisode {
+  id: string;
+  title: string;
+  season?: number;
+  episode?: number;
+}
+export interface StremioStreams {
+  streams: { id: number; name: string; description?: string }[];
+  unsupported: number;
+}
+
+export const stremio = {
+  connect: (manifestUrl: string) => call<StremioAddonConnection>("up_addon_connect", { manifestUrl }),
+  list: () => call<StremioSavedAddon[]>("up_addon_list"),
+  open: (id: string) => call<StremioAddon>("up_addon_open", { id }),
+  remove: (id: string) => call<void>("up_addon_remove", { id }),
+  catalog: (kind: StremioKind, catalogId: string, search?: string) =>
+    call<StremioTitle[]>("up_addon_catalog", { kind, catalogId, search: search ?? null }),
+  poster: (posterId: number) => call<string | null>("up_addon_poster", { posterId }),
+  episodes: (id: string) => call<StremioEpisode[]>("up_addon_episodes", { id }),
+  streams: (kind: StremioKind, id: string) => call<StremioStreams>("up_addon_streams", { kind, id }),
+};
+
 export const uploads = {
   start: (ids: number[], account: string | null) => call<{ started: number[]; failed: [number, string][]; state: RenamerState }>("up_start", { ids, account }),
   list: () => call<LocalUpload[]>("up_list"),
@@ -617,6 +660,8 @@ export const uploads = {
       link, mode, password: password ?? null, direct, allowDownload,
       download: download ? { id: download.id, progress: new Channel(download.onProgress) } : null,
     }),
+  addAddonStream: (streamId: number, mode: ScanMode) =>
+    call<RemoteAddReport>("up_add_addon_stream", { streamId, mode }),
   cancelDownload: (downloadId: string) => call<boolean>("up_cancel_direct_download", { downloadId }),
   /** Adds the videos of NZB files (downloaded from Usenet while uploading). */
   addNzb: (paths: string[], mode: ScanMode) => call<RemoteAddReport>("up_add_nzb", { paths, mode }),

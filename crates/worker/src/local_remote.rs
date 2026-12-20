@@ -247,6 +247,28 @@ pub const MAX_SKIPPED_NAMES: usize = 10;
 pub const MAX_INCOMPLETE_NAMES: usize = 10;
 
 impl RemoteListing {
+    /// Supplies a display name for an opaque direct URL after probing has
+    /// already detected a video. A filename reported by the origin takes priority.
+    pub fn apply_addon_filename(&mut self, filename: &str) {
+        if !matches!(self.origin, RemoteOrigin::Direct { .. })
+            || !clean_name(filename)
+            || classify(filename) != FileClass::Video
+        {
+            return;
+        }
+        let Some((stem, _)) = filename.rsplit_once('.') else {
+            return;
+        };
+        for listed in &mut self.files {
+            let Some(ext) = &listed.sniffed_ext else {
+                continue;
+            };
+            if listed.file.name == format!("direct_file_{}.{ext}", listed.file.index + 1) {
+                listed.file.name = format!("{stem}.{ext}");
+            }
+        }
+    }
+
     fn skip(&mut self, name: &str) {
         if self.skipped.len() < MAX_SKIPPED_NAMES && !self.skipped.iter().any(|n| n == name) {
             self.skipped.push(name.to_string());

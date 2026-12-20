@@ -60,6 +60,21 @@ pub fn up_cancel_direct_download(
     active_download.cancel(&download_id)
 }
 
+/// Prepares the selected Stremio source with the usual direct-link import.
+#[tauri::command]
+pub async fn up_add_addon_stream(
+    app: State<'_, Arc<LocalService>>,
+    st: State<'_, RenamerState>,
+    addon: State<'_, crate::upload_addons::AddonState>,
+    stream_id: u32,
+    mode: ScanMode,
+) -> Res<AddReport> {
+    let source = addon
+        .source(stream_id)
+        .ok_or_else(|| "addon_selection_invalid".to_owned())?;
+    upload::add_addon_stream(&app, &st, source, mode).await
+}
+
 #[tauri::command]
 pub async fn up_add_nzb(
     app: State<'_, Arc<LocalService>>,

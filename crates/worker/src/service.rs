@@ -522,6 +522,15 @@ impl LocalService {
         .ok_or_else(|| "catalog_unsupported".to_string())
     }
 
+    pub async fn stremio_client(&self) -> Res<crate::stremio::Client> {
+        let ctx = self.ctx.read().await.clone();
+        let proxy = ctx
+            .proxy_for(crate::config::ProxyProvider::Direct)
+            .map_err(|_| crate::stremio::AddonError::Unavailable.to_string())?;
+        crate::stremio::Client::new(ctx.overrides.policy, proxy.as_ref())
+            .map_err(|error| error.to_string())
+    }
+
     /// Videos and subtitles of an AllDebrid link for «Subir» (headers read
     /// in streaming; nothing is downloaded to disk). `password` opens its
     /// encrypted archives.

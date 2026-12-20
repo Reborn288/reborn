@@ -6,13 +6,14 @@
 // When joined, supported metadata is shared after duplicate checking.
 // Items may also come from a direct link, AllDebrid or an NZB. Their files are
 // streamed to Usenet while uploading, never downloaded to disk.
-import { AlertTriangle, Archive, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, Hand, KeyRound, Laptop, Link2, Newspaper, Pause, Send, Play, RotateCcw, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
+import { AlertTriangle, Archive, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, Hand, KeyRound, Laptop, Link2, Newspaper, Pause, Puzzle, Send, Play, RotateCcw, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Notice, ProgressBar, Section } from "../components/ui";
 import type { FixTarget } from "../lib/errors";
-import { answersRequest, formatBytes, formatSpeed, ipc, onFileDrop, pickPaths, requests, webUi, roleUploads, uploadRenamer as api, uploads, type LocalUpload, type LocalUploadState, type Overview, type ArchiveKind, type DirectDownloadProgress, type RemoteAddReport, type RemoteOrigin, type RenameItem, type RenamerState, type RequestItem, type ScanMode, type TgFileRef, type UsenetProfile } from "../lib/ipc";
+import { answersRequest, formatBytes, formatSpeed, ipc, onFileDrop, pickPaths, requests, webUi, roleUploads, uploadRenamer as api, uploads, type LocalUpload, type LocalUploadState, type Overview, type ArchiveKind, type DirectDownloadProgress, type RemoteAddReport, type RemoteOrigin, type RenameItem, type RenamerState, type RequestItem, type ScanMode, type StremioKind, type TgFileRef, type UsenetProfile } from "../lib/ipc";
 import { cx, errorText, ItemSheet, matchLine, StatusBadge, techLine, useProblem } from "./MediaRenamer";
+import UploadAddons from "./UploadAddons";
 import TelegramSearch from "../components/TelegramSearch";
 import { connect as connectBrowser, holdFiles } from "../lib/browserSource";
 import { CatalogDetails, HistoryReviewLabel, catalogKey, catalogResult, fetchCatalog, useCatalog, usePublicationReviews, type CatalogCheck } from "./UploadCatalog";
@@ -102,6 +103,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
   const [account, setAccount] = useState<string>(() => localStorage.getItem(ACCOUNT_KEY) ?? "");
   // Links being typed (the field shows while `linkOpen`)
   const [linkOpen, setLinkOpen] = useState(false);
+  const [addonsOpen, setAddonsOpen] = useState(false);
   const [link, setLink] = useState("");
   const [directDownload, setDirectDownload] = useState<{ links: string; mode: ScanMode; direct: boolean; archive7z: boolean } | null>(null);
   const [activeDownload, setActiveDownload] = useState<{ id: string; archive7z: boolean; progress?: DirectDownloadProgress; cancelling?: boolean } | null>(null);
@@ -409,6 +411,10 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
     } catch (e) {
       // an unknown error (AllDebrid, Usenet) is shown as it came
       const raw = errorText(e);
+      if (raw === "addon_selection_invalid") {
+        setMessage({ tone: "bad", text: t("upload.addons.problem.addon_selection_invalid") });
+        return false;
+      }
       if (raw === "download_cancelled") {
         setMessage({ tone: "info", text: t("upload.remote.downloadCancelled") });
         return false;
@@ -440,6 +446,11 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
       setLink("");
       setLinkOpen(false);
     }
+  }
+
+  function addAddonStream(streamId: number, kind: StremioKind) {
+    const addonMode = kind === "series" ? "tv" : "movies";
+    return addRemote("addon", () => uploads.addAddonStream(streamId, mode === "auto" ? addonMode : mode));
   }
 
   async function allowFullDirectDownload(auto: boolean) {
@@ -668,6 +679,7 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         )}
         <Button variant="secondary" icon={<Link2 size={16} />} loading={busy === "link"} disabled={!!busy} aria-expanded={linkOpen} onClick={() => {
           setLinkOpen(!linkOpen);
+          setAddonsOpen(false);
           setDirectDownload(null);
         }}>
           {t("upload.remote.addLink")}
@@ -675,6 +687,15 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         {ov.upload_from_nzb && (
           <Button variant="secondary" icon={<Newspaper size={16} />} loading={busy === "nzb"} disabled={!!busy} onClick={addNzbFiles}>
             {t("upload.remote.addNzb")}
+          </Button>
+        )}
+        {!webUi() && (
+          <Button variant="secondary" icon={<Puzzle size={16} />} disabled={!!busy} aria-expanded={addonsOpen} onClick={() => {
+            setAddonsOpen(!addonsOpen);
+            setLinkOpen(false);
+            setDirectDownload(null);
+          }}>
+            {t("upload.addons.button")}
           </Button>
         )}
         {webUi() && <input ref={nzbInput} type="file" accept=".nzb" multiple hidden onChange={(e) => onNzbChosen(e.target.files)} />}
@@ -712,6 +733,14 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
           </Button>
         </div>
       </div>
+
+      {addonsOpen && (
+        <UploadAddons
+          disabled={!!busy}
+          onAdd={addAddonStream}
+          onClose={() => setAddonsOpen(false)}
+        />
+      )}
 
       {linkOpen && (
         <form

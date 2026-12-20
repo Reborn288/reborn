@@ -7,7 +7,7 @@
 // below the top 50 of the ranking. `?catalog=unsupported|offline|indexing`
 // changes the «Catálogo» tab.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { roleDownloads, roleUploads, type CatalogBrowseRequest, type CatalogBrowseVersion, type CatalogFacetValue, type CatalogIdentity, type CatalogTitle, type CatalogVersion, type DirectDownloadProgress, type PublicationReview, type RenameItem, type WorkerConfig } from "./ipc";
+import { roleDownloads, roleUploads, type CatalogBrowseRequest, type CatalogBrowseVersion, type CatalogFacetValue, type CatalogIdentity, type CatalogTitle, type CatalogVersion, type DirectDownloadProgress, type PublicationReview, type RenameItem, type StremioSavedAddon, type WorkerConfig } from "./ipc";
 
 export function installMocks() {
   mockWindows("main");
@@ -343,6 +343,23 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
     }));
   }
   let n = 0;
+  let addonConnected = false;
+  let nextAddonSource = 0;
+  let addonSource: number | null = null;
+  const savedAddonKey = "reborn.mock.saved-addons";
+  const savedAddons: StremioSavedAddon[] = JSON.parse(localStorage.getItem(savedAddonKey) ?? "[]");
+  const mockAddon = {
+    name: "Addon de prueba", types: ["movie", "series"], episode_catalog: true,
+    catalogs: [
+      { id: "movies", kind: "movie", name: "Películas", search: true, search_required: false },
+      { id: "series", kind: "series", name: "Series", search: false, search_required: false },
+    ],
+  };
+  function connectAddon() {
+    addonConnected = true;
+    addonSource = null;
+    return mockAddon;
+  }
   const downloads = new Map<string, () => void>();
   const view = (u: Up) => {
     const el = ((u.pausedAt ?? Date.now()) - u.started) / 1000;
@@ -363,6 +380,61 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
   return (cmd: string, a: Record<string, unknown>) => {
     switch (cmd) {
       case "up_set_languages": return mr(cmd, a);
+      case "up_addon_list": return structuredClone(savedAddons);
+      case "up_addon_connect": {
+        addonConnected = false;
+        addonSource = null;
+        const url = String(a.manifestUrl).replace(/^stremio:/, "https:");
+        if (!/^https:\/\/[^/]+.*\/manifest\.json(?:\?.*)?$/.test(url)) {
+          throw "addon_url_invalid";
+        }
+        const addon = connectAddon();
+        return crypto.subtle.digest("SHA-256", new TextEncoder().encode(url)).then((digest) => {
+          const id = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+          const saved = { id, name: addon.name };
+          if (!savedAddons.some((item) => item.id === id)) savedAddons.unshift(saved);
+          localStorage.setItem(savedAddonKey, JSON.stringify(savedAddons));
+          return { addon, saved };
+        });
+      }
+      case "up_addon_open":
+        if (!savedAddons.some((item) => item.id === a.id)) throw "addon_store_missing";
+        return connectAddon();
+      case "up_addon_remove": {
+        const index = savedAddons.findIndex((item) => item.id === a.id);
+        if (index < 0) throw "addon_store_missing";
+        savedAddons.splice(index, 1);
+        localStorage.setItem(savedAddonKey, JSON.stringify(savedAddons));
+        return;
+      }
+      case "up_addon_catalog": {
+        if (!addonConnected) throw "addon_selection_invalid";
+        const titles = a.kind === "series"
+          ? [{ id: "demo:series:42", name: "Serie de prueba", poster_id: 0 }]
+          : [
+              { id: "tt27503384", name: "Perfect Days", poster_id: 1 },
+              ...Array.from({ length: 28 }, (_, i) => ({ id: `demo:movie:${i + 1}`, name: `Película de prueba ${i + 1}` })),
+            ];
+        const search = String(a.search ?? "").toLowerCase();
+        return titles.filter((title) => title.name.toLowerCase().includes(search));
+      }
+      case "up_addon_poster":
+        return a.posterId === 0 || a.posterId === 1
+          ? "data:image/gif;base64,R0lGODlhAQABAIAAAGZm/wAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw=="
+          : null;
+      case "up_addon_episodes":
+        if (!addonConnected) throw "addon_selection_invalid";
+        return [{ id: "demo:episode:234", title: "Episodio piloto", season: 1, episode: 1 }];
+      case "up_addon_streams":
+        if (!addonConnected) throw "addon_selection_invalid";
+        addonSource = a.id === "unsupported" ? null : nextAddonSource++;
+        return {
+          streams: addonSource == null ? [] : [{ id: addonSource, name: "1080p", description: "Archivo de vídeo · HTTPS" }],
+          unsupported: 1,
+        };
+      case "up_add_addon_stream":
+        if (addonSource === null || addonSource !== a.streamId) throw "addon_selection_invalid";
+        return mr("mock_add_remote", { origin: "direct", archives: 0 });
       case "up_catalog_versions": {
         if (!joined() || scenario === "catalog-unsupported") return null;
         if (scenario === "catalog-offline") throw "coordinator offline";

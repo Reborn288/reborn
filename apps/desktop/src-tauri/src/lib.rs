@@ -15,8 +15,10 @@ mod catalog;
 mod media_renamer;
 mod preview;
 mod requests;
+mod saved_addons;
 mod telegram;
 mod upload;
+mod upload_addons;
 
 use reborn_worker::WorkerConfig;
 use reborn_worker::service::{LocalService, Overview, Res};
@@ -178,6 +180,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::clone(&state))
         .manage(upload::DirectDownload::default())
+        .manage(upload_addons::AddonState::default())
+        .manage(Arc::new(saved_addons::SavedAddons::default()))
         .manage(reborn_renamer::preview::PreviewServer::default())
         .manage(media_renamer::commands::RenamerState::new(
             state.secrets(),
@@ -290,6 +294,15 @@ pub fn run() {
             upload::up_dismiss,
             upload::up_fresh,
             upload::up_add_link,
+            upload::up_add_addon_stream,
+            upload_addons::up_addon_connect,
+            upload_addons::up_addon_list,
+            upload_addons::up_addon_open,
+            upload_addons::up_addon_remove,
+            upload_addons::up_addon_catalog,
+            upload_addons::up_addon_poster,
+            upload_addons::up_addon_episodes,
+            upload_addons::up_addon_streams,
             upload::up_cancel_direct_download,
             upload::up_add_nzb,
             upload::up_add_archives,

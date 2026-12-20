@@ -24,6 +24,7 @@ pub mod secrets;
 pub mod service;
 mod seven_zip;
 pub mod status;
+pub mod stremio;
 pub mod telegram;
 
 pub use config::{

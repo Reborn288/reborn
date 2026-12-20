@@ -1148,3 +1148,13 @@ real en la app Mac.
   la app de escritorio y la interfaz web desde otro equipo.
 - Renombrador multimedia: validar con claves reales de TMDB/TheTVDB y con las
   instalaciones de la release (macOS, Windows y Linux) que la `libmediainfo` incluida carga.
+
+
+## Addons de Stremio en «Subir»
+
+**Implementado en escritorio.** «Addons» guarda las URLs de manifiesto en el almacén de
+credenciales del sistema. Permite consultar catálogos con portadas, seleccionar episodios
+y preparar fuentes de archivos HTTPS en la lista de revisión de «Subir».
+
+**Validado con Stremtir:** manifiesto, catálogos, episodios, portadas y respuesta parcial
+HTTP de las fuentes directas. **Simulado:** importación y flujo de publicación.
