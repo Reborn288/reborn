@@ -4,8 +4,10 @@
 // season and takes them («En curso», so nobody else repeats them), lets them
 // go (back to pending) or marks them done, and the rest stay as they were. Uploads from
 // «Subir» are reported by the worker, and the site closes the requests they
-// answer by itself.
-import { ChevronDown, ChevronRight, Clapperboard, ExternalLink, Hand, ListChecks, RefreshCw, Search, Star, Tv, Undo2 } from "lucide-react";
+// answer by itself. «Revisar id» holds what a catalog («Moria») lists as
+// missing but Reborn already has under another TMDB id: nothing to upload,
+// only the id to check.
+import { ChevronDown, ChevronRight, Clapperboard, ExternalLink, Fingerprint, Hand, ListChecks, RefreshCw, Search, Star, Tv, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -14,18 +16,34 @@ import { requests, type EpisodeName, type RequestItem, type TitleDetail, type Ti
 import { cx, errorText } from "./MediaRenamer";
 import Reports from "./Reports";
 
-type Show = "open" | "in_progress" | "done";
+type Show = "open" | "in_progress" | "check_id" | "done";
 type Kind = "" | "movie" | "series";
-type Action = "in_progress" | "pending" | "done";
+type Action = "in_progress" | "pending" | "done" | "check_id";
 
 const statusTone: Record<RequestItem["status"], string> = {
   pending: "bg-field text-muted ring-line",
   approved: "bg-sky-50 text-sky-700 ring-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:ring-sky-900/60",
   in_progress: "bg-violet-50 text-violet-700 ring-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:ring-violet-900/60",
+  check_id: "bg-sky-50 text-sky-700 ring-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:ring-sky-900/60",
   rejected: "bg-red-50 text-red-700 ring-red-200 dark:bg-red-950/40 dark:text-red-300 dark:ring-red-900/60",
   done: "bg-emerald-50 text-emerald-700 ring-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:ring-emerald-900/60",
 };
 const OPEN = new Set<RequestItem["status"]>(["pending", "in_progress"]);
+/** Shown without «ver también las hechas», and changeable: open, or waiting for its id to be checked. */
+const SHOWN = new Set<RequestItem["status"]>([...OPEN, "check_id"]);
+
+/** Whether `r` may go to `to` from here. */
+function canMove(r: RequestItem, to: Action): boolean {
+  if (r.status === to) return false;
+  switch (to) {
+    case "in_progress": // nothing to upload while its id is being checked
+      return r.status !== "check_id";
+    case "pending": // let go of mine, or «falta de verdad»
+      return r.mine || r.status === "check_id";
+    default:
+      return true;
+  }
+}
 
 /** Text for an error code from the request site («requests_…[: detail]»). */
 export function useRequestsError() {
@@ -195,7 +213,7 @@ export default function Requests() {
 
       <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-card p-3 shadow-card">
         <div className="flex rounded-xl bg-field p-0.5" role="tablist">
-          {(["open", "in_progress", "done"] as Show[]).map((s) => (
+          {(["open", "in_progress", "check_id", "done"] as Show[]).map((s) => (
             <button
               key={s}
               type="button"
@@ -234,6 +252,8 @@ export default function Requests() {
         </label>
         <Button variant="ghost" icon={<RefreshCw size={16} />} loading={loading} onClick={load} aria-label={t("requests.refresh")} title={t("requests.refresh")} />
       </div>
+
+      {show === "check_id" && <Notice tone="info">{t("requests.checkIdHint")}</Notice>}
 
       <div className="rounded-2xl border border-line bg-card shadow-card">
         {shown.length === 0 ? (
@@ -312,7 +332,7 @@ function TitleRow({ group: g, open, onToggle, onChanged, onError }: { group: Tit
 }
 
 /** Requests this worker may change: open, and not «En curso» with someone else. */
-const changeable = (r: RequestItem) => OPEN.has(r.status) && !(r.status === "in_progress" && !r.mine);
+const changeable = (r: RequestItem) => SHOWN.has(r.status) && !(r.status === "in_progress" && !r.mine);
 
 function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChanged: () => void; onError: (e: string) => void }) {
   const { t } = useTranslation();
@@ -342,8 +362,8 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
     reload();
   }, [reload]);
 
-  const rows = useMemo(() => (detail?.requests ?? group.requests).filter((r) => showClosed || OPEN.has(r.status)), [detail, group.requests, showClosed]);
-  const closedCount = (detail?.requests ?? []).filter((r) => !OPEN.has(r.status)).length;
+  const rows = useMemo(() => (detail?.requests ?? group.requests).filter((r) => showClosed || SHOWN.has(r.status)), [detail, group.requests, showClosed]);
+  const closedCount = (detail?.requests ?? []).filter((r) => !SHOWN.has(r.status)).length;
   const editable = rows.filter(changeable);
   const commonNote = useMemo(() => {
     const n = new Map<string, number>();
@@ -371,10 +391,10 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
     });
 
   async function act(status: Action) {
-    const ids = picked.filter((r) => r.status !== status && (status !== "pending" || r.mine)).map((r) => r.id);
+    const ids = picked.filter((r) => canMove(r, status)).map((r) => r.id);
     // episodes with no request of their own are pending: taking or finishing them makes their request
     const episodes =
-      status === "pending"
+      status === "pending" || status === "check_id"
         ? []
         : [...selectedEps].map((k) => {
             const [season, episode] = k.split(":").map(Number);
@@ -457,7 +477,7 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
       {pickedCount > 0 && (
         <div className="sticky bottom-0 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-card px-3 py-2 shadow-card">
           <span className="flex-1 text-[13px] font-medium">{t("requests.selected", { count: pickedCount })}</span>
-          {(selectedEps.size > 0 || picked.some((r) => r.status !== "in_progress")) && (
+          {(selectedEps.size > 0 || picked.some((r) => canMove(r, "in_progress"))) && (
             <Button variant="secondary" className="h-8 px-3 text-xs" icon={<Hand size={14} />} loading={busy === "in_progress"} disabled={busy !== null} onClick={() => act("in_progress")}>
               {t("requests.take")}
             </Button>
@@ -465,6 +485,16 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
           {picked.some((r) => r.mine) && (
             <Button variant="ghost" className="h-8 px-3 text-xs" icon={<Undo2 size={14} />} loading={busy === "pending"} disabled={busy !== null} onClick={() => act("pending")}>
               {t("requests.release")}
+            </Button>
+          )}
+          {!picked.some((r) => r.mine) && picked.some((r) => r.status === "check_id") && (
+            <Button variant="ghost" className="h-8 px-3 text-xs" icon={<Undo2 size={14} />} loading={busy === "pending"} disabled={busy !== null} onClick={() => act("pending")} title={t("requests.reallyMissingHint")}>
+              {t("requests.reallyMissing")}
+            </Button>
+          )}
+          {picked.some((r) => canMove(r, "check_id")) && (
+            <Button variant="ghost" className="h-8 px-3 text-xs" icon={<Fingerprint size={14} />} loading={busy === "check_id"} disabled={busy !== null} onClick={() => act("check_id")} title={t("requests.toCheckIdHint")}>
+              {t("requests.toCheckId")}
             </Button>
           )}
           <Button variant="secondary" className="h-8 px-3 text-xs" icon={<ListChecks size={14} />} loading={busy === "done"} disabled={busy !== null} onClick={() => act("done")}>
@@ -690,11 +720,11 @@ function RequestLine({ r, label, sub, commonNote, selected, onSelect }: { r: Req
   const { t } = useTranslation();
   const can = changeable(r);
   const extra = [
-    r.handled_by && r.status !== "pending" ? (r.mine ? t("requests.byYou") : t("requests.by", { who: r.handled_by })) : null,
+    r.handled_by && r.status !== "pending" && r.status !== "check_id" ? (r.mine ? t("requests.byYou") : t("requests.by", { who: r.handled_by })) : null,
     r.note && r.note !== commonNote ? r.note : null,
   ].filter(Boolean);
   return (
-    <li className={cx("flex items-center gap-3 px-3 py-2", !OPEN.has(r.status) && "opacity-60")}>
+    <li className={cx("flex items-center gap-3 px-3 py-2", !SHOWN.has(r.status) && "opacity-60")}>
       <input type="checkbox" className="h-4 w-4 accent-violet-600 disabled:opacity-30" aria-label={label} disabled={!can} checked={selected} onChange={(e) => onSelect(e.target.checked)} />
       <div className="min-w-0 flex-1">
         <div className="truncate text-[13px]">

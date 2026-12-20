@@ -837,7 +837,8 @@ export const telegram = {
 // this worker's coordinator token. Finished uploads are reported by the worker.
 
 /** «approved» («Aceptada») only from a request site before 2026-12-19. */
-export type RequestStatus = "pending" | "approved" | "in_progress" | "rejected" | "done";
+/** «check_id» («Revisar id»): Reborn has the catalog's file under another TMDB id. */
+export type RequestStatus = "pending" | "approved" | "in_progress" | "check_id" | "rejected" | "done";
 export interface RequestItem {
   id: number;
   type: "movie" | "series";
@@ -860,7 +861,7 @@ export interface RequestItem {
   updated_at: number;
 }
 export interface RequestQuery {
-  status?: "open" | "in_progress" | "done";
+  status?: "open" | "in_progress" | "check_id" | "done";
   kind?: "movie" | "series";
   q?: string;
   tmdb?: number[];
@@ -877,7 +878,7 @@ export interface TitleGroup {
   requests: RequestItem[];
 }
 export interface TitleQuery {
-  status?: "open" | "in_progress" | "done";
+  status?: "open" | "in_progress" | "check_id" | "done";
   kind?: "movie" | "series";
   q?: string;
   offset?: number;
@@ -915,7 +916,7 @@ export const requests = {
   title: (kind: "movie" | "series", tmdbId: number) => call<TitleDetail>("rq_title", { kind, tmdbId }),
   episodes: (tmdbId: number, season: number) => call<SeasonEpisodes>("rq_episodes", { tmdbId, season }),
   /** `episodes`: single episodes of series `tmdbId` asked for whole (each becomes its own request). */
-  setStatusMany: (ids: number[], status: "in_progress" | "pending" | "done", whole?: { tmdbId: number; episodes: { season: number; episode: number }[] }) =>
+  setStatusMany: (ids: number[], status: "in_progress" | "pending" | "done" | "check_id", whole?: { tmdbId: number; episodes: { season: number; episode: number }[] }) =>
     call<{ changed: number[]; skipped: number[] }>("rq_set_status_many", { ids, status, tmdbId: whole?.tmdbId ?? null, episodes: whole?.episodes ?? null }),
   list: (query: RequestQuery) => call<{ total: number; items: RequestItem[] }>("rq_list", { query: { tmdb: [], offset: 0, ...query } }),
   setStatus: (id: number, status: "in_progress" | "pending" | "done") => call<null>("rq_set_status", { id, status }),

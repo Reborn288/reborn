@@ -622,7 +622,7 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
     case "rq_me": return { label: "zeta", uploader: true };
     case "rq_list": {
       const q = a.query as { status?: string; kind?: string; q?: string; tmdb?: number[]; offset?: number };
-      const statuses = q.status === "done" ? ["done"] : q.status === "in_progress" ? ["in_progress"] : ["pending", "in_progress"];
+      const statuses = q.status === "done" || q.status === "in_progress" || q.status === "check_id" ? [q.status] : ["pending", "in_progress"];
       const items = st.items
         .filter((r) => statuses.includes(r.status))
         .filter((r) => !q.kind || r.type === q.kind)
@@ -633,7 +633,7 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
     }
     case "rq_titles": {
       const q = a.query as { status?: string; kind?: string; q?: string; offset?: number };
-      const statuses = q.status === "done" ? ["done"] : q.status === "in_progress" ? ["in_progress"] : ["pending", "in_progress"];
+      const statuses = q.status === "done" || q.status === "in_progress" || q.status === "check_id" ? [q.status] : ["pending", "in_progress"];
       const rows = st.items
         .filter((r) => statuses.includes(r.status))
         .filter((r) => !q.kind || r.type === q.kind)
@@ -778,7 +778,7 @@ const reportsState: MockReport[] = (() => {
 
 const requestsState = (() => {
   const now = Math.floor(Date.now() / 1000);
-  type R = { id: number; type: "movie" | "series"; tmdb_id: number; season: number | null; episode: number | null; status: "pending" | "in_progress" | "done"; votes: number; title: string; year: number; poster: string | null; note: string | null; handled_by: string | null; source: string | null; mine: boolean; created_at: number; updated_at: number };
+  type R = { id: number; type: "movie" | "series"; tmdb_id: number; season: number | null; episode: number | null; status: "pending" | "in_progress" | "check_id" | "done"; votes: number; title: string; year: number; poster: string | null; note: string | null; handled_by: string | null; source: string | null; mine: boolean; created_at: number; updated_at: number };
   const r = (id: number, type: R["type"], tmdb_id: number, title: string, year: number, votes: number, extra: Partial<R> = {}): R => ({
     id, type, tmdb_id, season: null, episode: null, status: "pending", votes, title, year, poster: null, note: null, handled_by: null, source: null, mine: false, created_at: now - id * 3600, updated_at: now - id * 600, ...extra,
   });
@@ -793,7 +793,9 @@ const requestsState = (() => {
       // a series missing from Moria, one request per episode
       ...[1, 2, 3, 7, 8].map((e, i) => r(20 + i, "series", 82, "Animaniacs", 1993, 0, { season: 1, episode: 50 + e, source: "Moria", note: "Enlace de Moria caído" })),
       ...[4, 5].map((e, i) => r(30 + i, "series", 82, "Animaniacs", 1993, 0, { season: 2, episode: e, source: "Moria", note: "Enlace de Moria caído", ...(i === 0 ? { status: "in_progress" as const, handled_by: "kiko88" } : {}) })),
-      r(40, "series", 82, "Animaniacs", 1993, 0, { season: 3, episode: 1, source: "Moria", note: "El enlace de Moria es el mismo fichero que Reborn tiene como serie TMDB 4 T1E1: revisar" }),
+      r(40, "series", 82, "Animaniacs", 1993, 0, { season: 3, episode: 1, status: "check_id", source: "Moria", note: "El enlace de Moria es el mismo fichero que Reborn tiene como serie TMDB 4 T1E1: revisar" }),
+      // Moria's file is in Reborn under another id: «Revisar id», nothing to upload
+      ...[1, 2, 3].map((e) => r(60 + e, "series", 61389, "Los Caballeros del Zodiaco: El Lienzo Perdido", 2009, 0, { season: 1, episode: e, status: "check_id", source: "Moria", note: `El enlace de Moria es el mismo fichero que Reborn tiene como serie TMDB 42444 T7E${e}: revisar` })),
       // a series asked for whole: every episode can be picked
       r(50, "series", 65733, "Doraemon, el gato cósmico", 2005, 10),
     ],
