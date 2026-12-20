@@ -482,6 +482,15 @@ real en la app Mac.
 > temporada (`season` de `catalog-title-versions`, ya existente) y las ordena por capítulo y
 > calidad. El coordinador no cambia.
 
+> **«Revisar id» en «Peticiones» (2026-12-20)** — **Implementado; simulado** (`VITE_MOCK=1`;
+> web en reborn-requests #10, sin desplegar). Lo que Moria da por faltante pero Reborn ya tiene
+> como el mismo fichero con otra id de TMDB u otra numeración (nota «El enlace de Moria es el
+> mismo fichero que Reborn tiene como…») estaba en «Pendiente» y la gente lo intentaba subir.
+> Ahora tiene estado propio (`check_id`): no sale en «Abiertas», no se vota ni se coge, tiene su
+> pestaña y se cierra sola si Reborn lo tiene. En la app: «Falta de verdad» (vuelve a pendiente),
+> «Marcar hecha» y, desde una abierta, «Está con otra id». La migración de la web mueve las 823
+> pendientes de producción; `sync.ts` las clasifica en cada sincronización.
+
 > **Peticiones por título, con ficha de TMDB y capítulos (2026-12-19)** — **Implementado;
 > publicado en la 0.1.45; web desplegada** (reborn-requests #7 y #8, con la sincronización de
 > Moria por capítulo). La app se ha probado con `VITE_MOCK=1`; falta verla contra la web real
