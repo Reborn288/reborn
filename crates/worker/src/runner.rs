@@ -212,6 +212,7 @@ pub(crate) async fn compute_source_sample_hash(
 
 struct CachedAllDebrid {
     key_fp: String,
+    connections: usize,
     base_url: Option<String>,
     proxy_fp: Option<String>,
     provider: AllDebridProvider,
@@ -401,6 +402,7 @@ impl WorkerContext {
             && cached.key_fp == key_fp
             && cached.base_url == base_override
             && cached.proxy_fp == proxy_fp
+            && cached.connections == self.config.limits.download_connections
         {
             return Ok(cached.provider.clone());
         }
@@ -410,11 +412,13 @@ impl WorkerContext {
         }
         cfg.policy = self.overrides.policy;
         cfg.proxy = proxy;
+        cfg.download_connections = self.config.limits.download_connections;
         let provider = AllDebridProvider::new(cfg)?;
         *self.alldebrid_cache.lock().unwrap() = Some(CachedAllDebrid {
             key_fp,
             base_url: base_override,
             proxy_fp,
+            connections: self.config.limits.download_connections,
             provider: provider.clone(),
         });
         Ok(provider)

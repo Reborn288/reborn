@@ -174,6 +174,9 @@ enum Cmd {
         upload: Option<ByteRate>,
         #[arg(long)]
         buffer: Option<ByteSize>,
+        /// Connections per file downloaded from AllDebrid (1-10, default 3).
+        #[arg(long)]
+        download_connections: Option<usize>,
     },
     /// Check for updates or apply a signed release update immediately.
     Update {
@@ -840,6 +843,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             download,
             upload,
             buffer,
+            download_connections,
         } => {
             if let Some(d) = download {
                 config.limits.download = d;
@@ -850,10 +854,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             if let Some(b) = buffer {
                 config.limits.buffer_budget = b;
             }
+            if let Some(c) = download_connections {
+                config.limits.download_connections = c;
+            }
             config.save(&paths.config_file).map_err(|e| e.to_string())?;
             println!(
-                "download: {}  upload: {}  buffers: {}",
-                config.limits.download, config.limits.upload, config.limits.buffer_budget
+                "download: {}  upload: {}  buffers: {}  connections per file: {}",
+                config.limits.download,
+                config.limits.upload,
+                config.limits.buffer_budget,
+                config.limits.download_connections
             );
         }
         Cmd::Schedule { what } => {

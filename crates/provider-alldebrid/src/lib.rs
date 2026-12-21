@@ -40,6 +40,7 @@ use reborn_providers::http::{HttpByteSource, retry_after_secs};
 use reborn_providers::net_guard::{
     NetPolicy, ProxyConfig, guarded_bulk_client_title_case, guarded_http1_client_with_proxy,
 };
+use reborn_providers::parallel::{DEFAULT_CONNECTIONS, ParallelSource, Parallelism};
 use reborn_providers::{
     ByteSource, OpenedStream, ResolvedLink, SourceError, SourceFile, SourceProvider,
 };
@@ -209,6 +210,8 @@ pub struct AllDebridConfig {
     /// How long to wait for delayed links / magnets to become ready.
     pub max_delayed_wait: Duration,
     pub delayed_poll_interval: Duration,
+    /// Connections used to download each file (see [`reborn_providers::parallel`]).
+    pub download_connections: usize,
 }
 
 impl AllDebridConfig {
@@ -220,6 +223,7 @@ impl AllDebridConfig {
             proxy: None,
             max_delayed_wait: Duration::from_secs(600),
             delayed_poll_interval: Duration::from_secs(5),
+            download_connections: DEFAULT_CONNECTIONS,
         }
     }
 }
@@ -276,6 +280,7 @@ pub struct AllDebridClient {
     api: reqwest::Client,
     cfg: AllDebridConfig,
     limiter: ApiLimiter,
+    parallelism: Arc<Parallelism>,
 }
 
 #[derive(Deserialize)]
@@ -558,9 +563,11 @@ impl AllDebridClient {
         let http =
             guarded_bulk_client_title_case(cfg.policy, kodi_user_agent(), cfg.proxy.as_ref())
                 .map_err(|e| SourceError::Unexpected(reborn_core::redact(&e.to_string())))?;
+        let parallelism = Arc::new(Parallelism::new(cfg.download_connections));
         Ok(Self {
             http,
             api,
+            parallelism,
             cfg,
             limiter: ApiLimiter {
                 sent: Mutex::new(VecDeque::new()),
@@ -1192,12 +1199,16 @@ impl SourceProvider for AllDebridProvider {
             .clone()
             .ok_or_else(|| SourceError::Unexpected("file has no link".into()))?;
         let cached = self.take_cached_unlock(&hoster_link);
-        Ok(Box::new(AllDebridSource {
+        let source = AllDebridSource {
             client: Arc::clone(&self.client),
             hoster_link,
             cached: tokio::sync::Mutex::new(cached),
             current: tokio::sync::Mutex::new(None),
-        }))
+        };
+        Ok(Box::new(ParallelSource::new(
+            Arc::new(source),
+            Arc::clone(&self.client.parallelism),
+        )))
     }
 }
 
@@ -1207,7 +1218,7 @@ pub struct AllDebridSource {
     client: Arc<AllDebridClient>,
     hoster_link: String,
     cached: tokio::sync::Mutex<Option<CachedUnlock>>,
-    current: tokio::sync::Mutex<Option<HttpByteSource>>,
+    current: tokio::sync::Mutex<Option<Arc<HttpByteSource>>>,
 }
 
 impl AllDebridSource {
@@ -1242,31 +1253,54 @@ impl ByteSource for AllDebridSource {
 
 impl AllDebridSource {
     async fn open_inner(&self, offset: u64, end: Option<u64>) -> Result<OpenedStream, SourceError> {
-        let mut cur = self.current.lock().await;
-        let starting = cur.is_none();
-        if starting {
-            *cur = Some(self.open_cached_or_fresh().await?);
-        }
-        let res = match end {
-            Some(e) => cur.as_ref().unwrap().open_range(offset, e).await,
-            None => cur.as_ref().unwrap().open(offset).await,
-        };
-        match res {
-            Err(SourceError::Expired) => {
-                tracing::info!("download URL expired; requesting a new one from AllDebrid");
-                *cur = Some(self.fresh().await?);
-                match end {
-                    Some(e) => cur.as_ref().unwrap().open_range(offset, e).await,
-                    None => cur.as_ref().unwrap().open(offset).await,
+        // The lock is not held while requesting: several ranges open at once.
+        let (source, starting) = {
+            let mut cur = self.current.lock().await;
+            match &*cur {
+                Some(source) => (Arc::clone(source), false),
+                None => {
+                    let source = Arc::new(self.open_cached_or_fresh().await?);
+                    *cur = Some(Arc::clone(&source));
+                    (source, true)
                 }
             }
+        };
+        match request(&source, offset, end).await {
+            Err(SourceError::Expired) => {
+                let renewed = {
+                    let mut cur = self.current.lock().await;
+                    match &*cur {
+                        // Another range already got the new URL.
+                        Some(other) if !Arc::ptr_eq(other, &source) => Arc::clone(other),
+                        _ => {
+                            tracing::info!(
+                                "download URL expired; requesting a new one from AllDebrid"
+                            );
+                            let renewed = Arc::new(self.fresh().await?);
+                            *cur = Some(Arc::clone(&renewed));
+                            renewed
+                        }
+                    }
+                };
+                request(&renewed, offset, end).await
+            }
             other => {
-                drop(cur);
                 if starting && other.is_ok() {
                     self.client.delete_history().await;
                 }
                 other
             }
         }
+    }
+}
+
+async fn request(
+    source: &HttpByteSource,
+    offset: u64,
+    end: Option<u64>,
+) -> Result<OpenedStream, SourceError> {
+    match end {
+        Some(end) => source.open_range(offset, end).await,
+        None => source.open(offset).await,
     }
 }

@@ -282,7 +282,7 @@ export interface WorkerConfig {
   language: string;
   usenet_profiles: UsenetProfile[];
   active_usenet_profile: string | null;
-  limits: { download: number; upload: number; buffer_budget: number; max_concurrent_jobs: number };
+  limits: { download: number; upload: number; buffer_budget: number; max_concurrent_jobs: number; download_connections?: number };
   schedule: SchedulePolicy;
   coordinator: { enabled: boolean; url: string | null; worker_id: string | null; consent_at: number | null };
   output_dir: string | null;

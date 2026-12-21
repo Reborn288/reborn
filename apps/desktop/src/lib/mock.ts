@@ -45,7 +45,7 @@ export function installMocks() {
          { name: "comprobador", host: "news.eweka.nl", port: 563, tls: true, username: "demo2", max_connections: 20, newsgroups: [], segment_size: 716800, ca_pem: null, role: "checker" }]
       : [],
     active_usenet_profile: joined ? "destino" : null,
-    limits: { download: 0, upload: 0, buffer_budget: 67108864, max_concurrent_jobs: 1 },
+    limits: { download: 0, upload: 0, buffer_budget: 67108864, max_concurrent_jobs: 1, download_connections: 3 },
     schedule: forced === "cap" ? { stop_after_upload: 500e9 } : {}, coordinator: { enabled: joined, url: joined ? "https://coord.example" : null, worker_id: joined ? "w1" : null, consent_at: null },
     output_dir: null, nick: "zeta", source: joined ? "alldebrid" : null, source_usenet_profile: null,
   };

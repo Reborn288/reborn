@@ -152,6 +152,34 @@ async fn expired_download_url_is_refreshed() {
 }
 
 #[tokio::test]
+async fn large_files_are_downloaded_in_ranges() {
+    let m = AllDebridMock::start().await;
+    let o = HttpOrigin::start().await;
+    let size = 20 * 1024 * 1024;
+    let mut spec = FileSpec::new(size, 11);
+    spec.expected_user_agent = Some(kodi_user_agent());
+    let expired = o.url("expired-token");
+    m.add_link(
+        "https://h.example/big",
+        MockLink {
+            filename: "big".into(),
+            size,
+            download_urls: vec![expired, o.add("big", spec)],
+            delayed_polls: 0,
+            error: None,
+        },
+    );
+    let p = provider(&m, MOCK_API_KEY);
+    let r = p.resolve("https://h.example/big").await.unwrap();
+    assert_eq!(
+        read_all(&p, &r, 0).await,
+        synthetic::bytes(11, 0, size as usize)
+    );
+    assert_eq!(o.state.range_requests.load(Ordering::Relaxed), 3);
+    assert_eq!(m.unlock_count("https://h.example/big"), 2);
+}
+
+#[tokio::test]
 async fn redirectors_expand_to_multiple_files() {
     let m = AllDebridMock::start().await;
     m.add_link(

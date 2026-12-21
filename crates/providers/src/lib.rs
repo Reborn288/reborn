@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 pub mod http;
 pub mod local;
 pub mod net_guard;
+pub mod parallel;
 
 pub use http::{HttpByteSource, HttpClientOptions};
 pub use local::{LocalFileSource, local_file_validators};
