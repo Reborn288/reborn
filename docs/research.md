@@ -6,6 +6,14 @@ requieren validación con el servicio real.
 
 ## AllDebrid (API v4) — <https://docs.alldebrid.com/>
 
+- El trabajador imita las peticiones del addon de Kodi Palantir 3 (3.3.9):
+  `link/unlock` es un `GET` como `Palantir3` y `user` y `user/history/delete`
+  son `GET` como Chrome, los tres con `agent` y `apikey` en la URL. Como el
+  addon, **borra todo el historial de enlaces de la cuenta** tras cada
+  desbloqueo y al empezar cada descarga. El resto de llamadas usa la cabecera
+  `Authorization`. Los archivos se descargan con las cabeceras del reproductor
+  de Kodi 21.3 (`Host` va al final, no al principio) y el sistema real del
+  trabajador. No imita la huella TLS.
 - Base `https://api.alldebrid.com`. Autenticación: cabecera
   `Authorization: Bearer <apikey>`. El parámetro `agent` dejó de ser obligatorio
   (changelog 15/01/2025). La API key se obtiene en `alldebrid.com/apikeys` o

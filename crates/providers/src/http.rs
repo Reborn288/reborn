@@ -7,8 +7,9 @@ use futures::StreamExt;
 use reborn_core::Secret;
 use reqwest::StatusCode;
 use reqwest::header::{
-    ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG,
-    LAST_MODIFIED, RANGE, RETRY_AFTER,
+    ACCEPT, ACCEPT_CHARSET, ACCEPT_ENCODING, ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_ENCODING,
+    CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, LAST_MODIFIED, RANGE, RETRY_AFTER,
+    USER_AGENT as USER_AGENT_HEADER,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -33,6 +34,7 @@ pub struct HttpByteSource {
     url: Secret,
     policy: NetPolicy,
     file_responses_only: bool,
+    player: Option<&'static str>,
 }
 
 impl HttpByteSource {
@@ -48,6 +50,7 @@ impl HttpByteSource {
             url,
             policy,
             file_responses_only: false,
+            player: None,
         }
     }
 
@@ -56,6 +59,37 @@ impl HttpByteSource {
     pub fn with_file_responses_only(mut self) -> Self {
         self.file_responses_only = true;
         self
+    }
+
+    /// Ask for the file the way Kodi's player does: its headers, in its
+    /// order, and a `Range` even from the start. A server that compresses the
+    /// answer is asked again for the plain bytes.
+    pub fn with_player_headers(mut self, user_agent: &'static str) -> Self {
+        self.player = Some(user_agent);
+        self
+    }
+
+    async fn send(
+        &self,
+        url: url::Url,
+        range: Option<String>,
+        accept_encoding: &'static str,
+    ) -> Result<reqwest::Response, SourceError> {
+        let mut req = self.client.get(url);
+        let Some(user_agent) = self.player else {
+            if let Some(range) = range {
+                req = req.header(RANGE, range);
+            }
+            return req.send().await.map_err(net_err);
+        };
+        req.header(RANGE, range.unwrap_or_else(|| "bytes=0-".into()))
+            .header(USER_AGENT_HEADER, user_agent)
+            .header(ACCEPT, "*/*")
+            .header(ACCEPT_ENCODING, accept_encoding)
+            .header(ACCEPT_CHARSET, "UTF-8,*;q=0.8")
+            .send()
+            .await
+            .map_err(net_err)
     }
 
     async fn open_inner(
@@ -77,13 +111,33 @@ impl HttpByteSource {
         let url = url::Url::parse(self.url.expose())
             .map_err(|_| SourceError::Unexpected("invalid URL".into()))?;
         check_url(&url, self.policy).map_err(|e| SourceError::Blocked(e.to_string()))?;
-        let mut req = self.client.get(url);
-        if let Some(end) = end_exclusive {
-            req = req.header(RANGE, format!("bytes={offset}-{}", end - 1));
-        } else if offset > 0 {
-            req = req.header(RANGE, format!("bytes={offset}-"));
+        let range = match end_exclusive {
+            Some(end) => Some(format!("bytes={offset}-{}", end - 1)),
+            None => (offset > 0).then(|| format!("bytes={offset}-")),
+        };
+        let mut resp = self
+            .send(url.clone(), range.clone(), "deflate, gzip")
+            .await?;
+        // An empty file has no byte 0 to start a range at.
+        if self.player.is_some()
+            && range.is_none()
+            && resp.status() == StatusCode::RANGE_NOT_SATISFIABLE
+        {
+            resp = self.client.get(url.clone()).send().await.map_err(net_err)?;
         }
-        let resp = req.send().await.map_err(net_err)?;
+        if self.player.is_some()
+            && header_str(resp.headers(), CONTENT_ENCODING)
+                .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
+        {
+            resp = self.send(url, range, "identity").await?;
+            if header_str(resp.headers(), CONTENT_ENCODING)
+                .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
+            {
+                return Err(SourceError::Unexpected(
+                    "server insists on compressing the file".into(),
+                ));
+            }
+        }
         let status = resp.status();
         let h = resp.headers().clone();
         let mut validators = Validators {

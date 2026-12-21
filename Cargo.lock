@@ -2586,6 +2586,7 @@ name = "reborn-provider-alldebrid"
 version = "0.1.50"
 dependencies = [
  "async-trait",
+ "flate2",
  "futures",
  "reborn-core",
  "reborn-providers",

@@ -4,7 +4,7 @@
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -55,6 +55,8 @@ pub struct AdState {
     pub magnets: Mutex<HashMap<String, MockMagnet>>,
     delayed: Mutex<HashMap<String, (String, u32)>>,
     pub requests: AtomicU64,
+    /// Calls to `user/history/delete`.
+    pub history_deletes: AtomicU64,
     /// Respond 429 to the next N requests.
     pub force_429: AtomicU32,
     /// Respond with a non-JSON body to the next request.
@@ -92,7 +94,8 @@ impl AllDebridMock {
             .route("/v4/user", get(user))
             .route("/v4/link/infos", post(infos))
             .route("/v4/link/redirector", post(redirector))
-            .route("/v4/link/unlock", post(unlock))
+            .route("/v4/link/unlock", get(unlock))
+            .route("/v4/user/history/delete", get(history_delete))
             .route("/v4/link/delayed", post(delayed))
             .route("/v4/magnet/upload", post(magnet_upload))
             .route("/v4.1/magnet/status", post(magnet_status))
@@ -230,8 +233,31 @@ fn guard(st: &AdState, headers: &HeaderMap) -> Option<Response> {
     None
 }
 
-async fn user(State(st): State<Arc<AdState>>, headers: HeaderMap) -> Response {
-    if let Some(r) = guard(&st, &headers) {
+/// [`guard`] for the `GET`s that carry the key as `apikey` in the query.
+fn guard_query(st: &AdState, q: &[(String, String)]) -> Option<Response> {
+    let mut headers = HeaderMap::new();
+    if let Some(k) = values(q, "apikey").pop()
+        && let Ok(v) = format!("Bearer {k}").parse()
+    {
+        headers.insert("authorization", v);
+    }
+    guard(st, &headers)
+}
+
+fn query(q: &Option<String>) -> Vec<(String, String)> {
+    form(&Bytes::from(q.clone().unwrap_or_default()))
+}
+
+async fn history_delete(State(st): State<Arc<AdState>>, RawQuery(q): RawQuery) -> Response {
+    if let Some(r) = guard_query(&st, &query(&q)) {
+        return r;
+    }
+    st.history_deletes.fetch_add(1, Ordering::SeqCst);
+    ok(json!({"message": "Links were successfully deleted"}))
+}
+
+async fn user(State(st): State<Arc<AdState>>, RawQuery(q): RawQuery) -> Response {
+    if let Some(r) = guard_query(&st, &query(&q)) {
         return r;
     }
     ok(json!({"user": {
@@ -287,11 +313,11 @@ async fn redirector(State(st): State<Arc<AdState>>, headers: HeaderMap, body: By
     }
 }
 
-async fn unlock(State(st): State<Arc<AdState>>, headers: HeaderMap, body: Bytes) -> Response {
-    if let Some(r) = guard(&st, &headers) {
+async fn unlock(State(st): State<Arc<AdState>>, RawQuery(q): RawQuery) -> Response {
+    let f = query(&q);
+    if let Some(r) = guard_query(&st, &f) {
         return r;
     }
-    let f = form(&body);
     let link = values(&f, "link").pop().unwrap_or_default();
     let Some(m) = st.links.lock().unwrap().get(&link).cloned() else {
         return err(

@@ -14,7 +14,16 @@
 //! | magnet status      | `POST /v4.1/magnet/status`  | `statusCode` 0–3 busy, 4 ready, ≥5 err  |
 //! | magnet files       | `POST /v4/magnet/files`     | tree of `{n, s, l}` / `{n, e}`          |
 //!
-//! * Auth: `Authorization: Bearer <apikey>` (never in the URL).
+//! * API requests look like the ones of the Kodi add-on Palantir 3 (3.3.9):
+//!   its headers, over HTTP/1.1. `link/unlock` is a `GET` sent as `Palantir3`
+//!   with `agent`, `apikey` and `link` in the query; `user` and
+//!   `user/history/delete` are `GET`s with `agent` and `apikey` in the query
+//!   and a browser `User-Agent`. The other calls keep
+//!   `Authorization: Bearer <apikey>`. Request URLs carry the key: never log
+//!   them.
+//! * Files are downloaded with the headers of Kodi's player.
+//! * Like that add-on, the client **deletes the account's whole recent-links
+//!   history** after each unlock and again when a download starts.
 //! * Published limits: 12 req/s and 600 req/min (excess → 429/503). The
 //!   client stays below them with a local limiter and honours Retry-After.
 //! * Every response is `{status, data | error{code,message}}`; anything else
@@ -28,13 +37,20 @@
 use async_trait::async_trait;
 use reborn_core::Secret;
 use reborn_providers::http::{HttpByteSource, retry_after_secs};
-use reborn_providers::net_guard::{NetPolicy, ProxyConfig, guarded_bulk_client_with_proxy};
+use reborn_providers::net_guard::{
+    NetPolicy, ProxyConfig, guarded_bulk_client_title_case, guarded_http1_client_with_proxy,
+};
 use reborn_providers::{
     ByteSource, OpenedStream, ResolvedLink, SourceError, SourceFile, SourceProvider,
+};
+use reqwest::header::{
+    AUTHORIZATION, CONNECTION, CONTENT_ENCODING, CONTENT_TYPE, HOST, HeaderMap, HeaderValue,
+    USER_AGENT,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, VecDeque};
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,8 +59,139 @@ use std::time::{Duration, Instant};
 const UNLOCK_CACHE_TTL: Duration = Duration::from_secs(8 * 60);
 const UNLOCK_CACHE_MAX: usize = 64;
 
-// JDownloader's AllDebrid plugin sends "JDownloader " followed by its SVN revision.
-const ALLDEBRID_USER_AGENT: &str = "JDownloader 49866";
+// What Kodi 21.3 sends when it plays a file, with the system this worker runs
+// on; used to download the unlocked files.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+macro_rules! kodi_system {
+    () => {
+        "Macintosh; ARM Mac OS X 15_0"
+    };
+}
+#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+macro_rules! kodi_system {
+    () => {
+        "Macintosh; Intel Mac OS X 10_15_7"
+    };
+}
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "windows")),
+    target_arch = "aarch64"
+))]
+macro_rules! kodi_system {
+    () => {
+        "X11; Linux aarch64"
+    };
+}
+#[cfg(all(
+    not(any(target_os = "macos", target_os = "windows")),
+    not(target_arch = "aarch64")
+))]
+macro_rules! kodi_system {
+    () => {
+        "X11; Linux x86_64"
+    };
+}
+
+/// The `User-Agent` of file downloads.
+pub fn kodi_user_agent() -> &'static str {
+    static AGENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
+        format!(
+            "Kodi/21.3 ({}) App_Bitness/64 Version/21.3-(21.3.0)-Git:20251031-a3a448d26b",
+            system_name()
+        )
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn system_name() -> String {
+    kodi_system!().into()
+}
+
+/// Kodi on Windows names the exact build (`10.0.19045.5247`), so this reads
+/// the one of this computer.
+#[cfg(target_os = "windows")]
+fn system_name() -> String {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let version = std::process::Command::new("cmd")
+        .args(["/d", "/c", "ver"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .and_then(|o| windows_version(&String::from_utf8_lossy(&o.stdout)));
+    format!(
+        "Windows NT {}; Win64; x64",
+        version.as_deref().unwrap_or("10.0")
+    )
+}
+
+/// The number in `ver`'s answer, `Microsoft Windows [Version 10.0.19045.5247]`
+/// (the word before it is translated).
+#[cfg(any(target_os = "windows", test))]
+fn windows_version(ver: &str) -> Option<String> {
+    let inside = ver.split_once('[')?.1.split_once(']')?.0;
+    let number = inside.split_whitespace().last()?;
+    let parts: Vec<&str> = number.split('.').collect();
+    let numeric = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    (parts.len() >= 3 && parts.iter().all(numeric)).then(|| number.to_string())
+}
+
+#[cfg(test)]
+mod windows_version_tests {
+    use super::windows_version;
+
+    #[test]
+    fn reads_the_build_in_any_language() {
+        for (ver, expected) in [
+            (
+                "\r\nMicrosoft Windows [Version 10.0.19045.5247]\r\n",
+                "10.0.19045.5247",
+            ),
+            (
+                "Microsoft Windows [Versi\u{fffd}n 10.0.26100.2314]",
+                "10.0.26100.2314",
+            ),
+        ] {
+            assert_eq!(windows_version(ver).as_deref(), Some(expected));
+        }
+        assert_eq!(windows_version("no version here"), None);
+        assert_eq!(windows_version("Windows [Version ten]"), None);
+    }
+}
+
+// What Palantir 3 sends to the API.
+const PALANTIR_AGENT: &str = "Palantir3";
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
+     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+const PALANTIR_HEADERS: [(&str, &str); 5] = [
+    (
+        "accept",
+        "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    ),
+    ("accept-language", "es-ES,es;q=0.8,en-US;q=0.5,en;q=0.3"),
+    ("accept-charset", "UTF-8"),
+    ("accept-encoding", "gzip"),
+    ("upgrade-insecure-requests", "1"),
+];
+/// How long the calls Palantir makes around an unlock may hold up a transfer.
+const EXTRA_CALL_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_RESPONSE: usize = 8 * 1024 * 1024;
+
+/// Python's `urllib.parse.quote_plus`, as Palantir encodes query values.
+fn quote_plus(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' => {
+                out.push(char::from(b))
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
 
 pub const DEFAULT_BASE_URL: &str = "https://api.alldebrid.com";
 
@@ -123,7 +270,10 @@ impl ApiLimiter {
 }
 
 pub struct AllDebridClient {
+    /// Downloads the unlocked files.
     http: reqwest::Client,
+    /// Talks to the API.
+    api: reqwest::Client,
     cfg: AllDebridConfig,
     limiter: ApiLimiter,
 }
@@ -388,12 +538,15 @@ impl AllDebridClient {
             .map_err(|_| SourceError::Unexpected("invalid base URL".into()))?;
         reborn_providers::net_guard::check_url(&base, cfg.policy)
             .map_err(|e| SourceError::Blocked(e.to_string()))?;
-        // The same client downloads the unlocked files.
+        let api =
+            guarded_http1_client_with_proxy(cfg.policy, BROWSER_USER_AGENT, cfg.proxy.as_ref())
+                .map_err(|e| SourceError::Unexpected(reborn_core::redact(&e.to_string())))?;
         let http =
-            guarded_bulk_client_with_proxy(cfg.policy, ALLDEBRID_USER_AGENT, cfg.proxy.as_ref())
+            guarded_bulk_client_title_case(cfg.policy, kodi_user_agent(), cfg.proxy.as_ref())
                 .map_err(|e| SourceError::Unexpected(reborn_core::redact(&e.to_string())))?;
         Ok(Self {
             http,
+            api,
             cfg,
             limiter: ApiLimiter {
                 sent: Mutex::new(VecDeque::new()),
@@ -401,32 +554,92 @@ impl AllDebridClient {
         })
     }
 
+    /// Headers common to every API request, in the order Palantir sends them.
+    fn headers(&self, url: &str, user_agent: &'static str) -> Result<HeaderMap, SourceError> {
+        let url =
+            url::Url::parse(url).map_err(|_| SourceError::Unexpected("invalid API URL".into()))?;
+        let mut host = url.host_str().unwrap_or_default().to_string();
+        if let Some(port) = url.port() {
+            host = format!("{host}:{port}");
+        }
+        let mut h = HeaderMap::new();
+        h.insert(
+            HOST,
+            HeaderValue::from_str(&host)
+                .map_err(|_| SourceError::Unexpected("invalid API host".into()))?,
+        );
+        h.insert(USER_AGENT, HeaderValue::from_static(user_agent));
+        for (name, value) in PALANTIR_HEADERS {
+            h.insert(name, HeaderValue::from_static(value));
+        }
+        Ok(h)
+    }
+
     async fn call<T: DeserializeOwned>(
         &self,
-        get: bool,
         path: &str,
         params: &[(&str, &str)],
     ) -> Result<T, SourceError> {
-        self.limiter.wait().await;
         let url = format!("{}{}", self.cfg.base_url.trim_end_matches('/'), path);
-        let auth = format!("Bearer {}", self.cfg.api_key.expose());
-        let req = if get {
-            self.http.get(&url)
-        } else {
+        let mut headers = self.headers(&url, BROWSER_USER_AGENT)?;
+        // Its own block: the serializer is not `Send`.
+        let body = {
             let mut ser = url::form_urlencoded::Serializer::new(String::new());
             for (k, v) in params {
                 ser.append_pair(k, v);
             }
-            self.http
-                .post(&url)
-                .header(
-                    reqwest::header::CONTENT_TYPE,
-                    "application/x-www-form-urlencoded",
-                )
-                .body(ser.finish())
+            ser.finish()
         };
+        headers.insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        );
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.cfg.api_key.expose()))
+            .map_err(|_| SourceError::Auth("API key is empty or malformed".into()))?;
+        auth.set_sensitive(true);
+        headers.insert(AUTHORIZATION, auth);
+        headers.insert(CONNECTION, HeaderValue::from_static("close"));
+        self.send(self.api.post(&url).headers(headers).body(body))
+            .await
+    }
+
+    /// A `GET` the way Palantir does it: key in the query, no `Authorization`.
+    async fn palantir_get<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        user_agent: &'static str,
+        link: Option<&str>,
+    ) -> Result<T, SourceError> {
+        let mut url = format!(
+            "{}{path}?agent={PALANTIR_AGENT}&apikey={}",
+            self.cfg.base_url.trim_end_matches('/'),
+            quote_plus(self.cfg.api_key.expose())
+        );
+        if let Some(link) = link {
+            url.push_str("&link=");
+            url.push_str(&quote_plus(link));
+        }
+        let mut headers = self.headers(&url, user_agent)?;
+        headers.insert(CONNECTION, HeaderValue::from_static("close"));
+        self.send(self.api.get(&url).headers(headers)).await
+    }
+
+    /// Empties the account's recent-links history. Failures are ignored.
+    async fn delete_history(&self) {
+        let call = self.palantir_get::<serde_json::Value>(
+            "/v4/user/history/delete",
+            BROWSER_USER_AGENT,
+            None,
+        );
+        let _ = tokio::time::timeout(EXTRA_CALL_TIMEOUT, call).await;
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        req: reqwest::RequestBuilder,
+    ) -> Result<T, SourceError> {
+        self.limiter.wait().await;
         let resp = req
-            .header(reqwest::header::AUTHORIZATION, auth)
             .send()
             .await
             .map_err(|e| SourceError::Network(reborn_core::redact(&e.without_url().to_string())))?;
@@ -442,11 +655,25 @@ impl AllDebridClient {
                 status.as_u16()
             )));
         }
-        let body = resp
+        let gzip = resp
+            .headers()
+            .get(CONTENT_ENCODING)
+            .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
+        let mut body = resp
             .bytes()
             .await
-            .map_err(|e| SourceError::Network(e.without_url().to_string()))?;
-        if body.len() > 8 * 1024 * 1024 {
+            .map_err(|e| SourceError::Network(e.without_url().to_string()))?
+            .to_vec();
+        if gzip {
+            // Asked for by hand, so reqwest does not undo it.
+            let mut plain = Vec::new();
+            flate2::read::GzDecoder::new(body.as_slice())
+                .take(MAX_RESPONSE as u64 + 1)
+                .read_to_end(&mut plain)
+                .map_err(|e| SourceError::Unexpected(format!("invalid gzip response: {e}")))?;
+            body = plain;
+        }
+        if body.len() > MAX_RESPONSE {
             return Err(SourceError::Unexpected("response too large".into()));
         }
         let env: Envelope<T> = serde_json::from_slice(&body).map_err(|e| {
@@ -465,28 +692,55 @@ impl AllDebridClient {
         }
     }
 
+    fn download_source(&self, url: Secret) -> HttpByteSource {
+        HttpByteSource::with_client(self.http.clone(), url, self.cfg.policy)
+            .with_player_headers(kodi_user_agent())
+    }
+
     /// Validates the API key and returns account information.
     pub async fn account(&self) -> Result<AccountInfo, SourceError> {
-        Ok(self.call::<UserData>(true, "/v4/user", &[]).await?.user)
+        Ok(self
+            .palantir_get::<UserData>("/v4/user", BROWSER_USER_AGENT, None)
+            .await?
+            .user)
     }
 
     pub async fn link_infos(&self, links: &[&str]) -> Result<Vec<LinkInfo>, SourceError> {
         let params: Vec<(&str, &str)> = links.iter().map(|l| ("link[]", *l)).collect();
         Ok(self
-            .call::<InfosData>(false, "/v4/link/infos", &params)
+            .call::<InfosData>("/v4/link/infos", &params)
             .await?
             .infos)
     }
 
     pub async fn redirector(&self, link: &str) -> Result<Vec<String>, SourceError> {
         Ok(self
-            .call::<RedirectorData>(false, "/v4/link/redirector", &[("link", link)])
+            .call::<RedirectorData>("/v4/link/redirector", &[("link", link)])
             .await?
             .links)
     }
 
     pub async fn unlock(&self, link: &str) -> Result<Unlocked, SourceError> {
-        self.call(false, "/v4/link/unlock", &[("link", link)]).await
+        let res: Result<Unlocked, SourceError> = self
+            .palantir_get("/v4/link/unlock", PALANTIR_AGENT, Some(link))
+            .await;
+        // Palantir's order: after a success it reads the account (expiry), and
+        // unless the key was refused it then deletes the history.
+        if res.is_ok() {
+            let _ = tokio::time::timeout(EXTRA_CALL_TIMEOUT, self.account()).await;
+        }
+        // A delayed link is still being generated: leave the history alone
+        // until its download starts.
+        let delete = match &res {
+            Ok(u) => u.link.as_deref().is_some_and(|l| !l.is_empty()),
+            Err(SourceError::Auth(_) | SourceError::Network(_)) => false,
+            Err(SourceError::RateLimited { .. }) => false,
+            Err(_) => true,
+        };
+        if delete {
+            self.delete_history().await;
+        }
+        res
     }
 
     /// Unlocks and, if generation is delayed, polls until the URL is ready.
@@ -508,9 +762,7 @@ impl AllDebridClient {
         let deadline = Instant::now() + self.cfg.max_delayed_wait;
         loop {
             tokio::time::sleep(self.cfg.delayed_poll_interval).await;
-            let d: DelayedData = self
-                .call(false, "/v4/link/delayed", &[("id", delayed)])
-                .await?;
+            let d: DelayedData = self.call("/v4/link/delayed", &[("id", delayed)]).await?;
             match d.status {
                 2 => {
                     let l = d.link.filter(|l| !l.is_empty()).ok_or_else(|| {
@@ -535,7 +787,7 @@ impl AllDebridClient {
 
     pub async fn magnet_upload(&self, magnet: &str) -> Result<MagnetUploaded, SourceError> {
         let d: MagnetUploadData = self
-            .call(false, "/v4/magnet/upload", &[("magnets[]", magnet)])
+            .call("/v4/magnet/upload", &[("magnets[]", magnet)])
             .await?;
         let m = d
             .magnets
@@ -552,7 +804,7 @@ impl AllDebridClient {
     pub async fn magnet_delete(&self, id: u64) -> Result<(), SourceError> {
         let id = id.to_string();
         let _: serde_json::Value = self
-            .call(false, "/v4/magnet/delete", &[("id", id.as_str())])
+            .call("/v4/magnet/delete", &[("id", id.as_str())])
             .await?;
         Ok(())
     }
@@ -574,7 +826,7 @@ impl AllDebridClient {
     pub async fn magnet_status(&self, id: u64) -> Result<MagnetStatus, SourceError> {
         let id = id.to_string();
         let d: MagnetStatusData = self
-            .call(false, "/v4.1/magnet/status", &[("id", id.as_str())])
+            .call("/v4.1/magnet/status", &[("id", id.as_str())])
             .await?;
         match d.magnets {
             MagnetsField::One(m) => Ok(m),
@@ -588,7 +840,7 @@ impl AllDebridClient {
     pub async fn magnet_files(&self, id: u64) -> Result<Vec<FileNode>, SourceError> {
         let id = id.to_string();
         let d: MagnetFilesData = self
-            .call(false, "/v4/magnet/files", &[("id[]", id.as_str())])
+            .call("/v4/magnet/files", &[("id[]", id.as_str())])
             .await?;
         let m = d
             .magnets
@@ -876,8 +1128,7 @@ impl AllDebridProvider {
     }
 
     async fn meta_from_download_url(&self, url: Secret) -> (Option<String>, Option<u64>) {
-        let src =
-            HttpByteSource::with_client(self.client.http.clone(), url, self.client.cfg.policy);
+        let src = self.client.download_source(url);
         let mut name = None;
         let mut size = None;
         if let Ok(opened) = src.open(0).await {
@@ -948,28 +1199,16 @@ pub struct AllDebridSource {
 impl AllDebridSource {
     async fn fresh(&self) -> Result<HttpByteSource, SourceError> {
         let (url, _) = self.client.download_url(&self.hoster_link).await?;
-        Ok(HttpByteSource::with_client(
-            self.client.http.clone(),
-            url,
-            self.client.cfg.policy,
-        ))
+        Ok(self.client.download_source(url))
     }
 
     async fn open_cached_or_fresh(&self) -> Result<HttpByteSource, SourceError> {
         let cached = self.cached.lock().await.take();
         match cached {
-            Some(CachedUnlock::Ready(url)) => Ok(HttpByteSource::with_client(
-                self.client.http.clone(),
-                url,
-                self.client.cfg.policy,
-            )),
+            Some(CachedUnlock::Ready(url)) => Ok(self.client.download_source(url)),
             Some(CachedUnlock::Delayed(id)) => {
                 let url = self.client.poll_delayed(&id).await?;
-                Ok(HttpByteSource::with_client(
-                    self.client.http.clone(),
-                    url,
-                    self.client.cfg.policy,
-                ))
+                Ok(self.client.download_source(url))
             }
             None => self.fresh().await,
         }
@@ -990,7 +1229,8 @@ impl ByteSource for AllDebridSource {
 impl AllDebridSource {
     async fn open_inner(&self, offset: u64, end: Option<u64>) -> Result<OpenedStream, SourceError> {
         let mut cur = self.current.lock().await;
-        if cur.is_none() {
+        let starting = cur.is_none();
+        if starting {
             *cur = Some(self.open_cached_or_fresh().await?);
         }
         let res = match end {
@@ -1006,7 +1246,13 @@ impl AllDebridSource {
                     None => cur.as_ref().unwrap().open(offset).await,
                 }
             }
-            other => other,
+            other => {
+                drop(cur);
+                if starting && other.is_ok() {
+                    self.client.delete_history().await;
+                }
+                other
+            }
         }
     }
 }

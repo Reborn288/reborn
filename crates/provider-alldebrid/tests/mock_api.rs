@@ -1,6 +1,6 @@
 use futures::StreamExt;
 use reborn_core::Secret;
-use reborn_provider_alldebrid::{AllDebridConfig, AllDebridProvider};
+use reborn_provider_alldebrid::{AllDebridConfig, AllDebridProvider, kodi_user_agent};
 use reborn_providers::net_guard::NetPolicy;
 use reborn_providers::{SourceError, SourceProvider};
 use reborn_testkit::alldebrid_mock::{AllDebridMock, MOCK_API_KEY, MockLink, MockMagnet};
@@ -79,7 +79,7 @@ async fn resolves_hoster_link_and_streams() {
     let m = AllDebridMock::start().await;
     let o = HttpOrigin::start().await;
     let mut file = FileSpec::new(50_000, 5);
-    file.expected_user_agent = Some("JDownloader 49866");
+    file.expected_user_agent = Some(kodi_user_agent());
     let url = o.add("dl1", file);
     m.add_link(
         "https://hoster.example/f/1",
@@ -123,7 +123,10 @@ async fn delayed_links_are_polled() {
     );
     let p = provider(&m, MOCK_API_KEY);
     let r = p.resolve("https://h.example/d").await.unwrap();
+    // Nothing is deleted while the link is still being generated.
+    assert_eq!(m.state.history_deletes.load(Ordering::SeqCst), 0);
     assert_eq!(read_all(&p, &r, 0).await, synthetic::bytes(6, 0, 1000));
+    assert_eq!(m.state.history_deletes.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -387,7 +390,7 @@ async fn placeholder_name_is_replaced_by_the_real_one() {
         assert_eq!(r.files[0].name, want, "{link}");
     }
     // A normal single-file hoster link unlocks once during resolve and reuses
-    // that URL when streaming (1 API call total, never a second unlock).
+    // that URL when streaming (one unlock, never a second one).
     m.add_link(
         "https://h.example/e",
         MockLink {
@@ -398,16 +401,18 @@ async fn placeholder_name_is_replaced_by_the_real_one() {
             error: None,
         },
     );
+    let deletes = m.state.history_deletes.load(Ordering::SeqCst);
     let before = m.state.requests.load(Ordering::SeqCst);
     let r = p.resolve("https://h.example/e").await.unwrap();
     assert_eq!(r.files[0].name, "Normal.mkv");
     assert_eq!(read_all(&p, &r, 0).await, synthetic::bytes(5, 0, 1000));
     assert_eq!(m.unlock_count("https://h.example/e"), 1);
-    assert_eq!(m.state.requests.load(Ordering::SeqCst) - before, 1);
+    assert_eq!(m.state.requests.load(Ordering::SeqCst) - before, 4);
+    assert_eq!(m.state.history_deletes.load(Ordering::SeqCst), deletes + 2);
 }
 
 #[tokio::test]
-async fn link_down_costs_a_single_api_request() {
+async fn link_down_costs_a_single_unlock() {
     let m = AllDebridMock::start().await;
     m.add_link(
         "https://h.example/dead",
@@ -425,7 +430,7 @@ async fn link_down_costs_a_single_api_request() {
         p.resolve("https://h.example/dead").await,
         Err(SourceError::Unavailable(_))
     ));
-    assert_eq!(m.state.requests.load(Ordering::SeqCst) - before, 1);
+    assert_eq!(m.state.requests.load(Ordering::SeqCst) - before, 2);
 }
 
 /// Minimal local HTTP/1.1 stub for testing endpoint-specific responses without
@@ -449,6 +454,7 @@ async fn start_stub(handler: impl Fn(&str) -> (u16, String) + Send + Sync + 'sta
                     .lines()
                     .next()
                     .and_then(|l| l.split_whitespace().nth(1))
+                    .and_then(|p| p.split('?').next())
                     .unwrap_or("/");
                 let (status, body) = h(path);
                 let reason = match status {
@@ -590,4 +596,180 @@ async fn missing_infos_size_falls_back_to_unlock_and_http_headers() {
     let r = p.resolve("https://h.example/m2").await.unwrap();
     assert_eq!(r.files[0].name, "movie.mkv");
     assert_eq!(r.files[0].size, Some(12_345));
+}
+
+/// Records each raw request and answers like the API.
+async fn record_requests() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = std::sync::Arc::clone(&seen);
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = if req.starts_with("GET /v4/user?") {
+                json!({"status":"success","data":{"user":{"username":"u"}}})
+            } else {
+                json!({"status":"success","data":{"link":"https://d.example/f","filename":"f"}})
+            }
+            .to_string();
+            log.lock().unwrap().push(req);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+#[tokio::test]
+async fn unlock_requests_match_palantir_byte_for_byte() {
+    let (base, seen) = record_requests().await;
+    let host = base.trim_start_matches("http://").to_string();
+    let mut cfg = AllDebridConfig::new(Secret::new(MOCK_API_KEY));
+    cfg.base_url = base;
+    cfg.policy = NetPolicy::LOCAL_TESTING;
+    let p = AllDebridProvider::new(cfg).unwrap();
+    p.client()
+        .unlock("https://1fichier.com/?abc 1~*")
+        .await
+        .unwrap();
+
+    let request = |line: &str, agent: &str| {
+        format!(
+            "GET {line} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {agent}\r\n\
+             Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n\
+             Accept-Language: es-ES,es;q=0.8,en-US;q=0.5,en;q=0.3\r\n\
+             Accept-Charset: UTF-8\r\nAccept-Encoding: gzip\r\n\
+             Upgrade-Insecure-Requests: 1\r\nConnection: close\r\n\r\n"
+        )
+    };
+    let chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                  (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+    let auth = format!("agent=Palantir3&apikey={MOCK_API_KEY}");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            request(
+                &format!("/v4/link/unlock?{auth}&link=https%3A%2F%2F1fichier.com%2F%3Fabc+1~%2A"),
+                "Palantir3"
+            ),
+            request(&format!("/v4/user?{auth}"), chrome),
+            request(&format!("/v4/user/history/delete?{auth}"), chrome),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn downloads_ask_like_kodi_and_refuse_compressed_bytes() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = std::sync::Arc::clone(&seen);
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            // Compresses for whoever accepts it.
+            let extra = if req.contains("Accept-Encoding: identity") {
+                ""
+            } else {
+                "Content-Encoding: gzip\r\n"
+            };
+            log.lock().unwrap().push(req);
+            let resp = format!(
+                "HTTP/1.1 206 Partial Content\r\n{extra}Content-Range: bytes 0-3/4\r\n\
+                 Content-Length: 4\r\nConnection: close\r\n\r\ndata"
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    let ua = "Kodi/test";
+    let client = reborn_providers::net_guard::guarded_bulk_client_title_case(
+        NetPolicy::LOCAL_TESTING,
+        ua,
+        None,
+    )
+    .unwrap();
+    let src = reborn_providers::http::HttpByteSource::with_client(
+        client,
+        Secret::new(format!("http://{addr}/f")),
+        NetPolicy::LOCAL_TESTING,
+    )
+    .with_player_headers(ua);
+    let mut o = reborn_providers::ByteSource::open(&src, 0).await.unwrap();
+    assert_eq!(o.stream.next().await.unwrap().unwrap().as_ref(), b"data");
+    let request = |encoding: &str| {
+        format!(
+            "GET /f HTTP/1.1\r\nRange: bytes=0-\r\nUser-Agent: {ua}\r\nAccept: */*\r\n\
+             Accept-Encoding: {encoding}\r\nAccept-Charset: UTF-8,*;q=0.8\r\n\
+             Host: {addr}\r\n\r\n"
+        )
+    };
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [request("deflate, gzip"), request("identity")]
+    );
+}
+
+#[test]
+fn download_user_agent_names_this_system() {
+    let system = match std::env::consts::OS {
+        "macos" => "Mac OS X",
+        "windows" => "Windows NT",
+        _ => "Linux",
+    };
+    let agent = kodi_user_agent();
+    assert!(agent.starts_with("Kodi/21.3 ("));
+    assert!(agent.contains(system), "{agent}");
+}
+
+#[tokio::test]
+async fn an_empty_file_still_downloads_with_player_headers() {
+    let base = start_stub_raw().await;
+    let ua = "Kodi/test";
+    let client = reborn_providers::net_guard::guarded_bulk_client_title_case(
+        NetPolicy::LOCAL_TESTING,
+        ua,
+        None,
+    )
+    .unwrap();
+    let src = reborn_providers::http::HttpByteSource::with_client(
+        client,
+        Secret::new(format!("{base}/empty")),
+        NetPolicy::LOCAL_TESTING,
+    )
+    .with_player_headers(ua);
+    let mut o = reborn_providers::ByteSource::open(&src, 0).await.unwrap();
+    assert_eq!(o.validators.size, Some(0));
+    assert!(o.stream.next().await.is_none());
+}
+
+/// Refuses any `Range`, as servers do for an empty file.
+async fn start_stub_raw() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let status = if String::from_utf8_lossy(&buf[..n]).contains("Range:") {
+                "416 Range Not Satisfiable"
+            } else {
+                "200 OK"
+            };
+            let resp =
+                format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+    format!("http://{addr}")
 }
