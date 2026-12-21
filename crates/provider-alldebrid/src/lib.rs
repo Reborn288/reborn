@@ -73,12 +73,6 @@ macro_rules! kodi_system {
         "Macintosh; Intel Mac OS X 10_15_7"
     };
 }
-#[cfg(target_os = "windows")]
-macro_rules! kodi_system {
-    () => {
-        "Windows NT 10.0; Win64; x64"
-    };
-}
 #[cfg(all(
     not(any(target_os = "macos", target_os = "windows")),
     target_arch = "aarch64"
@@ -99,11 +93,72 @@ macro_rules! kodi_system {
 }
 
 /// The `User-Agent` of file downloads.
-pub const KODI_USER_AGENT: &str = concat!(
-    "Kodi/21.3 (",
-    kodi_system!(),
-    ") App_Bitness/64 Version/21.3-(21.3.0)-Git:20251031-a3a448d26b"
-);
+pub fn kodi_user_agent() -> &'static str {
+    static AGENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
+        format!(
+            "Kodi/21.3 ({}) App_Bitness/64 Version/21.3-(21.3.0)-Git:20251031-a3a448d26b",
+            system_name()
+        )
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn system_name() -> String {
+    kodi_system!().into()
+}
+
+/// Kodi on Windows names the exact build (`10.0.19045.5247`), so this reads
+/// the one of this computer.
+#[cfg(target_os = "windows")]
+fn system_name() -> String {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let version = std::process::Command::new("cmd")
+        .args(["/d", "/c", "ver"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .and_then(|o| windows_version(&String::from_utf8_lossy(&o.stdout)));
+    format!(
+        "Windows NT {}; Win64; x64",
+        version.as_deref().unwrap_or("10.0")
+    )
+}
+
+/// The number in `ver`'s answer, `Microsoft Windows [Version 10.0.19045.5247]`
+/// (the word before it is translated).
+#[cfg(any(target_os = "windows", test))]
+fn windows_version(ver: &str) -> Option<String> {
+    let inside = ver.split_once('[')?.1.split_once(']')?.0;
+    let number = inside.split_whitespace().last()?;
+    let parts: Vec<&str> = number.split('.').collect();
+    let numeric = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    (parts.len() >= 3 && parts.iter().all(numeric)).then(|| number.to_string())
+}
+
+#[cfg(test)]
+mod windows_version_tests {
+    use super::windows_version;
+
+    #[test]
+    fn reads_the_build_in_any_language() {
+        for (ver, expected) in [
+            (
+                "\r\nMicrosoft Windows [Version 10.0.19045.5247]\r\n",
+                "10.0.19045.5247",
+            ),
+            (
+                "Microsoft Windows [Versi\u{fffd}n 10.0.26100.2314]",
+                "10.0.26100.2314",
+            ),
+        ] {
+            assert_eq!(windows_version(ver).as_deref(), Some(expected));
+        }
+        assert_eq!(windows_version("no version here"), None);
+        assert_eq!(windows_version("Windows [Version ten]"), None);
+    }
+}
 
 // What Palantir 3 sends to the API.
 const PALANTIR_AGENT: &str = "Palantir3";
@@ -500,8 +555,9 @@ impl AllDebridClient {
         let api =
             guarded_http1_client_with_proxy(cfg.policy, BROWSER_USER_AGENT, cfg.proxy.as_ref())
                 .map_err(|e| SourceError::Unexpected(reborn_core::redact(&e.to_string())))?;
-        let http = guarded_bulk_client_title_case(cfg.policy, KODI_USER_AGENT, cfg.proxy.as_ref())
-            .map_err(|e| SourceError::Unexpected(reborn_core::redact(&e.to_string())))?;
+        let http =
+            guarded_bulk_client_title_case(cfg.policy, kodi_user_agent(), cfg.proxy.as_ref())
+                .map_err(|e| SourceError::Unexpected(reborn_core::redact(&e.to_string())))?;
         Ok(Self {
             http,
             api,
@@ -652,7 +708,7 @@ impl AllDebridClient {
 
     fn download_source(&self, url: Secret) -> HttpByteSource {
         HttpByteSource::with_client(self.http.clone(), url, self.cfg.policy)
-            .with_player_headers(KODI_USER_AGENT)
+            .with_player_headers(kodi_user_agent())
     }
 
     /// Validates the API key and returns account information.
