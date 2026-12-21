@@ -5,6 +5,16 @@ name: Build macOS packages
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build (vX.Y.Z)
+        type: string
+        required: true
+      runner:
+        description: Apple Silicon and Intel packages come out of either one
+        type: choice
+        options: [macos-latest, macos-15-intel]
+        default: macos-latest
 
 permissions:
   contents: write
@@ -12,9 +22,11 @@ permissions:
 jobs:
   macos:
     name: macOS (arm64 and x64)
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -31,15 +43,12 @@ jobs:
       - name: Attach to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
-            echo "::error::Run this workflow on a release tag."
-            exit 1
-          fi
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes
-          gh release upload "$GITHUB_REF_NAME" --clobber dist/macos/reborn-*_macos-*
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --draft --generate-notes
+          gh release upload "$TAG" --clobber dist/macos/reborn-*_macos-*
           git rev-parse HEAD
           cat dist/macos/SHA256SUMS-macos.txt
       - uses: actions/upload-artifact@v4
