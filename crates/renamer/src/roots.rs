@@ -189,8 +189,10 @@ mod tests {
         let dotdot = format!("{}/Pelis/../../x", root.path().display());
         assert_eq!(roots.resolve(&dotdot).unwrap_err(), "invalid_path");
         assert_eq!(roots.resolve("Pelis/A.mkv").unwrap_err(), "invalid_path");
+        // The top of the disk: `/`, or `C:\\` on Windows.
+        let top = outside.path().ancestors().last().unwrap();
         assert_eq!(
-            roots.resolve("/").unwrap_err(),
+            roots.resolve(top.to_str().unwrap()).unwrap_err(),
             "path_outside_upload_folders"
         );
         assert!(
