@@ -349,6 +349,37 @@ pub fn guarded_bulk_client_with_proxy(
     build_guarded_client_with_proxy(policy, user_agent, tls, proxy)
 }
 
+/// Like [`guarded_bulk_client_with_proxy`], speaking only HTTP/1.1 with
+/// `Title-Case` header names and never adding a `Referer` (for APIs that carry
+/// credentials in the query string).
+pub fn guarded_http1_client_with_proxy(
+    policy: NetPolicy,
+    user_agent: &str,
+    proxy: Option<&ProxyConfig>,
+) -> Result<reqwest::Client, ClientBuildError> {
+    let tls = reborn_core::tls::bulk_client_config(None).expect("TLS config");
+    let builder = guarded_builder(policy, user_agent, tls, proxy)?;
+    Ok(builder
+        .http1_only()
+        .http1_title_case_headers()
+        .referer(false)
+        .build()?)
+}
+
+/// Like [`guarded_bulk_client_with_proxy`], with `Title-Case` header names on
+/// HTTP/1.1 and no `Referer` added on redirects.
+pub fn guarded_bulk_client_title_case(
+    policy: NetPolicy,
+    user_agent: &str,
+    proxy: Option<&ProxyConfig>,
+) -> Result<reqwest::Client, ClientBuildError> {
+    let tls = reborn_core::tls::bulk_client_config(None).expect("TLS config");
+    Ok(guarded_builder(policy, user_agent, tls, proxy)?
+        .http1_title_case_headers()
+        .referer(false)
+        .build()?)
+}
+
 fn build_guarded_client(
     policy: NetPolicy,
     user_agent: &str,
@@ -367,6 +398,15 @@ fn build_guarded_client_with_proxy(
     tls: Arc<reborn_core::tls::ClientConfig>,
     proxy: Option<&ProxyConfig>,
 ) -> Result<reqwest::Client, ClientBuildError> {
+    Ok(guarded_builder(policy, user_agent, tls, proxy)?.build()?)
+}
+
+fn guarded_builder(
+    policy: NetPolicy,
+    user_agent: &str,
+    tls: Arc<reborn_core::tls::ClientConfig>,
+    proxy: Option<&ProxyConfig>,
+) -> Result<reqwest::ClientBuilder, ClientBuildError> {
     reborn_core::tls::install_default_provider();
     let explicit = proxy.map(ProxyConfig::to_reqwest_proxy).transpose()?;
     let (reqwest_proxy, allowed_proxy_host) = match explicit {
@@ -388,7 +428,7 @@ fn build_guarded_client_with_proxy(
     if let Some(p) = reqwest_proxy {
         builder = builder.proxy(p);
     }
-    Ok(builder.build()?)
+    Ok(builder)
 }
 
 #[cfg(test)]
