@@ -1,6 +1,6 @@
 use futures::StreamExt;
 use reborn_core::Secret;
-use reborn_provider_alldebrid::{AllDebridConfig, AllDebridProvider, KODI_USER_AGENT};
+use reborn_provider_alldebrid::{AllDebridConfig, AllDebridProvider, kodi_user_agent};
 use reborn_providers::net_guard::NetPolicy;
 use reborn_providers::{SourceError, SourceProvider};
 use reborn_testkit::alldebrid_mock::{AllDebridMock, MOCK_API_KEY, MockLink, MockMagnet};
@@ -79,7 +79,7 @@ async fn resolves_hoster_link_and_streams() {
     let m = AllDebridMock::start().await;
     let o = HttpOrigin::start().await;
     let mut file = FileSpec::new(50_000, 5);
-    file.expected_user_agent = Some(KODI_USER_AGENT);
+    file.expected_user_agent = Some(kodi_user_agent());
     let url = o.add("dl1", file);
     m.add_link(
         "https://hoster.example/f/1",
@@ -726,8 +726,9 @@ fn download_user_agent_names_this_system() {
         "windows" => "Windows NT",
         _ => "Linux",
     };
-    assert!(KODI_USER_AGENT.starts_with("Kodi/21.3 ("));
-    assert!(KODI_USER_AGENT.contains(system), "{KODI_USER_AGENT}");
+    let agent = kodi_user_agent();
+    assert!(agent.starts_with("Kodi/21.3 ("));
+    assert!(agent.contains(system), "{agent}");
 }
 
 #[tokio::test]
