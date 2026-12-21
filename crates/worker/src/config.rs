@@ -4,6 +4,7 @@
 
 use crate::schedule::SchedulePolicy;
 use reborn_core::{ByteRate, ByteSize};
+use reborn_providers::parallel::{DEFAULT_CONNECTIONS, MAX_CONNECTIONS};
 use reborn_transfer::{ObfuscationConfig, Par2Config};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -99,6 +100,13 @@ pub struct ResourceLimits {
     pub upload: ByteRate,
     pub buffer_budget: ByteSize,
     pub max_concurrent_jobs: usize,
+    /// Connections used to download each file from AllDebrid.
+    #[serde(default = "default_download_connections")]
+    pub download_connections: usize,
+}
+
+fn default_download_connections() -> usize {
+    DEFAULT_CONNECTIONS
 }
 
 impl Default for ResourceLimits {
@@ -108,6 +116,7 @@ impl Default for ResourceLimits {
             upload: ByteRate::UNLIMITED,
             buffer_budget: ByteSize(64 * 1024 * 1024),
             max_concurrent_jobs: 1,
+            download_connections: DEFAULT_CONNECTIONS,
         }
     }
 }
@@ -427,6 +436,11 @@ impl WorkerConfig {
         if self.limits.max_concurrent_jobs == 0 || self.limits.max_concurrent_jobs > 8 {
             return inv("simultaneous transfers must be between 1 and 8".into());
         }
+        if !(1..=MAX_CONNECTIONS).contains(&self.limits.download_connections) {
+            return inv(format!(
+                "download connections must be between 1 and {MAX_CONNECTIONS}"
+            ));
+        }
         // Capacity validation counts configured legacy checker-role profiles,
         // independently of the currently selected checker account.
         let checker_count = self
@@ -629,6 +643,23 @@ mod tests {
         assert_eq!(p.connections(), 1, "never zero");
         p.max_connections = 10;
         assert_eq!(p.connections(), 10);
+    }
+
+    #[test]
+    fn download_connections_default_and_bounds() {
+        let mut c = WorkerConfig::default();
+        assert_eq!(c.limits.download_connections, 3);
+        let mut json = serde_json::to_value(&c).unwrap();
+        json["limits"]
+            .as_object_mut()
+            .unwrap()
+            .remove("download_connections");
+        let old: WorkerConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(old.limits.download_connections, 3);
+        for (value, ok) in [(0, false), (1, true), (10, true), (11, false)] {
+            c.limits.download_connections = value;
+            assert_eq!(c.validate().is_ok(), ok, "{value}");
+        }
     }
 
     #[test]

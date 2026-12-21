@@ -23,6 +23,10 @@ function uploadLimitMBs(config: WorkerConfig) {
   return Math.round((config.limits.upload / 1e6) * 10) / 10;
 }
 
+function downloadConnections(config: WorkerConfig) {
+  return config.limits.download_connections ?? 3;
+}
+
 function accountEdits(accounts: AccountDraft[]) {
   return accounts.map(({ name, role, draft }) => ({ name, role, draft }));
 }
@@ -34,6 +38,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   const [accounts, setAccounts] = useState<AccountDraft[]>([]);
   const [nick, setNick] = useState("");
   const [upMBs, setUpMBs] = useState(0);
+  const [connections, setConnections] = useState(3);
   const [schedule, setSchedule] = useState<ScheduleDraft>(scheduleDraft(null));
   const [network, setNetwork] = useState<NetworkDraft>(networkDraft(null));
   const [proxyChecks, setProxyChecks] = useState<Partial<Record<ProxyProvider, ProxyCheck>>>({});
@@ -69,6 +74,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
       setAccounts(accountsFrom(c));
       setNick(c.nick ?? "");
       setUpMBs(uploadLimitMBs(c));
+      setConnections(downloadConnections(c));
       setSchedule(scheduleDraft(c.schedule));
       setNetwork(networkDraft(c.network));
       setLanguage(c.language);
@@ -101,6 +107,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     || nick !== (cfg.nick ?? "")
     || language !== cfg.language
     || upMBs !== uploadLimitMBs(cfg)
+    || connections !== downloadConnections(cfg)
     || JSON.stringify(schedule) !== JSON.stringify(scheduleDraft(cfg.schedule))
     || JSON.stringify(accountEdits(accounts)) !== JSON.stringify(accountEdits(accountsFrom(cfg)));
   const networkChanged = JSON.stringify(networkEditable(network)) !== JSON.stringify(networkEditable(networkDraft(cfg.network)));
@@ -127,7 +134,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
       active_usenet_profile: active,
       source_usenet_profile: src,
       checker: checkerRemoved ? { profile: null } : checker,
-      limits: { ...cfg!.limits, upload: Math.max(0, Math.round(upMBs * 1e6)) },
+      limits: { ...cfg!.limits, upload: Math.max(0, Math.round(upMBs * 1e6)), download_connections: connections },
       schedule: schedulePolicy(cfg!.schedule, schedule),
       network: networkSettings(network),
     };
@@ -176,6 +183,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     setApiKey((value) => value === apiKey ? "" : value);
     setNick((value) => value === nick ? next.nick ?? "" : value);
     setUpMBs((value) => value === upMBs ? uploadLimitMBs(next) : value);
+    setConnections((value) => value === connections ? downloadConnections(next) : value);
     setSchedule((value) => value === schedule ? scheduleDraft(next.schedule) : value);
     setNetwork((value) => value === network ? networkDraft(next.network) : value);
     setAccounts((drafts) => drafts.map((a) => {
@@ -534,6 +542,13 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
           <Field label={t("settings.uploadLimit")} hint={t("settings.uploadLimitHint")}>
             <Input type="number" min={0} step={0.5} value={upMBs} onChange={(e) => setUpMBs(Number(e.target.value))} />
           </Field>
+          <Field label={t("settings.downloadConnections")} hint={t("settings.downloadConnectionsHint")}>
+            <div className="flex items-center gap-3">
+              <input type="range" aria-label={t("settings.downloadConnections")} min={1} max={10} step={1} value={connections} onChange={(e) => setConnections(Number(e.target.value))} className="flex-1" />
+              <span className="w-6 text-right text-sm font-medium text-ink">{connections}</span>
+            </div>
+          </Field>
+          <Notice tone="warn">{t("settings.downloadConnectionsWarning")}</Notice>
           <Field label={t("settings.language")}>
             <div className="grid grid-cols-2 gap-2">
               {(["es", "en"] as const).map((l) => (

@@ -1,9 +1,20 @@
 # Estado del proyecto
 
-Última actualización: 2026-12-19.
+Última actualización: 2026-12-21.
 
 Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real**
 (probado con servicios reales) · **Pendiente** · **Bloqueado**.
+
+> **Varias conexiones por descarga de AllDebrid (2026-12-21)** — **Implementado y
+> simulado; pendiente de medir con AllDebrid real**. Cada archivo se pide en trozos
+> de 8 MiB, 3 a la vez por defecto (ajuste de 1 a 10: deslizador en Ajustes,
+> `reborn limits --download-connections` y `limits.download_connections`), y se
+> entrega en orden al motor. Si el servidor rechaza o ignora los trozos, el archivo
+> sigue por una sola conexión y el worker no vuelve a intentarlo en una hora. Usa
+> hasta unos 40 MiB de RAM por archivo con 3 conexiones (100 MiB con 10), aparte de
+> `buffer_budget`. Con más de 1 conexión la primera petición lleva
+> `Range: bytes=0-8388607` en vez de `bytes=0-`. La interfaz se ha comprobado en modo de demostración (VITE_MOCK=1):
+> el deslizador guarda y conserva el valor, y `pnpm -r typecheck` pasa.
 
 > **Pestaña «Catálogo» (2026-12-19)** — **Implementado y simulado; pendiente de
 > validar con el coordinador real**: pestaña principal en la app y en la interfaz web
