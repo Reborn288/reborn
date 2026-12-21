@@ -150,6 +150,10 @@ gh release create "$tag" --verify-tag --draft --generate-notes \
   "$macos_dir"/reborn-desktop_"${version}"_macos-{arm64,x64}.dmg
 ```
 
+Sin un Mac, *Build macOS packages* (`.github/workflows/build-macos.yml`) hace lo
+mismo en GitHub: `gh workflow run build-macos.yml --ref "$tag"` compila, crea el
+borrador, adjunta los cuatro paquetes e imprime el commit y las sumas.
+
 Cuando *Build artifacts* termine correctamente, toma el ID de esa ejecución en
 la pestaña Actions. Lanza *Assemble release* (`.github/workflows/release.yml`)
 sobre la misma etiqueta:

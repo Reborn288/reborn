@@ -1,0 +1,49 @@
+# Build the macOS packages of a release tag and attach them to its draft
+# release. "Assemble release" then needs the commit and the SHA256SUMS printed
+# at the end of this run.
+name: Build macOS packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    name: macOS (arm64 and x64)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: rustup show
+      - name: Build
+        env:
+          REBORN_UPDATE_PUBKEY: ${{ secrets.REBORN_UPDATE_PUBKEY }}
+        run: |
+          set -euo pipefail
+          : "${REBORN_UPDATE_PUBKEY:?Set the REBORN_UPDATE_PUBKEY repository secret}"
+          bash scripts/build-macos.sh --out dist/macos
+      - name: Attach to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::Run this workflow on a release tag."
+            exit 1
+          fi
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes
+          gh release upload "$GITHUB_REF_NAME" --clobber dist/macos/reborn-*_macos-*
+          git rev-parse HEAD
+          cat dist/macos/SHA256SUMS-macos.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/macos/
+          if-no-files-found: error
