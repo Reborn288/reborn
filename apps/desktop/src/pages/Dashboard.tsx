@@ -357,7 +357,8 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
         <Stat icon={<Plug size={15} />} label={t("dash.conns")} value={`${ov.connections_open}`} sub={t("dash.connsOf", { max: ov.connections_max })} />
       </div>
 
-      <CheckerStatus ov={ov} onSettings={() => onSettings("checker")} />
+      {/* a suspended account stops the link checks too */}
+      {!ov.account_suspended && <CheckerStatus ov={ov} onSettings={() => onSettings("checker")} />}
 
       <Community />
     </div>
