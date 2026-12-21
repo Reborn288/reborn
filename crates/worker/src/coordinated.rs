@@ -953,8 +953,8 @@ fn fail_request(ctx: &WorkerContext, a: &proto::Assignment, e: &WorkerError) -> 
 
 /// The coordinator's view of a failed run, after checking a hoster link
 /// reported down against the account: an AllDebrid soft ban answers
-/// `LINK_DOWN` for live links, so before the link is reported down a
-/// known-good magnet is uploaded. If AllDebrid refuses it, the account is
+/// `LINK_DOWN` for live links, so before the link is reported down the account
+/// is checked. If AllDebrid refuses it, the account is
 /// banned: the job goes back to the queue without counting as a dead link,
 /// the coordinator is told (`source_banned`), and this worker takes no more
 /// hoster jobs. Otherwise the link is reported down as usual.
@@ -968,14 +968,16 @@ async fn checked_fail_request(
         return req;
     }
     if let Some(reason) = ctx.link_down_is_ban().await {
-        tracing::warn!(job = %a.job_id, %reason, "AllDebrid refused a known-good magnet: the account is banned; no more hoster jobs");
-        ctx.status.record_error(
-            crate::status::ErrorKind::Account,
-            &format!("AllDebrid account banned (a known-good magnet was refused): {reason}. Hoster jobs are off; NZB jobs go on."),
-            false,
-        );
+        let message = if ctx.account_suspended() {
+            crate::hoster_ban::SUSPENDED_MESSAGE.to_string()
+        } else {
+            format!("AllDebrid account banned: {reason}. Hoster jobs are off; NZB jobs go on.")
+        };
+        tracing::warn!(job = %a.job_id, %reason, "{message}");
+        ctx.status
+            .record_error(crate::status::ErrorKind::Account, &message, false);
         req.error = reborn_core::redact(&format!(
-            "AllDebrid account banned (known-good magnet refused: {reason}); the link was not checked"
+            "AllDebrid account banned or suspended ({reason}); the link was not checked"
         ))
         .chars()
         .take(500)
@@ -1029,6 +1031,28 @@ async fn run_inner(
             tail_result?;
             let _parked = ParkGuard::enter(&updates.parked);
             sleep_or_stop(Duration::from_secs(1), &stop).await;
+            continue;
+        }
+        if ctx.account_suspended() {
+            // Nothing is claimed until another API key is set.
+            release_prefetched(&client, prefetched).await;
+            let tail_result = drain_tail(&mut prev_tail).await;
+            completions.wait_idle(None).await;
+            ctx.nntp_pool.close_all().await;
+            tail_result?;
+            ctx.status.record_error(
+                crate::status::ErrorKind::Account,
+                crate::hoster_ban::SUSPENDED_MESSAGE,
+                false,
+            );
+            let _ = client
+                .status(
+                    proto::WorkerStatus::Paused,
+                    Some("AllDebrid account suspended".into()),
+                )
+                .await;
+            let _parked = ParkGuard::enter(&updates.parked);
+            sleep_or_stop(timing.idle_poll, &stop).await;
             continue;
         }
         if !can_upload {
@@ -1538,7 +1562,11 @@ async fn prefetch_next(
     updates: &UpdateHooks,
 ) -> Option<Prefetched> {
     for _ in 0..10 {
-        if !ctx.availability().await.is_available() || stop.is_cancelled() || updates.is_ready() {
+        if !ctx.availability().await.is_available()
+            || stop.is_cancelled()
+            || updates.is_ready()
+            || ctx.account_suspended()
+        {
             return None;
         }
         let (nzb, hoster) = ctx.source_capabilities();
@@ -2761,14 +2789,6 @@ mod tests {
         let coordinator = CoordinatorMock::start().await;
         let (_, token) = coordinator.register_worker("ban-test");
         let ad = AllDebridMock::start().await;
-        ad.add_magnet(reborn_testkit::alldebrid_mock::MockMagnet {
-            id: 77,
-            hash: "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c".into(),
-            name: "Big Buck Bunny".into(),
-            size: 276_445_467,
-            status_code: 4,
-            files: serde_json::json!([]),
-        });
         *ad.state.magnet_error.lock().unwrap() = magnet_error.map(str::to_owned);
         let nntp = MockNntp::start(MockNntpConfig::default()).await;
         for link in [
@@ -2838,7 +2858,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_dead_link_on_a_banned_account_bans_the_account_not_the_link() {
-        let (coordinator, ad, ctx, stop, task) = dead_links_with(Some("AUTH_USER_BANNED")).await;
+        let (coordinator, ad, ctx, stop, task) = dead_links_with(Some("NO_SERVER")).await;
         until(async || !coordinator.failed().is_empty()).await;
         let claims_at_ban = coordinator.claims().len();
         until(async || coordinator.claims().len() > claims_at_ban + 2).await;
@@ -2858,7 +2878,7 @@ mod tests {
         assert!(f.retryable);
         assert_eq!(f.retry_after_secs, None, "not counted as a dead link");
         assert_eq!(f.source_account, ctx.source_account());
-        assert!(f.error.contains("AUTH_USER_BANNED"), "{}", f.error);
+        assert!(f.error.contains("NO_SERVER"), "{}", f.error);
         assert!(!f.error.contains(MOCK_API_KEY));
         assert!(
             coordinator.claims()[claims_at_ban..]
@@ -2877,7 +2897,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_dead_link_on_a_working_account_is_reported_down_as_before() {
-        let (coordinator, ad, ctx, stop, task) = dead_links_with(None).await;
+        let (coordinator, _ad, ctx, stop, task) = dead_links_with(None).await;
         until(async || coordinator.failed().len() == 2).await;
         stop.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(10), task)
@@ -2888,10 +2908,34 @@ mod tests {
             assert!(f.retry_after_secs.is_some(), "a link-down report: {f:?}");
         }
         assert!(ctx.source_capabilities().1);
-        assert_eq!(
-            ad.state.deleted_magnets.lock().unwrap().len(),
-            1,
-            "the check magnet once for both dead links, and removed"
-        );
+        assert!(!ctx.account_suspended());
+    }
+
+    #[tokio::test]
+    async fn a_suspended_account_stops_the_worker_until_the_key_changes() {
+        let (coordinator, ad, ctx, stop, task) = dead_links_with(Some("ACCOUNT_INVALID")).await;
+        until(async || !coordinator.failed().is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let claims = coordinator.claims().len();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(coordinator.claims().len(), claims, "nothing is claimed");
+        assert!(ctx.account_suspended());
+        assert_eq!(ctx.source_capabilities(), (false, false));
+        assert_eq!(coordinator.failed().len(), 1);
+        assert!(coordinator.failed()[0].source_banned);
+        assert_eq!(ad.unlock_count("https://hoster.example/dead-2"), 0);
+
+        ctx.secrets
+            .set(
+                crate::secrets::names::ALLDEBRID_API_KEY,
+                &Secret::new("another-key"),
+            )
+            .unwrap();
+        assert!(!ctx.account_suspended());
+        until(async || coordinator.claims().len() > claims).await;
+        stop.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap();
     }
 }

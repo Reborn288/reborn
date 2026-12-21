@@ -90,6 +90,7 @@ export function installMocks() {
         }
         const total = 4.7e9;
         return {
+          account_suspended: new URLSearchParams(location.search).has("suspended"),
           alldebrid_configured: sourceOk, proxy_passwords_configured: { alldebrid: false, direct: false }, source: cfg.source, source_configured: sourceOk, destination_configured: destination, coordinator_joined: joined,
           upload_from_link: sourceOk, upload_from_nzb: destination,
           keyring_available: true, coordinator_url: joined ? coordUrl : null, default_coordinator_url: "https://coord.example",

@@ -230,6 +230,13 @@ pub(crate) async fn run(ctx: &WorkerContext, client: &CoordinatorClient, stop: &
         if stop.is_cancelled() {
             return;
         }
+        // A suspended AllDebrid account stops all work, checks included.
+        if ctx.account_suspended() {
+            tokio::select! {
+                _ = stop.cancelled() => return,
+                _ = tokio::time::sleep(CHECK_POLL) => continue,
+            }
+        }
         let now = reborn_core::now_unix();
         let mut poll = ReplicaPoll::default();
         for account in &mut accounts {

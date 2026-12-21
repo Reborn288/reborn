@@ -1,5 +1,5 @@
 // The one screen: what the app is doing, one main button, and the network.
-import { AlertTriangle, ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Flag, Moon, Pause, Play, Plug, Radio, RotateCw, Search, Server, ShieldCheck, Trophy, Users } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Flag, KeyRound, Moon, Pause, Play, Plug, Radio, RotateCw, Search, Server, ShieldCheck, Trophy, UserX, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Card, Logo, Notice, ProgressBar } from "../components/ui";
@@ -150,11 +150,14 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
 
   const job = ov.worker_job;
   const jobFraction = job && job.total_bytes > 0 ? job.bytes_confirmed / job.total_bytes : 0;
-  const problem = ov.worker_error
+  const latest = ov.worker_error
     ? { ...explainStatus("other", ov.worker_error), raw: ov.worker_error, retrying: false }
     : ov.status.last_error && Date.now() / 1000 - ov.status.last_error.at < 30 * 60
       ? { ...explainStatus(ov.status.last_error.kind, ov.status.last_error.message), raw: ov.status.last_error.message, retrying: ov.status.last_error.retrying }
       : null;
+  // The red card says it all while suspended; once the key changes, the old
+  // message about the previous one is no longer true.
+  const problem = ov.account_suspended || latest?.key === "alldebridSuspended" ? null : latest;
 
   return (
     <div className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-4 px-4 py-5 sm:px-6">
@@ -242,6 +245,23 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
         </Notice>
       )}
 
+      {ov.account_suspended ? (
+        <div role="alert" className="overflow-hidden rounded-2xl border border-red-300 bg-card shadow-card dark:border-red-900/70">
+          <div className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center">
+            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
+              <UserX size={28} strokeWidth={2.2} />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h1 className="text-2xl font-semibold tracking-tight">{t("dash.suspended.title")}</h1>
+              <p className="mt-0.5 text-sm text-muted">{t("dash.suspended.text")}</p>
+            </div>
+            <Button onClick={() => onSettings("alldebrid")} icon={<KeyRound size={16} />} className="h-11 min-w-32 px-5">
+              {t("dash.suspended.change")}
+            </Button>
+          </div>
+          <p className="border-t border-line bg-field/50 px-6 py-2.5 text-xs text-muted">{t("dash.suspended.footer")}</p>
+        </div>
+      ) : (
       <Card className="overflow-hidden p-0">
         <div className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center">
           <div className={`relative flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${style.ring} text-white shadow-lg`}>
@@ -293,6 +313,7 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
           </div>
         )}
       </Card>
+      )}
 
       {problem && (
         <Notice
@@ -336,7 +357,8 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
         <Stat icon={<Plug size={15} />} label={t("dash.conns")} value={`${ov.connections_open}`} sub={t("dash.connsOf", { max: ov.connections_max })} />
       </div>
 
-      <CheckerStatus ov={ov} onSettings={() => onSettings("checker")} />
+      {/* a suspended account stops the link checks too */}
+      {!ov.account_suspended && <CheckerStatus ov={ov} onSettings={() => onSettings("checker")} />}
 
       <Community />
     </div>

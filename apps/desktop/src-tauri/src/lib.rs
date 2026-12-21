@@ -26,6 +26,7 @@ use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 
 #[tauri::command]
 async fn overview(app: State<'_, Arc<LocalService>>) -> Res<Overview> {
@@ -150,6 +151,33 @@ async fn update_apply(app: State<'_, Arc<LocalService>>) -> Res<reborn_updater::
     app.update_apply().await
 }
 
+/// System notification when the AllDebrid account turns out to be suspended:
+/// the window is usually closed, with the worker running in the tray.
+async fn notify_suspension(app: tauri::AppHandle, service: Arc<LocalService>, english: bool) {
+    let mut was_suspended = false;
+    loop {
+        let suspended = service.account_suspended().await;
+        if suspended && !was_suspended {
+            let (title, body) = if english {
+                (
+                    "Reborn has stopped",
+                    "AllDebrid account suspended. Open the app and change the key.",
+                )
+            } else {
+                (
+                    "Reborn se ha detenido",
+                    "Cuenta de AllDebrid suspendida. Abre la app y cambia la clave.",
+                )
+            };
+            if let Err(e) = app.notification().builder().title(title).body(body).show() {
+                tracing::warn!(error = %e, "could not show the notification");
+            }
+        }
+        was_suspended = suspended;
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+}
+
 fn show_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -178,6 +206,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(Arc::clone(&state))
         .manage(upload::DirectDownload::default())
         .manage(upload_addons::AddonState::default())
@@ -232,6 +261,11 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            tauri::async_runtime::spawn(notify_suspension(
+                app.handle().clone(),
+                Arc::clone(&state),
+                english,
+            ));
             // Everything configured: start working right away.
             let s = Arc::clone(&state);
             tauri::async_runtime::spawn(async move {

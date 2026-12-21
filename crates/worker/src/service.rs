@@ -896,13 +896,17 @@ impl LocalService {
                 .set_premium(status.premium.unwrap_or(false), status.premium_until);
             let c = Arc::clone(&ctx);
             tokio::spawn(async move {
-                if let Ok(a) = runner::check_alldebrid(&c).await {
+                // only the expiry: no account check here
+                if let Ok(ad) = c.alldebrid()
+                    && let Ok(a) = ad.client().account().await
+                {
                     c.status.set_premium(a.is_premium, a.premium_until);
                 }
             });
         }
         Ok(Overview {
             alldebrid_configured: ready.alldebrid,
+            account_suspended: ctx.account_suspended(),
             proxy_passwords_configured: ProxyPasswordsView {
                 alldebrid: matches!(
                     ctx.secrets.get(&names::proxy_password("alldebrid")),
@@ -1085,6 +1089,12 @@ impl LocalService {
             .map_err(err)
     }
 
+    /// Whether the stored AllDebrid key's account is suspended (the desktop
+    /// app notifies it even with the window closed).
+    pub async fn account_suspended(&self) -> bool {
+        self.ctx.read().await.account_suspended()
+    }
+
     pub async fn check_alldebrid(&self) -> Res<serde_json::Value> {
         let ctx = self.ctx.read().await.clone();
         let a = runner::check_alldebrid(&ctx).await.map_err(err)?;
@@ -1262,6 +1272,8 @@ impl Readiness {
 #[derive(Serialize)]
 pub struct Overview {
     alldebrid_configured: bool,
+    /// The stored key's account is suspended: the worker takes no work.
+    account_suspended: bool,
     proxy_passwords_configured: ProxyPasswordsView,
     /// «Subir» can take an AllDebrid link (the account is configured).
     upload_from_link: bool,
