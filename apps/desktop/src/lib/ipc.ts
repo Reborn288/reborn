@@ -166,6 +166,8 @@ export interface SchedulePolicy {
 }
 export interface Overview {
   alldebrid_configured: boolean;
+  /** The stored AllDebrid key's account is suspended: the worker takes no work. */
+  account_suspended?: boolean;
   proxy_passwords_configured?: { alldebrid: boolean; direct: boolean };
   /** «Subir» can take an AllDebrid link (the account is configured). */
   upload_from_link?: boolean;

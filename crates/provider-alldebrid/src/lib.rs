@@ -384,17 +384,18 @@ struct MagnetFilesData {
     magnets: Vec<MagnetFilesItem>,
 }
 
-/// A legal, widely seeded torrent AllDebrid always has ready: Blender's «Big
-/// Buck Bunny» (CC BY 3.0, the WebTorrent demo file). Uploading it tells
-/// whether the account itself still works.
-pub const ACCOUNT_CHECK_MAGNET: &str =
-    "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny";
+/// Deliberately not a magnet. A working account answers `MAGNET_INVALID_URI`
+/// and a suspended one `ACCOUNT_INVALID`, so one request tells them apart
+/// without adding anything to the account.
+pub const ACCOUNT_CHECK_MAGNET: &str = "x";
 
-/// What uploading a known-good magnet says about the account.
+/// What uploading [`ACCOUNT_CHECK_MAGNET`] says about the account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountCheck {
-    /// The magnet was accepted: the account works.
+    /// AllDebrid looked at the magnet: the account works.
     Fine,
+    /// The account is suspended: only another API key helps.
+    Suspended(String),
     /// AllDebrid refused it for the account (a soft ban: links answer
     /// `LINK_DOWN`, magnets are refused).
     Banned(String),
@@ -404,13 +405,26 @@ pub enum AccountCheck {
 
 /// Reads the error of the check magnet: an account error, or an AllDebrid
 /// error code this client does not know, is a ban; anything that may pass
-/// (network, rate limits, maintenance, a magnet AllDebrid did not take) is not.
+/// (network, rate limits, maintenance) is not. Refusing the magnet itself as
+/// invalid means the account works.
 pub fn account_check_of(e: SourceError) -> AccountCheck {
     match e {
+        SourceError::Unsupported(m) if m.starts_with("MAGNET_INVALID_URI") => AccountCheck::Fine,
+        SourceError::Auth(m) | SourceError::Unexpected(m) if is_suspension(&m) => {
+            AccountCheck::Suspended(m)
+        }
         SourceError::Auth(m) | SourceError::AccountRestricted(m) => AccountCheck::Banned(m),
         SourceError::Unexpected(m) if is_api_code(&m) => AccountCheck::Banned(m),
         other => AccountCheck::Unknown(other.to_string()),
     }
+}
+
+/// Whether a `map_error` message means the account is suspended.
+pub fn is_suspension(message: &str) -> bool {
+    matches!(
+        message.split(' ').next(),
+        Some("ACCOUNT_INVALID" | "AUTH_USER_BANNED")
+    )
 }
 
 /// `map_error` messages start with AllDebrid's code (`SOME_CODE (message)`).
@@ -753,8 +767,8 @@ impl AllDebridClient {
         Ok(())
     }
 
-    /// Uploads `magnet` (normally [`ACCOUNT_CHECK_MAGNET`]) to see whether
-    /// the account still works, and removes it again.
+    /// Sends `magnet` (normally [`ACCOUNT_CHECK_MAGNET`]) to see whether the
+    /// account still works; removes it again if AllDebrid accepted it.
     pub async fn check_account(&self, magnet: &str) -> AccountCheck {
         match self.magnet_upload(magnet).await {
             Ok(m) => {

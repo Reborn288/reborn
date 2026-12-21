@@ -36,6 +36,12 @@ const es = {
     settings: "Ajustes",
     uploadsActive: "Subir tiene subidas en curso ({{n}}). Para reanudar Colaborar se pausarán.",
     pauseUploadsYes: "Pausar Subir y reanudar",
+    suspended: {
+      title: "Cuenta suspendida",
+      text: "AllDebrid ha suspendido tu cuenta. No recibirás más trabajos hasta que pongas otra clave de API.",
+      change: "Cambiar clave",
+      footer: "Trabajador detenido · Se reanuda solo al poner otra clave",
+    },
     states: {
       uploading: "Subiendo", waiting: "Buscando trabajo", paused: "En pausa", resting: "Descansando", stopped: "Detenido", problem: "Hay un problema", capped: "Tope de subida alcanzado",
     },
@@ -163,6 +169,7 @@ const es = {
     alldebridKey: "La clave de AllDebrid no es válida. Cópiala de nuevo desde alldebrid.com.",
     nickRequired: "Para colaborar necesitas un apodo. Ponlo en Ajustes.",
     alldebridPremium: "Tu cuenta de AllDebrid no es premium o ha caducado.",
+    alldebridSuspended: "Esta cuenta de AllDebrid está suspendida. Prueba con otra clave de API.",
     tooManyConnections: "Tu proveedor dice que hay demasiadas conexiones abiertas. Reduce el número de conexiones o espera unos minutos.",
     cannotPost: "Esta cuenta de Usenet no tiene permiso para publicar.",
     usenetLogin: "Usuario o contraseña de Usenet incorrectos.",
@@ -656,6 +663,12 @@ const en: typeof es = {
     settings: "Settings",
     uploadsActive: "Upload has uploads in progress ({{n}}). Resuming Collaborate will pause them.",
     pauseUploadsYes: "Pause Upload and resume",
+    suspended: {
+      title: "Account suspended",
+      text: "AllDebrid suspended your account. You will get no more jobs until you set another API key.",
+      change: "Change key",
+      footer: "Worker stopped · It resumes on its own once you set another key",
+    },
     states: {
       uploading: "Uploading", waiting: "Looking for work", paused: "Paused", resting: "Resting", stopped: "Stopped", problem: "Something needs attention", capped: "Upload cap reached",
     },
@@ -783,6 +796,7 @@ const en: typeof es = {
     alldebridKey: "The AllDebrid key is not valid. Copy it again from alldebrid.com.",
     nickRequired: "You need a nickname to collaborate. Set it in Settings.",
     alldebridPremium: "Your AllDebrid account is not premium or has expired.",
+    alldebridSuspended: "This AllDebrid account is suspended. Try another API key.",
     tooManyConnections: "Your provider says too many connections are open. Lower the number of connections or wait a few minutes.",
     cannotPost: "This Usenet account is not allowed to post.",
     usenetLogin: "Wrong Usenet username or password.",

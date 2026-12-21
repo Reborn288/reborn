@@ -329,6 +329,7 @@ impl WorkerContext {
         let scheduler = Scheduler::load(config.schedule.clone(), &paths.counters_file());
         let slots = config.limits.max_concurrent_jobs.max(1);
         let network = Arc::new(std::sync::RwLock::new(config.network.clone()));
+        let suspended_store = paths.data_dir.join("suspended_accounts");
         Ok(Self {
             paths,
             config,
@@ -344,7 +345,7 @@ impl WorkerContext {
             network,
             upload_gate: std::sync::Mutex::new(None),
             alldebrid_cache: std::sync::Mutex::new(None),
-            hoster_ban: Arc::default(),
+            hoster_ban: Arc::new(crate::hoster_ban::HosterBan::load(suspended_store)),
             telegram: Arc::default(),
             browser: Arc::default(),
         })
@@ -433,9 +434,11 @@ impl WorkerContext {
             return Ok(None);
         }
         let provider = self.alldebrid()?;
-        self.with_retries(max_attempts, || provider.resolve(link))
-            .await
-            .map(Some)
+        let resolved = self
+            .with_retries(max_attempts, || provider.resolve(link))
+            .await?;
+        self.hoster_ban.link_ok();
+        Ok(Some(resolved))
     }
 
     pub fn profile(&self) -> Result<&UsenetProfile, WorkerError> {
@@ -478,6 +481,10 @@ impl WorkerContext {
     }
 
     pub fn source_capabilities(&self) -> (bool, bool) {
+        // A suspended account stops the worker altogether.
+        if self.account_suspended() {
+            return (false, false);
+        }
         let nzb = self.config.accepts_nzb_links() && self.config.source_profile().is_some();
         let hoster = self.config.accepts_hoster_links()
             && matches!(self.secrets.get(names::ALLDEBRID_API_KEY), Ok(Some(_)))
@@ -487,8 +494,16 @@ impl WorkerContext {
         (nzb, hoster)
     }
 
+    /// Whether the configured AllDebrid key belongs to a suspended account.
+    pub fn account_suspended(&self) -> bool {
+        self.hoster_ban.any_suspended()
+            && self
+                .source_account()
+                .is_some_and(|a| self.hoster_ban.is_suspended(&a))
+    }
+
     /// A hoster link was reported down: whether the AllDebrid account is the
-    /// cause (a soft ban refuses a known-good magnet). `Some(reason)` when
+    /// cause (soft ban or suspension). `Some(reason)` when
     /// banned; `None` when the account works or AllDebrid gave no clear
     /// answer (the link is then reported down as before).
     pub async fn link_down_is_ban(&self) -> Option<String> {
@@ -828,6 +843,7 @@ impl WorkerContext {
             let resolved = self
                 .with_retries(max_attempts, || provider.resolve(link))
                 .await?;
+            self.hoster_ban.link_ok();
             (LinkSource::AllDebrid(provider), resolved)
         };
         let job_id = match replica_generation {
@@ -1349,11 +1365,34 @@ pub(crate) async fn server_size(
     opened.validators.size
 }
 
-/// Validates the AllDebrid key without starting any transfer.
+/// Validates the AllDebrid key without starting any transfer, and whether the
+/// account is suspended.
 pub async fn check_alldebrid(
     ctx: &WorkerContext,
 ) -> Result<reborn_provider_alldebrid::AccountInfo, WorkerError> {
-    Ok(ctx.alldebrid()?.client().account().await?)
+    use crate::hoster_ban::SUSPENDED_MESSAGE;
+    use reborn_provider_alldebrid::{ACCOUNT_CHECK_MAGNET, AccountCheck, is_suspension};
+    let suspended = || WorkerError::Other(SUSPENDED_MESSAGE.into());
+    if ctx.account_suspended() {
+        return Err(suspended());
+    }
+    let provider = ctx.alldebrid()?;
+    let account = ctx.source_account();
+    let suspend = || {
+        if let Some(a) = &account {
+            ctx.hoster_ban.suspend(a);
+        }
+        suspended()
+    };
+    let info = match provider.client().account().await {
+        Ok(info) => info,
+        Err(SourceError::Auth(m)) if is_suspension(&m) => return Err(suspend()),
+        Err(e) => return Err(e.into()),
+    };
+    match provider.client().check_account(ACCOUNT_CHECK_MAGNET).await {
+        AccountCheck::Suspended(_) => Err(suspend()),
+        _ => Ok(info),
+    }
 }
 
 /// Connects/authenticates to the active Usenet profile without posting.
