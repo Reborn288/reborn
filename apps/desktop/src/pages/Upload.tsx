@@ -6,12 +6,12 @@
 // When joined, supported metadata is shared after duplicate checking.
 // Items may also come from a direct link, AllDebrid or an NZB. Their files are
 // streamed to Usenet while uploading, never downloaded to disk.
-import { AlertTriangle, Archive, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, Hand, KeyRound, Laptop, Link2, Newspaper, Pause, Puzzle, Send, Play, RotateCcw, Server, Sparkles, Trash2, Tv, UploadCloud, X, Loader2 } from "lucide-react";
+import { AlertTriangle, Archive, ArrowRight, Check, CheckCircle2, ChevronDown, Clapperboard, Clock, Copy, FilePlus2, FolderPlus, Hand, KeyRound, Laptop, Link2, Newspaper, Pause, Play, Power, Puzzle, RotateCcw, Send, Server, Sparkles, Trash2, Tv, UploadCloud, X, Loader2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Notice, ProgressBar, Section } from "../components/ui";
 import type { FixTarget } from "../lib/errors";
-import { answersRequest, formatBytes, formatSpeed, ipc, onFileDrop, pickPaths, requests, webUi, roleUploads, uploadRenamer as api, uploads, type LocalUpload, type LocalUploadState, type Overview, type ArchiveKind, type DirectDownloadProgress, type RemoteAddReport, type RemoteOrigin, type RenameItem, type RenamerState, type RequestItem, type ScanMode, type StremioKind, type TgFileRef, type UsenetProfile } from "../lib/ipc";
+import { answersRequest, formatBytes, formatSpeed, ipc, isWeb, onFileDrop, pickPaths, requests, webUi, roleUploads, uploadRenamer as api, uploads, type AfterAction, type AfterPlan, type AfterScope, type LocalUpload, type LocalUploadState, type Overview, type ArchiveKind, type DirectDownloadProgress, type RemoteAddReport, type RemoteOrigin, type RenameItem, type RenamerState, type RequestItem, type ScanMode, type StremioKind, type TgFileRef, type UsenetProfile } from "../lib/ipc";
 import { cx, errorText, ItemSheet, matchLine, StatusBadge, techLine, useProblem } from "./MediaRenamer";
 import UploadAddons from "./UploadAddons";
 import TelegramSearch from "../components/TelegramSearch";
@@ -93,7 +93,7 @@ interface UploadConfirmation {
 }
 
 /** Accounts, coordinator and metadata keys live in the global settings. */
-export default function Upload({ ov, onSettings, settingsVersion = 0, onRenamer }: { ov: Overview; onSettings: (focus: FixTarget) => void; settingsVersion?: number; onRenamer?: () => void }) {
+export default function Upload({ ov, onSettings, onChanged, settingsVersion = 0, onRenamer }: { ov: Overview; onSettings: (focus: FixTarget) => void; onChanged?: () => void; settingsVersion?: number; onRenamer?: () => void }) {
   const { t } = useTranslation();
   const problem = useProblem();
   const [st, setSt] = useState<RenamerState | null>(null);
@@ -981,7 +981,19 @@ export default function Upload({ ov, onSettings, settingsVersion = 0, onRenamer 
         </div>
       )}
 
-      <Uploads list={list} onChange={refreshList} coordinatorScope={coordinatorScope} collaborating={ov.worker_running && !ov.usage.manual_pause} />
+      <Uploads
+        list={list}
+        onChange={refreshList}
+        coordinatorScope={coordinatorScope}
+        collaborating={ov.worker_running && !ov.usage.manual_pause}
+        canPoweroff={ov.can_poweroff ?? !isWeb()}
+        afterPlan={ov.upload_after ?? null}
+        onSetAfter={async (plan) => {
+          await ipc.setUploadAfter(plan);
+          await refreshList();
+          onChanged?.();
+        }}
+      />
 
       <TelegramSearch
         open={telegramOpen}
@@ -1099,12 +1111,43 @@ function useUploadSpeeds(list: LocalUpload[]): Record<string, number> {
   return speeds;
 }
 
-function Uploads({ list, onChange, coordinatorScope, collaborating }: { list: LocalUpload[]; onChange: () => Promise<void>; coordinatorScope: string; collaborating: boolean }) {
+function Uploads({
+  list,
+  onChange,
+  coordinatorScope,
+  collaborating,
+  canPoweroff,
+  afterPlan,
+  onSetAfter,
+}: {
+  list: LocalUpload[];
+  onChange: () => Promise<void>;
+  coordinatorScope: string;
+  collaborating: boolean;
+  canPoweroff: boolean;
+  afterPlan: AfterPlan | null;
+  onSetAfter: (plan: AfterPlan | null) => Promise<void>;
+}) {
   const { t } = useTranslation();
   const speeds = useUploadSpeeds(list);
   const reviews = usePublicationReviews(list, coordinatorScope);
   // Upload waiting for confirmation to pause «Colaborar» before resuming.
   const [resumeId, setResumeId] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setMenuOpen(false); };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
   async function resume(id: string, confirmed = false) {
     if (collaborating && !confirmed) {
       setResumeId(id);
@@ -1161,8 +1204,138 @@ function Uploads({ list, onChange, coordinatorScope, collaborating }: { list: Lo
     }
   }
   if (!list.length) return null;
+  const activeCount = list.filter((u) => (u.state === "queued" || u.state === "running") && !u.paused).length;
+  const isSelected = (action: AfterAction, scope: AfterScope) => afterPlan?.action === action && afterPlan?.scope === scope;
+  async function togglePlan(action: AfterAction, scope: AfterScope) {
+    setMenuOpen(false);
+    await onSetAfter(isSelected(action, scope) ? null : { action, scope });
+  }
+  const planKey = afterPlan ? (`${afterPlan.action}_${afterPlan.scope}` as const) : null;
+  const aside = activeCount > 0 ? (
+    <div className="relative" ref={menuRef}>
+      <Button
+        variant="secondary"
+        className="h-8 gap-1.5 px-2.5 text-xs"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onClick={() => setMenuOpen((o) => !o)}
+      >
+        {afterPlan?.action === "poweroff" ? <Power size={13} className="text-red-500" /> : <Clock size={13} />}
+        {planKey ? t(`upload.after.activeLabel.${planKey}`) : t("upload.after.trigger")}
+        <ChevronDown size={13} />
+      </Button>
+      {menuOpen && (
+        <div
+          role="menu"
+          className="absolute right-0 z-30 mt-1.5 w-64 rounded-xl border border-line bg-card p-1 shadow-xl"
+        >
+          {activeCount === 1 ? (
+            <>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={isSelected("pause", "current")}
+                onClick={() => void togglePlan("pause", "current")}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink hover:bg-field"
+              >
+                <span className="flex items-center gap-2">
+                  <Pause size={14} className="shrink-0 text-muted" />
+                  {t("upload.after.pauseSingle")}
+                </span>
+                {isSelected("pause", "current") && <Check size={14} className="shrink-0 text-violet-600 dark:text-violet-400" />}
+              </button>
+              {canPoweroff && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={isSelected("poweroff", "current")}
+                  onClick={() => void togglePlan("poweroff", "current")}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                >
+                  <span className="flex items-center gap-2">
+                    <Power size={14} className="shrink-0" />
+                    {t("upload.after.poweroffSingle")}
+                  </span>
+                  {isSelected("poweroff", "current") && <Check size={14} className="shrink-0" />}
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <p className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted">
+                {t("upload.after.pauseGroup")}
+              </p>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={isSelected("pause", "current")}
+                onClick={() => void togglePlan("pause", "current")}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink hover:bg-field"
+              >
+                <span>{t("upload.after.current")}</span>
+                {isSelected("pause", "current") && <Check size={14} className="shrink-0 text-violet-600 dark:text-violet-400" />}
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={isSelected("pause", "queue")}
+                onClick={() => void togglePlan("pause", "queue")}
+                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-ink hover:bg-field"
+              >
+                <span>{t("upload.after.queue", { n: activeCount })}</span>
+                {isSelected("pause", "queue") && <Check size={14} className="shrink-0 text-violet-600 dark:text-violet-400" />}
+              </button>
+              {canPoweroff && (
+                <>
+                  <div className="my-1 border-t border-line" />
+                  <p className="px-2.5 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wide text-muted">
+                    {t("upload.after.poweroffGroup")}
+                  </p>
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={isSelected("poweroff", "current")}
+                    onClick={() => void togglePlan("poweroff", "current")}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                  >
+                    <span>{t("upload.after.current")}</span>
+                    {isSelected("poweroff", "current") && <Check size={14} className="shrink-0" />}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={isSelected("poweroff", "queue")}
+                    onClick={() => void togglePlan("poweroff", "queue")}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                  >
+                    <span>{t("upload.after.queue", { n: activeCount })}</span>
+                    {isSelected("poweroff", "queue") && <Check size={14} className="shrink-0" />}
+                  </button>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  ) : undefined;
   return (
-    <Section title={t("upload.list.title")} icon={<UploadCloud size={16} />}>
+    <Section title={t("upload.list.title")} icon={<UploadCloud size={16} />} aside={aside}>
+      {planKey && (
+        <Notice
+          tone={afterPlan?.action === "poweroff" ? "bad" : "warn"}
+          action={
+            <Button variant="secondary" className="h-8 shrink-0 px-3 text-xs" onClick={() => void onSetAfter(null)}>
+              {t("common.cancel")}
+            </Button>
+          }
+        >
+          <span className="flex items-center gap-2">
+            {afterPlan?.action === "poweroff" ? <Power size={15} className="shrink-0" /> : <Clock size={15} className="shrink-0" />}
+            {t(`upload.after.banner.${planKey}`, { n: activeCount })}
+          </span>
+        </Notice>
+      )}
       <ul className="divide-y divide-line">
         {list.map((u) => {
           const live = u.state === "queued" || u.state === "running";

@@ -21,8 +21,8 @@ mod turbo;
 mod upload;
 mod upload_addons;
 
-use reborn_worker::WorkerConfig;
 use reborn_worker::service::{LocalService, Overview, Res};
+use reborn_worker::{AfterAction, AfterPlan, ScheduledStop, WorkerConfig};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -98,6 +98,40 @@ async fn check_usenet(
 #[tauri::command]
 async fn set_manual_pause(app: State<'_, Arc<LocalService>>, paused: bool) -> Res<()> {
     app.set_manual_pause(paused).await
+}
+
+#[tauri::command]
+async fn set_after_current(
+    app: State<'_, Arc<LocalService>>,
+    action: Option<AfterAction>,
+) -> Res<()> {
+    app.set_after_current(action).await
+}
+
+#[tauri::command]
+async fn set_upload_after(
+    app: State<'_, Arc<LocalService>>,
+    plan: Option<AfterPlan>,
+) -> Res<()> {
+    app.set_upload_after(plan).await
+}
+
+#[tauri::command]
+async fn set_scheduled_stop(
+    app: State<'_, Arc<LocalService>>,
+    stop: Option<ScheduledStop>,
+) -> Res<()> {
+    app.set_scheduled_stop(stop).await
+}
+
+#[tauri::command]
+async fn cancel_poweroff(app: State<'_, Arc<LocalService>>) -> Res<()> {
+    app.cancel_poweroff().await
+}
+
+#[tauri::command]
+async fn poweroff_now(app: State<'_, Arc<LocalService>>) -> Res<()> {
+    app.poweroff_now().await
 }
 
 #[tauri::command]
@@ -240,8 +274,25 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
+            let after_pause = MenuItem::with_id(
+                app,
+                "after_pause",
+                label("Pausar al terminar", "Pause after upload"),
+                true,
+                None::<&str>,
+            )?;
+            let after_poweroff = MenuItem::with_id(
+                app,
+                "after_poweroff",
+                label("Apagar al terminar", "Shut down after upload"),
+                true,
+                None::<&str>,
+            )?;
             let quit = MenuItem::with_id(app, "quit", label("Salir", "Quit"), true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &pause, &resume, &quit])?;
+            let menu = Menu::with_items(
+                app,
+                &[&show, &pause, &after_pause, &after_poweroff, &resume, &quit],
+            )?;
             let tray_state = Arc::clone(&state);
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
@@ -253,6 +304,17 @@ pub fn run() {
                         let s = Arc::clone(&tray_state);
                         tauri::async_runtime::spawn(async move {
                             let _ = s.set_manual_pause(paused).await;
+                        });
+                    }
+                    "after_pause" | "after_poweroff" => {
+                        let action = if e.id.as_ref() == "after_poweroff" {
+                            AfterAction::Poweroff
+                        } else {
+                            AfterAction::Pause
+                        };
+                        let s = Arc::clone(&tray_state);
+                        tauri::async_runtime::spawn(async move {
+                            let _ = s.set_after_current(Some(action)).await;
                         });
                     }
                     "quit" => app.exit(0),
@@ -293,6 +355,11 @@ pub fn run() {
             check_alldebrid,
             check_usenet,
             set_manual_pause,
+            set_after_current,
+            set_upload_after,
+            set_scheduled_stop,
+            cancel_poweroff,
+            poweroff_now,
             reset_upload_cap,
             coordinator_join,
             coordinator_set_url,

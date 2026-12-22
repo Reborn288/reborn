@@ -1,6 +1,7 @@
+import { Power } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button, Card, Field, Logo, PasswordInput } from "./components/ui";
+import { Button, Card, Field, Logo, Notice, PasswordInput } from "./components/ui";
 import Sidebar, { type Page } from "./components/Sidebar";
 import type { FixTarget } from "./lib/errors";
 import { ipc, isWeb, onAuthenticationRequired, webLogin, webLogout, webSession, webUi, type Overview } from "./lib/ipc";
@@ -12,6 +13,56 @@ import Requests from "./pages/Requests";
 import SettingsPage, { type LeaveGuard } from "./pages/SettingsPage";
 import Upload from "./pages/Upload";
 import Setup from "./pages/Setup";
+
+/** Global poweroff countdown shown across all tabs so it can never be missed. */
+function PoweroffBanner({ poweroffAt, onChanged }: { poweroffAt: number | null | undefined; onChanged: () => void }) {
+  const { t } = useTranslation();
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    if (!poweroffAt) return;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, [poweroffAt]);
+  if (!poweroffAt) return null;
+  const remaining = Math.max(0, poweroffAt - nowSec);
+  return (
+    <div className="mx-auto w-full max-w-6xl px-4 pt-3 sm:px-6">
+      <Notice
+        tone="bad"
+        action={
+          <div className="flex shrink-0 gap-2">
+            <Button
+              variant="secondary"
+              className="h-8 px-3 text-xs"
+              onClick={async () => {
+                await ipc.cancelPoweroff();
+                onChanged();
+              }}
+            >
+              {t("dash.after.cancelPoweroff")}
+            </Button>
+            <Button
+              variant="danger"
+              className="h-8 px-3 text-xs"
+              onClick={async () => {
+                await ipc.poweroffNow();
+                onChanged();
+              }}
+            >
+              {t("dash.after.poweroffNow")}
+            </Button>
+          </div>
+        }
+      >
+        <span className="flex items-center gap-2 font-medium tabular-nums">
+          <Power size={15} className="shrink-0" />
+          {t("dash.after.poweroffCountdown", { s: remaining })}
+        </span>
+      </Notice>
+    </div>
+  );
+}
 
 export default function App() {
   const { i18n, t } = useTranslation();
@@ -151,7 +202,7 @@ export default function App() {
   let body;
   if (page === "settings") body = <SettingsPage ov={ov} focus={focus} onRecheck={refresh} leaveGuard={leaveGuard} />;
   else if (page === "renamer" && !isWeb()) body = <MediaRenamer onSettings={openSettings} settingsVersion={settingsVersion} />;
-  else if (page === "upload") body = <Upload ov={ov} onSettings={openSettings} settingsVersion={settingsVersion} onRenamer={webUi() ? undefined : () => go("renamer")} />;
+  else if (page === "upload") body = <Upload ov={ov} onSettings={openSettings} onChanged={refresh} settingsVersion={settingsVersion} onRenamer={webUi() ? undefined : () => go("renamer")} />;
   else if (page === "catalog") body = <Catalog ov={ov} />;
   else if (page === "requests") body = <Requests />;
   else if (setup)
@@ -165,11 +216,14 @@ export default function App() {
         }}
       />
     );
-  else body = <Dashboard ov={ov} onSettings={(target) => openSettings(target ?? null)} />;
+  else body = <Dashboard ov={ov} onSettings={(target) => openSettings(target ?? null)} onChanged={refresh} />;
   return (
     <div className="flex h-screen overflow-hidden">
       <Sidebar page={page} onPage={go} ov={ov} nick={nick} onRecheck={refresh} onLogout={isWeb() && passwordRequired ? logOut : null} />
-      <main className="min-w-0 flex-1 overflow-y-auto">{body}</main>
+      <main className="min-w-0 flex-1 overflow-y-auto">
+        <PoweroffBanner poweroffAt={ov.poweroff_at} onChanged={refresh} />
+        {body}
+      </main>
       {webUi() && <ServerPicker />}
     </div>
   );

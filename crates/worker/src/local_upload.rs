@@ -804,12 +804,15 @@ impl Entry {
     }
 }
 
+type OnFinishedCallback = Arc<dyn Fn(bool, usize) + Send + Sync>;
+
 /// The list of local uploads. `default()` is intentionally in-memory for
 /// standalone callers and tests; desktop services use `open` for durable state.
 #[derive(Default)]
 pub struct LocalUploads {
     entries: Mutex<Vec<Entry>>,
     persistence: Option<PathBuf>,
+    on_finished: Mutex<Option<OnFinishedCallback>>,
 }
 
 impl LocalUploads {
@@ -852,6 +855,7 @@ impl LocalUploads {
         let uploads = Self {
             entries: Mutex::new(entries),
             persistence: Some(path),
+            on_finished: Mutex::new(None),
         };
         {
             let entries = uploads.entries.lock().unwrap();
@@ -907,6 +911,43 @@ impl LocalUploads {
             .map_err(|e| invalid(format!("could not encode local upload queue: {e}")))?;
         write_private(path, &bytes)
             .map_err(|e| invalid(format!("could not save local upload queue: {e}")))
+    }
+
+    /// Registers a callback invoked whenever an upload finishes (`Done` or
+    /// `Duplicate`) with the count of remaining active unpaused uploads.
+    pub fn set_on_finished(&self, cb: OnFinishedCallback) {
+        *self.on_finished.lock().unwrap() = Some(cb);
+    }
+
+    /// Number of queued or running uploads that are not paused.
+    pub fn active_unpaused_count(&self) -> usize {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .iter()
+            .filter(|e| e.active() && !e.view.paused)
+            .count()
+    }
+
+    /// Pauses every queued or running upload that is not already paused.
+    pub fn pause_all_active(&self) -> usize {
+        let mut entries = self.entries.lock().unwrap();
+        let mut changed = 0;
+        for e in entries.iter_mut() {
+            if e.active() && !e.view.paused {
+                e.view.paused = true;
+                let _ = e.pause.send(true);
+                changed += 1;
+            }
+        }
+        if changed > 0
+            && let Err(error) = self.persist_locked(&entries)
+        {
+            tracing::warn!(
+                error = %reborn_core::redact(&error.to_string()),
+                "could not persist local upload pause-all"
+            );
+        }
+        changed
     }
 
     /// Starts every restored queued upload exactly once.
@@ -1149,6 +1190,10 @@ impl LocalUploads {
                 }
             }
         }
+        let completed_ok = matches!(
+            entries[index].view.state,
+            LocalUploadState::Done | LocalUploadState::Duplicate
+        );
         // Keep only recent XML under one global byte budget.
         let mut cached = 0usize;
         for entry in entries.iter_mut().rev() {
@@ -1189,6 +1234,16 @@ impl LocalUploads {
             {
                 self.remove_publication(id);
             }
+        }
+        let remaining = entries
+            .iter()
+            .filter(|e| e.active() && !e.view.paused)
+            .count();
+        drop(entries);
+        if (completed_ok || remaining == 0)
+            && let Some(cb) = self.on_finished.lock().unwrap().clone()
+        {
+            cb(completed_ok, remaining);
         }
     }
 
@@ -1250,6 +1305,16 @@ impl LocalUploads {
         }
         let e = &entries[index];
         e.control.cancel();
+        let remaining = entries
+            .iter()
+            .filter(|e| e.active() && !e.view.paused)
+            .count();
+        drop(entries);
+        if remaining == 0
+            && let Some(cb) = self.on_finished.lock().unwrap().clone()
+        {
+            cb(false, 0);
+        }
         true
     }
 

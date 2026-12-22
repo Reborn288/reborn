@@ -741,11 +741,21 @@ async fn sleep_or_stop(d: Duration, stop: &CancellationToken) -> bool {
 ///   restarts mid-claim or before a finished NZB is reported.
 /// - `wake`: notified when the coordinator advertises a newly seen newer or
 ///   required version.
+type OnDrainedHook =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
+
 #[derive(Clone, Default)]
 pub struct UpdateHooks {
     pub ready: Option<Arc<AtomicBool>>,
     pub parked: Option<Arc<AtomicBool>>,
     pub wake: Option<Arc<tokio::sync::Notify>>,
+    /// When true, the loop finishes the current job (no prefetch, no overlap),
+    /// delivers pending results, and awaits `on_drained` before continuing.
+    pub drain: Option<Arc<AtomicBool>>,
+    /// Async callback awaited once after the loop has cleanly drained a job.
+    pub on_drained: Option<OnDrainedHook>,
+    /// Stop cleanly after running this many jobs (used by CLI `--max-jobs`).
+    pub max_jobs: Option<u64>,
 }
 
 impl UpdateHooks {
@@ -753,6 +763,18 @@ impl UpdateHooks {
         self.ready
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+
+    fn is_draining(&self) -> bool {
+        self.drain
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+
+    async fn notify_drained(&self) {
+        if let Some(cb) = &self.on_drained {
+            cb().await;
+        }
     }
 }
 
@@ -1008,6 +1030,7 @@ async fn run_inner(
     let to_err = |e: CoordError| WorkerError::Other(e.to_string());
     let can_upload = ctx.config.active_profile().is_some();
     let mut prev_tail = None;
+    let mut jobs_run = 0u64;
     loop {
         if stop.is_cancelled() {
             release_prefetched(&client, prefetched).await;
@@ -1126,6 +1149,20 @@ async fn run_inner(
                 &mut prev_tail,
             )
             .await?;
+            jobs_run += 1;
+            if maybe_drain_after_job(
+                &ctx,
+                &client,
+                prefetched,
+                &mut prev_tail,
+                &completions,
+                &updates,
+                jobs_run,
+            )
+            .await?
+            {
+                return Ok(LoopExit::Stopped);
+            }
             continue;
         }
         // A plain claim while the previous result is still being submitted
@@ -1224,7 +1261,54 @@ async fn run_inner(
             &mut prev_tail,
         )
         .await?;
+        jobs_run += 1;
+        if maybe_drain_after_job(
+            &ctx,
+            &client,
+            prefetched,
+            &mut prev_tail,
+            &completions,
+            &updates,
+            jobs_run,
+        )
+        .await?
+        {
+            return Ok(LoopExit::Stopped);
+        }
     }
+}
+
+/// Drains pending tail/completions after a job when `--max-jobs` or a user
+/// drain request is active. Returns `true` when the loop should exit cleanly.
+async fn maybe_drain_after_job(
+    ctx: &Arc<WorkerContext>,
+    client: &Arc<CoordinatorClient>,
+    prefetched: &mut Option<Prefetched>,
+    prev_tail: &mut Option<Tail>,
+    completions: &Arc<Completions>,
+    updates: &UpdateHooks,
+    jobs_run: u64,
+) -> Result<bool, WorkerError> {
+    let hit_max = updates.max_jobs.is_some_and(|limit| jobs_run >= limit);
+    let draining = updates.is_draining();
+    if !hit_max && !draining {
+        return Ok(false);
+    }
+    release_prefetched(client, prefetched).await;
+    let tail_result = drain_tail(prev_tail).await;
+    completions.wait_idle(None).await;
+    ctx.nntp_pool.close_all().await;
+    tail_result?;
+    if draining {
+        updates.notify_drained().await;
+    }
+    if hit_max {
+        let _ = client
+            .status(proto::WorkerStatus::Paused, Some("max jobs reached".into()))
+            .await;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Runs one foreground assignment, handing it off only after its last read
@@ -1406,6 +1490,7 @@ async fn run_one(
             && !control.is_paused()
             && !stop.is_cancelled()
             && !updates.is_ready()
+            && !updates.is_draining()
         {
             debug_assert!(prev_tail.is_none());
             *prev_tail = Some(Tail::spawn(&observer, run));
@@ -1565,6 +1650,7 @@ async fn prefetch_next(
         if !ctx.availability().await.is_available()
             || stop.is_cancelled()
             || updates.is_ready()
+            || updates.is_draining()
             || ctx.account_suspended()
         {
             return None;
@@ -2596,6 +2682,7 @@ mod tests {
                 ready: Some(Arc::clone(&ready)),
                 parked: Some(Arc::clone(&parked)),
                 wake: None,
+                ..Default::default()
             },
         ));
         until(async || {

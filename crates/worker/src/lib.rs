@@ -15,6 +15,7 @@ pub mod local_remote;
 pub mod local_upload;
 mod nzb_repair;
 pub mod nzb_source;
+pub mod power;
 pub mod replica;
 pub mod requests;
 pub mod retention;
@@ -30,4 +31,5 @@ pub mod telegram;
 pub use config::{
     NetworkSettings, Paths, ProviderProxy, ProxyProvider, UsenetProfile, WorkerConfig,
 };
+pub use power::{AfterAction, AfterPlan, AfterScope, ScheduledStop, ScheduledStopMode};
 pub use runner::{ProxyCheck, WorkerContext, WorkerError};

@@ -2627,3 +2627,414 @@ async fn telegram_files_are_listed_and_uploaded() {
             .is_err()
     );
 }
+
+/// Web clients disable host poweroff by default while keeping «pause after».
+#[tokio::test]
+async fn web_service_disables_poweroff_by_default() {
+    use reborn_worker::secrets::{EnvSecretStore, LayeredStore, MemorySecretStore};
+    use reborn_worker::service::LocalService;
+    use reborn_worker::{AfterAction, AfterPlan, AfterScope};
+
+    let e = env(Default::default()).await;
+    let store = Arc::new(LayeredStore {
+        env: EnvSecretStore,
+        keyring: None,
+        session: MemorySecretStore::default(),
+    });
+    let svc = LocalService::from_context(e.ctx, store, true).unwrap();
+
+    assert!(
+        svc.set_after_current(Some(AfterAction::Pause))
+            .await
+            .is_ok()
+    );
+    assert!(
+        svc.set_after_current(Some(AfterAction::Poweroff))
+            .await
+            .is_err()
+    );
+    assert!(
+        svc.set_upload_after(Some(AfterPlan {
+            action: AfterAction::Pause,
+            scope: AfterScope::Current,
+        }))
+        .await
+        .is_ok()
+    );
+    assert!(
+        svc.set_upload_after(Some(AfterPlan {
+            action: AfterAction::Poweroff,
+            scope: AfterScope::Queue,
+        }))
+        .await
+        .is_err()
+    );
+    assert!(svc.poweroff_now().await.is_err());
+}
+
+/// «Subir» scheduled pause/poweroff honors both `current` and `queue` scopes,
+/// and `cancel_poweroff` aborts an active countdown before it fires.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_upload_after_action_current_and_queue() {
+    use reborn_worker::local_upload::{LocalFile, LocalJob, LocalUploadState};
+    use reborn_worker::secrets::{EnvSecretStore, LayeredStore, MemorySecretStore};
+    use reborn_worker::service::LocalService;
+    use reborn_worker::{AfterAction, AfterPlan, AfterScope};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let e = env(Default::default()).await;
+    let store = Arc::new(LayeredStore {
+        env: EnvSecretStore,
+        keyring: None,
+        session: MemorySecretStore::default(),
+    });
+    let svc = LocalService::from_context_with_poweroff(e.ctx, store, false, true).unwrap();
+    let poweroffs = Arc::new(AtomicUsize::new(0));
+    let p_count = Arc::clone(&poweroffs);
+    svc.set_poweroff_hook(Duration::from_millis(80), move || {
+        p_count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+
+    let src = tempfile::tempdir().unwrap();
+    let make_job = |name: &str, seed: u64| {
+        let path = src.path().join(name);
+        std::fs::write(&path, synthetic::bytes(seed, 0, 500_000)).unwrap();
+        LocalJob {
+            title: name.into(),
+            files: vec![LocalFile {
+                path,
+                name: format!("{name}.mkv"),
+                folder: vec![],
+                remote: None,
+                media_info: None,
+            }],
+            account: None,
+            metadata: None,
+            fresh: None,
+            remote: None,
+        }
+    };
+
+    // Schedule «poweroff after queue», upload 1 file, and verify countdown triggers poweroff.
+    svc.set_upload_after(Some(AfterPlan {
+        action: AfterAction::Poweroff,
+        scope: AfterScope::Queue,
+    }))
+    .await
+    .unwrap();
+    let id = svc.upload_local(make_job("one", 41)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if svc
+                .local_uploads()
+                .iter()
+                .any(|u| u.id == id && u.state == LocalUploadState::Done)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while poweroffs.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(poweroffs.load(Ordering::SeqCst), 1);
+
+    // Setting a longer countdown and cancelling it prevents poweroff.
+    svc.set_poweroff_hook(Duration::from_secs(30), {
+        let p_count = Arc::clone(&poweroffs);
+        move || {
+            p_count.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    svc.set_upload_after(Some(AfterPlan {
+        action: AfterAction::Poweroff,
+        scope: AfterScope::Current,
+    }))
+    .await
+    .unwrap();
+    let id2 = svc.upload_local(make_job("two", 42)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if svc
+                .local_uploads()
+                .iter()
+                .any(|u| u.id == id2 && u.state == LocalUploadState::Done)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Wait until countdown becomes visible, then cancel it.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let ov = serde_json::to_value(svc.overview().await.unwrap()).unwrap();
+            if ov.get("poweroff_at").is_some_and(|v| !v.is_null()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    svc.cancel_poweroff().await.unwrap();
+    let ov = serde_json::to_value(svc.overview().await.unwrap()).unwrap();
+    assert!(ov.get("poweroff_at").is_none_or(|v| v.is_null()));
+    assert_eq!(poweroffs.load(Ordering::SeqCst), 1);
+}
+
+/// Coordinated worker stops cleanly after `max_jobs` without claiming a second job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn coordinated_worker_respects_max_jobs() {
+    use reborn_testkit::coordinator_mock::CoordinatorMock;
+    use reborn_worker::coordinated::{
+        CoordinatorClient, LoopTiming, UpdateHooks, run_loop_with_updates,
+    };
+    use tokio_util::sync::CancellationToken;
+
+    let coord = CoordinatorMock::start().await;
+    let mut e = env(Default::default()).await;
+    let url1 = e.origin.add("f1", FileSpec::new(250_000, 1));
+    let url2 = e.origin.add("f2", FileSpec::new(250_000, 2));
+    e.ad.add_link(
+        "https://hoster.example/job-1",
+        MockLink {
+            filename: "Job1.mkv".into(),
+            size: 250_000,
+            download_urls: vec![url1],
+            delayed_polls: 0,
+            error: None,
+        },
+    );
+    e.ad.add_link(
+        "https://hoster.example/job-2",
+        MockLink {
+            filename: "Job2.mkv".into(),
+            size: 250_000,
+            download_urls: vec![url2],
+            delayed_polls: 0,
+            error: None,
+        },
+    );
+    coord.enqueue("https://hoster.example/job-1");
+    coord.enqueue("https://hoster.example/job-2");
+    let (wid, token) = coord.register_worker("w-max");
+
+    e.ctx.config.coordinator.enabled = true;
+    e.ctx.config.coordinator.url = Some(coord.url.clone());
+    e.ctx.config.coordinator.worker_id = Some(wid);
+    e.ctx.config.nick = Some("tester".into());
+
+    let client = Arc::new(CoordinatorClient::new(&coord.url, Secret::new(token)).unwrap());
+    let stop = CancellationToken::new();
+    let exit = tokio::time::timeout(
+        Duration::from_secs(30),
+        run_loop_with_updates(
+            Arc::new(e.ctx),
+            client,
+            stop,
+            LoopTiming::default(),
+            None,
+            UpdateHooks {
+                max_jobs: Some(1),
+                ..Default::default()
+            },
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(exit, reborn_worker::coordinated::LoopExit::Stopped);
+    assert_eq!(coord.completed().len(), 1);
+}
+
+/// Time-scheduled pause/poweroff supports `exact`, `finish_current` (including
+/// when idle or parked by recurring `SchedulePolicy`), and `window` deadline
+/// validation, while respecting `can_poweroff = false` on web clients.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scheduled_stop_modes_and_validation() {
+    use reborn_worker::secrets::{EnvSecretStore, LayeredStore, MemorySecretStore};
+    use reborn_worker::service::LocalService;
+    use reborn_worker::{AfterAction, ScheduledStop, ScheduledStopMode};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let now = jiff::Timestamp::now().as_second();
+
+    // 1. Web client rejects scheduled poweroff, allows scheduled pause, rejects bad window.
+    let e_web = env(Default::default()).await;
+    let web_store = Arc::new(LayeredStore {
+        env: EnvSecretStore,
+        keyring: None,
+        session: MemorySecretStore::default(),
+    });
+    let web_svc = LocalService::from_context(e_web.ctx, web_store, true).unwrap();
+    assert!(
+        web_svc
+            .set_scheduled_stop(Some(ScheduledStop {
+                action: AfterAction::Poweroff,
+                at: now + 60,
+                mode: ScheduledStopMode::FinishCurrent,
+            }))
+            .await
+            .is_err()
+    );
+    assert!(
+        web_svc
+            .set_scheduled_stop(Some(ScheduledStop {
+                action: AfterAction::Pause,
+                at: now + 60,
+                mode: ScheduledStopMode::Window {
+                    deadline_at: now + 60,
+                },
+            }))
+            .await
+            .is_err()
+    );
+    assert!(
+        web_svc
+            .set_scheduled_stop(Some(ScheduledStop {
+                action: AfterAction::Pause,
+                at: now + 60,
+                mode: ScheduledStopMode::FinishCurrent,
+            }))
+            .await
+            .is_ok()
+    );
+    web_svc.set_scheduled_stop(None).await.unwrap();
+
+    // 2. Desktop client: FinishCurrent when idle fires right away at `at` and triggers poweroff.
+    let e = env(Default::default()).await;
+    let store = Arc::new(LayeredStore {
+        env: EnvSecretStore,
+        keyring: None,
+        session: MemorySecretStore::default(),
+    });
+    let svc = LocalService::from_context_with_poweroff(e.ctx, store, false, true).unwrap();
+    let poweroffs = Arc::new(AtomicUsize::new(0));
+    svc.set_poweroff_hook(Duration::from_millis(50), {
+        let p = Arc::clone(&poweroffs);
+        move || {
+            p.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    svc.set_scheduled_stop(Some(ScheduledStop {
+        action: AfterAction::Poweroff,
+        at: now,
+        mode: ScheduledStopMode::FinishCurrent,
+    }))
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while poweroffs.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(poweroffs.load(Ordering::SeqCst), 1);
+    let ov = serde_json::to_value(svc.overview().await.unwrap()).unwrap();
+    assert_eq!(ov["usage"]["manual_pause"], serde_json::Value::Bool(true));
+    assert!(ov.get("scheduled_stop").is_none_or(|v| v.is_null()));
+
+    // 3. Exact mode pauses immediately without waiting for active work.
+    svc.set_manual_pause(false).await.unwrap();
+    svc.set_scheduled_stop(Some(ScheduledStop {
+        action: AfterAction::Pause,
+        at: now,
+        mode: ScheduledStopMode::Exact,
+    }))
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let ov = serde_json::to_value(svc.overview().await.unwrap()).unwrap();
+            if ov["usage"]["manual_pause"] == serde_json::Value::Bool(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(poweroffs.load(Ordering::SeqCst), 1);
+
+    // 4. Failed poweroff_now keeps the service open and usable.
+    svc.set_poweroff_hook(
+        Duration::from_millis(50),
+        || Err("permission denied".into()),
+    );
+    assert!(svc.poweroff_now().await.is_err());
+    // Service must still accept commands (not permanently closed).
+    assert!(svc.set_manual_pause(false).await.is_ok());
+
+    // 5. Cancelling a scheduled Window after it armed `upload_after` also disarms
+    // `upload_after` so a subsequent local upload completion does NOT power off.
+    let src = tempfile::tempdir().unwrap();
+    let p = src.path().join("win");
+    std::fs::write(&p, synthetic::bytes(99, 0, 1_000_000)).unwrap();
+    let job = reborn_worker::local_upload::LocalJob {
+        title: "win".into(),
+        files: vec![reborn_worker::local_upload::LocalFile {
+            path: p,
+            name: "win.mkv".into(),
+            folder: vec![],
+            remote: None,
+            media_info: None,
+        }],
+        account: None,
+        metadata: None,
+        fresh: None,
+        remote: None,
+    };
+    svc.set_poweroff_hook(Duration::from_millis(20), {
+        let p = Arc::clone(&poweroffs);
+        move || {
+            p.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    });
+    let id = svc.upload_local(job).await.unwrap();
+    let _ = svc.local_upload_pause(&id, false);
+    svc.set_scheduled_stop(Some(ScheduledStop {
+        action: AfterAction::Poweroff,
+        at: jiff::Timestamp::now().as_second(),
+        mode: ScheduledStopMode::Window {
+            deadline_at: jiff::Timestamp::now().as_second() + 60,
+        },
+    }))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    // Cancel the window: derived `upload_after` must be disarmed too.
+    svc.set_scheduled_stop(None).await.unwrap();
+    let ov = serde_json::to_value(svc.overview().await.unwrap()).unwrap();
+    assert!(ov.get("upload_after").is_none_or(|v| v.is_null()));
+    assert!(ov.get("scheduled_stop").is_none_or(|v| v.is_null()));
+    // Wait for upload to finish and confirm poweroff did NOT fire.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if svc.local_uploads().iter().any(|u| {
+                u.id == id && u.state == reborn_worker::local_upload::LocalUploadState::Done
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(poweroffs.load(Ordering::SeqCst), 1);
+}

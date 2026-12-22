@@ -167,6 +167,22 @@ export interface SchedulePolicy {
   allowed_days?: Day[];
   timezone?: string | null;
 }
+export type AfterAction = "pause" | "poweroff";
+export type AfterScope = "current" | "queue";
+export interface AfterPlan {
+  action: AfterAction;
+  scope: AfterScope;
+}
+export type ScheduledStopMode =
+  | { kind: "finish_current" }
+  | { kind: "exact" }
+  | { kind: "window"; deadline_at: number };
+export interface ScheduledStop {
+  action: AfterAction;
+  /** Unix timestamp (seconds) when the stop triggers. */
+  at: number;
+  mode: ScheduledStopMode;
+}
 export interface Overview {
   alldebrid_configured: boolean;
   /** The stored AllDebrid key's account is suspended: the worker takes no work. */
@@ -204,6 +220,16 @@ export interface Overview {
   usenet_accounts?: AccountView[];
   /** Effective checker account, including legacy configurations. */
   checker_profile?: string | null;
+  /** Whether host poweroff is allowed in this client. */
+  can_poweroff?: boolean;
+  /** Scheduled action once the current coordinated upload finishes. */
+  after_current?: AfterAction | null;
+  /** Scheduled action once local «Subir» uploads finish. */
+  upload_after?: AfterPlan | null;
+  /** One-shot time-based stop/poweroff plan. */
+  scheduled_stop?: ScheduledStop | null;
+  /** Unix timestamp (seconds) when a pending host poweroff will fire. */
+  poweroff_at?: number | null;
 }
 export type UsenetRole = "download" | "upload" | "both" | "checker";
 export type UpdateState =
@@ -325,6 +351,11 @@ export const ipc = {
   checkAlldebrid: () => call<{ username: string; premium: boolean; premium_until: number | null }>("check_alldebrid"),
   checkUsenet: (role: "source" | "destination", profile?: string) => call<UsenetCheck>("check_usenet", { role, profile }),
   setManualPause: (paused: boolean) => call<void>("set_manual_pause", { paused }),
+  setAfterCurrent: (action: AfterAction | null) => call<void>("set_after_current", { action }),
+  setUploadAfter: (plan: AfterPlan | null) => call<void>("set_upload_after", { plan }),
+  setScheduledStop: (stop: ScheduledStop | null) => call<void>("set_scheduled_stop", { stop }),
+  cancelPoweroff: () => call<void>("cancel_poweroff"),
+  poweroffNow: () => call<void>("poweroff_now"),
   resetUploadCap: () => call<void>("reset_upload_cap"),
   join: (url: string, token: string, name: string, consent: boolean) => call<string>("coordinator_join", { url, token, name, consent }),
   setCoordinatorUrl: (url: string) => call<void>("coordinator_set_url", { url }),
