@@ -23,7 +23,10 @@ pub use encoder::{
     StreamingPar2,
 };
 pub use packet::Par2Volume;
-pub use ram::{AUTO_RAM_MAX_BYTES, AUTO_RAM_MIN_BYTES, default_ram_bytes};
+pub use ram::{
+    AUTO_RAM_MAX_BYTES, AUTO_RAM_MIN_BYTES, AUTO_RAM_RAISED_MAX_BYTES, auto_ram_bytes,
+    default_ram_bytes,
+};
 pub use repair::{RepairError, repair_files};
 
 /// `true` for PAR2 file names (`.par2`, any case): such inputs are already
