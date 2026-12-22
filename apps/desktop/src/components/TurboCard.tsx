@@ -6,6 +6,9 @@ import { useTranslation } from "react-i18next";
 import { ipc, webUi, type TurboStatus } from "../lib/ipc";
 import { Button, Notice, Switch } from "./ui";
 
+// set when Windows refused to turn BBR2 on: the card is not offered again
+const UNSUPPORTED = "reborn-turbo-unsupported";
+
 export default function TurboCard() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<TurboStatus | null>(null);
@@ -26,6 +29,10 @@ export default function TurboCard() {
 
   if (!status?.available) return null;
   const on = status.enabled;
+  // never hidden while it is on: it has to be possible to turn it off
+  if (!on && localStorage.getItem(UNSUPPORTED)) {
+    return error === "failed" ? <Notice tone="info">{t("turbo.unsupported")}</Notice> : null;
+  }
 
   async function set(enabled: boolean) {
     setConfirm(false);
@@ -36,7 +43,9 @@ export default function TurboCard() {
     } catch (e) {
       setError(String(e) === "turbo_cancelled" ? "cancelled" : "failed");
       // what Windows says now, which a failure may have left half changed
-      await ipc.turboStatus().then(setStatus).catch(() => {});
+      const now = await ipc.turboStatus().catch(() => null);
+      if (enabled && String(e) !== "turbo_cancelled" && !now?.enabled) localStorage.setItem(UNSUPPORTED, "1");
+      if (now) setStatus(now);
     } finally {
       setBusy(false);
     }
