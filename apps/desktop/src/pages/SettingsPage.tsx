@@ -1,7 +1,8 @@
-// Global settings (top bar, every tab): Usenet and AllDebrid accounts, coordinator,
-// metadata keys, transfers and replica checks.
-import { CalendarClock, CloudDownload, Globe, Server, ShieldCheck, SlidersHorizontal, Users } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+// The settings page: Usenet and AllDebrid accounts, coordinator, schedule,
+// transfers, proxy, metadata keys and general preferences, one section at a
+// time. Leaving with unsaved changes asks first.
+import { CalendarClock, CloudDownload, Gauge, Globe, Server, ShieldCheck, SlidersHorizontal, Users } from "lucide-react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { CoordinatorJoin } from "../components/CoordinatorJoin";
 import EnvSecretHelp from "../components/EnvSecretHelp";
@@ -10,7 +11,10 @@ import { NetworkProxy, networkDraft, networkEditable, networkProblem, networkSet
 import { ScheduleForm, browserZone, scheduleDraft, schedulePolicy, type ScheduleDraft } from "../components/ScheduleForm";
 import { accountsFrom, accountsProblem, profilesFrom, UsenetAccounts, type AccountDraft } from "../components/UsenetAccounts";
 import { draftFrom } from "../components/UsenetForm";
-import { Button, Field, Input, More, Notice, PasswordInput, Section, Sheet } from "../components/ui";
+import AccountChoice from "../components/AccountChoice";
+import TurboCard from "../components/TurboCard";
+import { Button, Field, Input, More, Notice, PasswordInput, Section } from "../components/ui";
+import { setTheme, theme, type Theme } from "../lib/theme";
 import TelegramSettings from "../components/TelegramSettings";
 import { explain, type FixTarget } from "../lib/errors";
 import { ipc, isWeb, normalizeNick, roleDownloads, roleUploads, type Overview, type ProxyCheck, type ProxyProvider, type WorkerConfig } from "../lib/ipc";
@@ -31,7 +35,17 @@ function accountEdits(accounts: AccountDraft[]) {
   return accounts.map(({ name, role, draft }) => ({ name, role, draft }));
 }
 
-export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: { ov: Overview; open: boolean; focus: FixTarget; onClose: () => void; onRecheck: () => Promise<unknown> }) {
+/** Runs `proceed` now, or after the user decides what to do with the changes. */
+export type LeaveGuard = (proceed: () => void) => void;
+
+const SECTIONS = ["accounts", "collaboration", "schedule", "speed", "network", "keys", "general"] as const;
+type SectionKey = (typeof SECTIONS)[number];
+const sectionOf: Record<Exclude<FixTarget, null>, SectionKey> = {
+  alldebrid: "accounts", source: "accounts", destination: "accounts", telegram: "accounts",
+  token: "collaboration", checker: "collaboration", metadata: "keys",
+};
+
+export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov: Overview; focus: FixTarget; onRecheck: () => Promise<unknown>; leaveGuard: MutableRefObject<LeaveGuard | null> }) {
   const { t, i18n } = useTranslation();
   const [cfg, setCfg] = useState<WorkerConfig | null>(null);
   const [apiKey, setApiKey] = useState("");
@@ -51,52 +65,53 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [newUrl, setNewUrl] = useState<string | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
+  const [section, setSection] = useState<SectionKey>(focus ? sectionOf[focus] : "accounts");
+  const [look, setLook] = useState<Theme>(theme());
+  const afterClose = useRef<(() => void) | null>(null);
+  const reload = () => ipc.getConfig().then(fill);
   const headless = isWeb() && !ov.keyring_available;
   const usenetRef = useRef<HTMLDivElement>(null);
   const networkRef = useRef<HTMLDivElement>(null);
   const refs = { alldebrid: useRef<HTMLDivElement>(null), source: usenetRef, destination: usenetRef, token: useRef<HTMLDivElement>(null), metadata: useRef<HTMLDivElement>(null), checker: useRef<HTMLDivElement>(null), telegram: useRef<HTMLDivElement>(null) };
 
+  function fill(c: WorkerConfig) {
+    setCfg(c);
+    setAccounts(accountsFrom(c));
+    setNick(c.nick ?? "");
+    setUpMBs(uploadLimitMBs(c));
+    setConnections(downloadConnections(c));
+    setSchedule(scheduleDraft(c.schedule));
+    setNetwork(networkDraft(c.network));
+    setLanguage(c.language);
+  }
+
   useEffect(() => {
-    if (!open) {
-      setCfg(null);
-      return;
-    }
-    setMsg(null);
-    setApiKey("");
-    setProxyChecks({});
     setSavedProxyPass(ov.proxy_passwords_configured ?? { alldebrid: false, direct: false });
-    setConfirmLeave(false);
-    setConfirmClose(false);
     let active = true;
-    ipc.getConfig().then((c) => {
-      if (!active) return;
-      setCfg(c);
-      setAccounts(accountsFrom(c));
-      setNick(c.nick ?? "");
-      setUpMBs(uploadLimitMBs(c));
-      setConnections(downloadConnections(c));
-      setSchedule(scheduleDraft(c.schedule));
-      setNetwork(networkDraft(c.network));
-      setLanguage(c.language);
-    });
+    ipc.getConfig().then((c) => active && fill(c));
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, []);
 
   useEffect(() => {
-    if (open && ov.proxy_passwords_configured) setSavedProxyPass(ov.proxy_passwords_configured);
-  }, [open, ov.proxy_passwords_configured]);
+    if (ov.proxy_passwords_configured) setSavedProxyPass(ov.proxy_passwords_configured);
+  }, [ov.proxy_passwords_configured]);
 
   useEffect(() => {
-    if (open) setSinceReset(ov.usage.uploaded_since_reset ?? 0);
-  }, [open, ov.usage.uploaded_since_reset]);
+    setSinceReset(ov.usage.uploaded_since_reset ?? 0);
+  }, [ov.usage.uploaded_since_reset]);
 
   useEffect(() => {
-    if (open && focus && cfg) refs[focus].current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!focus || !cfg) return;
+    setSection(sectionOf[focus]);
+    requestAnimationFrame(() => refs[focus].current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, focus, cfg]);
+  }, [focus, !!cfg]);
 
-  if (!cfg) return null;
+  if (!cfg) {
+    leaveGuard.current = null;
+    return null;
+  }
   const checkerAccounts = readableAccounts(cfg);
   const checkerProfile = cfg.checker ? cfg.checker.profile : cfg.usenet_profiles.find((p) => p.role === "checker")?.name ?? null;
   const checkerUnavailable = checkerProfile !== null && !checkerAccounts.some((a) => a.name === checkerProfile);
@@ -114,10 +129,17 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   const hasChanges = nonNetworkChanges || networkChanged;
   const askingToClose = confirmClose && hasChanges;
 
-  function requestClose() {
+  leaveGuard.current = (proceed) => {
     if (busy) return;
-    if (hasChanges) setConfirmClose(!askingToClose);
-    else onClose();
+    if (!hasChanges) return proceed();
+    afterClose.current = proceed;
+    setConfirmClose(true);
+  };
+
+  function close() {
+    setConfirmClose(false);
+    afterClose.current?.();
+    afterClose.current = null;
   }
 
   function build(): WorkerConfig {
@@ -196,6 +218,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   function validateAccounts() {
     const problem = accountsProblem(accounts, headless);
     if (!problem) return true;
+    setSection("accounts");
     usenetRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     setMsg({ tone: "bad", text: t(problem) });
     return false;
@@ -204,6 +227,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
   function validateNetwork(draft = network) {
     const problem = networkProblem(draft);
     if (!problem) return true;
+    setSection("network");
     networkRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     setMsg({ tone: "bad", text: t(problem) });
     return false;
@@ -309,11 +333,13 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     if (busy) return;
     if (normalizeNick(nick) === undefined) {
       setConfirmClose(false);
+      setSection("collaboration");
       return setMsg({ tone: "bad", text: t("err.nick") });
     }
     // No anonymous collaborators: a joined worker cannot drop its nick.
     if (normalizeNick(nick) === null && ov.coordinator_joined) {
       setConfirmClose(false);
+      setSection("collaboration");
       return setMsg({ tone: "bad", text: t("err.nickMissing") });
     }
     if (!validateAccounts() || !validateNetwork()) {
@@ -328,7 +354,7 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
       await ipc.saveConfig(next, nonNetworkChanges);
       applySavedConfig(next);
       if (language !== i18n.language) i18n.changeLanguage(language);
-      if (closeAfter) onClose();
+      if (closeAfter) close();
       else setMsg((m) => m ?? { tone: "good", text: t("settings.saved") });
     } catch (e) {
       setConfirmClose(false);
@@ -402,38 +428,31 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
     setBusy(true);
     try {
       await ipc.leave();
-      onClose();
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Sheet
-      open={open}
-      onClose={requestClose}
-      title={t("settings.title")}
-      footer={(msg || hasChanges) && (
-        <div className="space-y-2">
-          {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
-          {askingToClose ? (
-            <div className="space-y-2" role="group" aria-label={t("settings.unsaved")}>
-              <Notice tone="warn">{t("settings.unsaved")}</Notice>
-              <div className="flex flex-wrap justify-end gap-2">
-                <Button variant="ghost" className="px-3" autoFocus onClick={() => setConfirmClose(false)} disabled={busy}>{t("settings.keepEditing")}</Button>
-                <Button variant="secondary" className="px-3" onClick={onClose} disabled={busy}>{t("settings.discard")}</Button>
-                <Button className="px-3" onClick={() => save(true)} loading={busy}>{t("settings.saveAndClose")}</Button>
-              </div>
-            </div>
-          ) : hasChanges && (
-            <Button onClick={() => save()} loading={busy} className="w-full">
-              {t("settings.save")}
-            </Button>
-          )}
-        </div>
-      )}
-    >
-      <div className="space-y-5" inert={askingToClose}>
+    <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col px-4 pt-6 sm:px-6">
+      <h1 className="mb-4 text-2xl font-bold tracking-tight">{t("settings.title")}</h1>
+      <div className="flex flex-1 flex-col gap-5 sm:flex-row" inert={askingToClose}>
+        <nav className="flex shrink-0 gap-1 overflow-x-auto sm:w-44 sm:flex-col" aria-label={t("settings.title")}>
+          {SECTIONS.map((k) => (
+            <button
+              key={k}
+              type="button"
+              aria-current={section === k ? "page" : undefined}
+              onClick={() => setSection(k)}
+              className={"shrink-0 rounded-xl px-3 py-2 text-left text-sm font-semibold " + (section === k ? "bg-violet-500/15 text-ink" : "text-muted hover:bg-field hover:text-ink")}
+            >
+              {t(`settings.sections.${k}`)}
+            </button>
+          ))}
+        </nav>
+        <div className="min-w-0 flex-1 pb-6">
+          <div hidden={section !== "accounts"} className="space-y-4">
+        <AccountChoice ov={ov} onChanged={async () => { await reload(); await onRecheck(); }} disabled={hasChanges} />
         <div ref={usenetRef}>
           <Section title={t("accounts.title")} icon={<Server size={16} />}>
             <p className="text-xs text-muted">{t("accounts.text")}</p>
@@ -452,23 +471,8 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
           <TelegramSettings onChange={onRecheck} />
         </div>
 
-        <div ref={networkRef}>
-          <Section title={t("network.title")} icon={<Globe size={16} />}>
-            <NetworkProxy
-              value={network}
-              onChange={(next) => { setNetwork(next); setProxyChecks({}); }}
-              onToggleMaster={toggleNetworkMaster}
-              onTest={testProxy}
-              checks={proxyChecks}
-              savedPasswords={savedProxyPass}
-              testing={testingProxy}
-              busy={busy}
-              headless={headless}
-              onRecheck={onRecheck}
-            />
-          </Section>
-        </div>
-
+          </div>
+          <div hidden={section !== "collaboration"} className="space-y-4">
         <div ref={refs.token}>
           <Section title={t("settings.uploader")} icon={<Users size={16} />}>
             {headless && ov.coordinator_joined && <EnvSecretHelp name="REBORN_COORDINATOR_TOKEN_FILE" onRecheck={onRecheck} coordinator />}
@@ -530,15 +534,29 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
           </Section>
         </div>
 
-        <div ref={refs.metadata}>
-          <MetadataKeys open={open} headless={headless} onRecheck={onRecheck} />
+        <div ref={refs.checker}>
+          <Section title={t("checker.tab")} icon={<ShieldCheck size={16} />}>
+            <Field label={t("checker.account")} hint={t("checker.help")}>
+              <select aria-label={t("checker.account")} value={checkerProfile ?? ""} onChange={(e) => setChecker(e.target.value || null)} disabled={busy} className="h-10 w-full rounded-xl border border-line bg-field px-3 text-sm text-ink focus:border-violet-500 focus:outline-none">
+                <option value="">{t("checker.disabled")}</option>
+                {checkerUnavailable && <option value={checkerProfile} disabled>{t("checker.unavailable", { account: checkerProfile })}</option>}
+                {checkerAccounts.map((a) => (
+                  <option key={a.name} value={a.name}>{a.draft.host.trim() || a.name}{a.draft.user.trim() ? ` · ${a.draft.user.trim()}` : ""}</option>
+                ))}
+              </select>
+            </Field>
+          </Section>
         </div>
-
+          </div>
+          <div hidden={section !== "schedule"} className="space-y-4">
         <Section title={t("settings.schedule")} icon={<CalendarClock size={16} />}>
           <ScheduleForm value={schedule} onChange={setSchedule} timezone={cfg.schedule?.timezone ?? browserZone()} uploadedSinceReset={sinceReset} onResetCap={resetCap} busy={busy} />
         </Section>
 
-        <Section title={t("settings.general")} icon={<SlidersHorizontal size={16} />}>
+          </div>
+          <div hidden={section !== "speed"} className="space-y-4">
+        <TurboCard />
+        <Section title={t("settings.speed")} icon={<Gauge size={16} />}>
           <Field label={t("settings.uploadLimit")} hint={t("settings.uploadLimitHint")}>
             <Input type="number" min={0} step={0.5} value={upMBs} onChange={(e) => setUpMBs(Number(e.target.value))} />
           </Field>
@@ -549,6 +567,50 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
             </div>
           </Field>
           <Notice tone="warn">{t("settings.downloadConnectionsWarning")}</Notice>
+        </Section>
+          </div>
+          <div hidden={section !== "network"} className="space-y-4">
+        <div ref={networkRef}>
+          <Section title={t("network.title")} icon={<Globe size={16} />}>
+            <NetworkProxy
+              value={network}
+              onChange={(next) => { setNetwork(next); setProxyChecks({}); }}
+              onToggleMaster={toggleNetworkMaster}
+              onTest={testProxy}
+              checks={proxyChecks}
+              savedPasswords={savedProxyPass}
+              testing={testingProxy}
+              busy={busy}
+              headless={headless}
+              onRecheck={onRecheck}
+            />
+          </Section>
+        </div>
+
+          </div>
+          <div hidden={section !== "keys"} className="space-y-4">
+        <div ref={refs.metadata}>
+          <MetadataKeys open={section === "keys"} headless={headless} onRecheck={onRecheck} />
+        </div>
+
+          </div>
+          <div hidden={section !== "general"} className="space-y-4">
+        <Section title={t("settings.general")} icon={<SlidersHorizontal size={16} />}>
+          <Field label={t("settings.theme")}>
+            <div className="grid grid-cols-3 gap-2">
+              {(["dark", "light", "system"] as const).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  aria-pressed={look === k}
+                  onClick={() => { setTheme(k); setLook(k); }}
+                  className={`h-10 rounded-xl border text-sm font-medium ${look === k ? "border-violet-500 bg-violet-500/10 text-violet-700 dark:text-violet-300" : "border-line bg-field text-muted"}`}
+                >
+                  {t(`settings.themes.${k}`)}
+                </button>
+              ))}
+            </div>
+          </Field>
           <Field label={t("settings.language")}>
             <div className="grid grid-cols-2 gap-2">
               {(["es", "en"] as const).map((l) => (
@@ -566,21 +628,29 @@ export default function SettingsSheet({ ov, open, focus, onClose, onRecheck }: {
             <p className="text-xs text-muted">{t("settings.version", { v: ov.app_version })}</p>
           </More>
         </Section>
-        <div ref={refs.checker}>
-          <Section title={t("checker.tab")} icon={<ShieldCheck size={16} />}>
-            <Field label={t("checker.account")} hint={t("checker.help")}>
-              <select aria-label={t("checker.account")} value={checkerProfile ?? ""} onChange={(e) => setChecker(e.target.value || null)} disabled={busy} className="h-10 w-full rounded-xl border border-line bg-field px-3 text-sm text-ink focus:border-violet-500 focus:outline-none">
-                <option value="">{t("checker.disabled")}</option>
-                {checkerUnavailable && <option value={checkerProfile} disabled>{t("checker.unavailable", { account: checkerProfile })}</option>}
-                {checkerAccounts.map((a) => (
-                  <option key={a.name} value={a.name}>{a.draft.host.trim() || a.name}{a.draft.user.trim() ? ` · ${a.draft.user.trim()}` : ""}</option>
-                ))}
-              </select>
-            </Field>
-          </Section>
+          </div>
         </div>
       </div>
-    </Sheet>
+      {(msg || hasChanges) && (
+        <div className="sticky bottom-0 space-y-2 border-t border-line bg-bg py-3">
+          {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
+          {askingToClose ? (
+            <div className="space-y-2" role="group" aria-label={t("settings.unsaved")}>
+              <Notice tone="warn">{t("settings.unsaved")}</Notice>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button variant="ghost" className="px-3" autoFocus onClick={() => setConfirmClose(false)} disabled={busy}>{t("settings.keepEditing")}</Button>
+                <Button variant="secondary" className="px-3" onClick={async () => { await reload(); close(); }} disabled={busy}>{t("settings.discard")}</Button>
+                <Button className="px-3" onClick={() => save(true)} loading={busy}>{t("settings.saveAndClose")}</Button>
+              </div>
+            </div>
+          ) : hasChanges && (
+            <Button onClick={() => save()} loading={busy} className="w-full">
+              {t("settings.save")}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 

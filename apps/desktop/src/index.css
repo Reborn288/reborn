@@ -1,39 +1,66 @@
 @import "tailwindcss";
-@custom-variant dark (@media (prefers-color-scheme: dark));
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* Design tokens: surfaces and text switch with the system theme; the accent
-   is Tailwind's violet. Components only use these names (bg-card,
-   text-muted, border-line…), never raw slate shades. */
+/* Design tokens. Dark is the default; lib/theme.ts puts `data-theme` on the
+   root. The accent is blue (it keeps Tailwind's `violet` names, so every
+   component follows). Components only use these names (bg-card, text-muted,
+   border-line…), never raw slate shades. */
 :root {
-  --bg: #f5f6fa;
-  --card: #ffffff;
-  --ink: #111427;
-  --muted: #646b80;
-  --line: #e5e7ef;
-  --field: #f8f9fc;
-  --shadow: 0 1px 2px rgb(17 20 39 / 0.04), 0 8px 24px -12px rgb(17 20 39 / 0.12);
+  --bg: #0b0e17;
+  --side: #10141f;
+  --card: #171c2c;
+  --card-top: #1a2033;
+  --card-bottom: #151a29;
+  --ink: #f8faff;
+  --muted: #aab4cc;
+  --line: #2e3852;
+  --field: #0f131f;
+  --shadow: 0 10px 30px -18px #000;
+  color-scheme: dark;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b0c13;
-    --card: #141621;
-    --ink: #eef0f7;
-    --muted: #8d93a8;
-    --line: #242838;
-    --field: #0f111a;
-    --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px -12px rgb(0 0 0 / 0.6);
-  }
+:root[data-theme="light"] {
+  --bg: #f4f6fb;
+  --side: #ffffff;
+  --card: #ffffff;
+  --card-top: #ffffff;
+  --card-bottom: #ffffff;
+  --ink: #111427;
+  --muted: #5d6680;
+  --line: #e2e6f1;
+  --field: #f7f9fd;
+  --shadow: 0 1px 2px rgb(17 20 39 / 0.04), 0 8px 24px -12px rgb(17 20 39 / 0.12);
+  color-scheme: light;
 }
 
 @theme inline {
-  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --color-bg: var(--bg);
+  --color-side: var(--side);
   --color-card: var(--card);
   --color-ink: var(--ink);
   --color-muted: var(--muted);
   --color-line: var(--line);
   --color-field: var(--field);
   --shadow-card: var(--shadow);
+}
+
+@theme {
+  --color-violet-50: #eef6ff;
+  --color-violet-100: #d9ebff;
+  --color-violet-200: #bcdcff;
+  --color-violet-300: #8ec6ff;
+  --color-violet-400: #6bb6ff;
+  --color-violet-500: #3b9bff;
+  --color-violet-600: #2f8cff;
+  --color-violet-700: #1d6fd8;
+  --color-violet-800: #1b5cae;
+  --color-violet-900: #1c4d8a;
+  --color-violet-950: #132f57;
+}
+
+/* cards share a soft top-to-bottom surface */
+.bg-card {
+  background-image: linear-gradient(180deg, var(--card-top), var(--card-bottom));
 }
 
 html,

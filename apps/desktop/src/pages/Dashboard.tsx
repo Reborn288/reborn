@@ -1,11 +1,12 @@
 // The one screen: what the app is doing, one main button, and the network.
-import { AlertTriangle, ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Flag, KeyRound, Moon, Pause, Play, Plug, Radio, RotateCw, Search, Server, ShieldCheck, Trophy, UserX, Users } from "lucide-react";
+import { ArrowDown, ArrowUp, Clock3, KeyRound, Pause, Play, Plug, RotateCw, ShieldCheck, UserX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import Community from "../components/Community";
 import TurboCard from "../components/TurboCard";
-import { Button, Card, Logo, Notice, ProgressBar } from "../components/ui";
+import { Button, Card, Notice } from "../components/ui";
 import { explainStatus, type FixTarget } from "../lib/errors";
-import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, uploads, type CommunityOverview, type Overview, type WorkerConfig } from "../lib/ipc";
+import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, uploads, type Overview } from "../lib/ipc";
 
 type State = "uploading" | "recovering" | "waiting" | "paused" | "resting" | "capped" | "stopped" | "problem";
 
@@ -70,16 +71,29 @@ function stateOf(ov: Overview, up: number): State {
   return "waiting";
 }
 
-const stateStyle: Record<State, { icon: typeof Radio; ring: string; dot: string }> = {
-  uploading: { icon: ArrowUp, ring: "from-violet-500 to-indigo-500", dot: "bg-emerald-500" },
-  recovering: { icon: RotateCw, ring: "from-sky-400 to-indigo-500", dot: "bg-sky-500" },
-  waiting: { icon: Search, ring: "from-sky-400 to-violet-500", dot: "bg-sky-500" },
-  paused: { icon: Pause, ring: "from-slate-400 to-slate-500", dot: "bg-slate-400" },
-  resting: { icon: Moon, ring: "from-indigo-400 to-slate-500", dot: "bg-indigo-400" },
-  capped: { icon: Flag, ring: "from-emerald-400 to-teal-500", dot: "bg-emerald-500" },
-  stopped: { icon: Plug, ring: "from-slate-400 to-slate-500", dot: "bg-slate-400" },
-  problem: { icon: AlertTriangle, ring: "from-amber-400 to-red-500", dot: "bg-red-500" },
+const LIVE: State[] = ["uploading", "recovering", "waiting"];
+const DOT: Record<State, string> = {
+  uploading: "bg-emerald-400", recovering: "bg-sky-400", waiting: "bg-sky-400", paused: "bg-slate-400",
+  resting: "bg-indigo-300", capped: "bg-emerald-400", stopped: "bg-slate-400", problem: "bg-red-400",
 };
+
+/** The last speeds seen, for the little graph of a tile. */
+function useHistory(value: number, tick: number) {
+  const [list, setList] = useState<number[]>([]);
+  useEffect(() => setList((l) => [...l.slice(-29), value]), [tick, value]);
+  return list;
+}
+
+function Spark({ data, className }: { data: number[]; className: string }) {
+  const max = Math.max(1, ...data);
+  const points = data.length > 1 ? data.map((v, i) => `${(i / (data.length - 1)) * 200},${30 - (v / max) * 26}`).join(" ") : "0,30 200,30";
+  return (
+    <svg viewBox="0 0 200 32" preserveAspectRatio="none" className={`mt-2 h-8 w-full ${className}`} aria-hidden>
+      <polygon points={`0,32 ${points} 200,32`} fill="currentColor" opacity="0.15" />
+      <polyline points={points} fill="none" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
 
 /** "at 09:00" today, "on Monday at 09:00" another day. */
 function useWhen() {
@@ -107,7 +121,7 @@ function useWhy(ov: Overview) {
   }
 }
 
-export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview; onSettings: (focus?: FixTarget) => void; onChanged: () => Promise<unknown> }) {
+export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings: (focus?: FixTarget) => void }) {
   const { t } = useTranslation();
   const speed = useSpeeds(ov);
   const perAccount = useAccountSpeeds(ov);
@@ -116,8 +130,8 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
   const [updating, setUpdating] = useState(false);
   // «Subir» uploads in progress that must be paused before «Colaborar» works.
   const [otherActive, setOtherActive] = useState<string[] | null>(null);
-  const style = stateStyle[state];
-  const Icon = style.icon;
+  const upHistory = useHistory(speed.up, ov.bytes_up_total);
+  const downHistory = useHistory(speed.down, ov.bytes_down_total);
   const why = useWhy(ov);
 
   /** Live, unpaused «Subir» uploads. */
@@ -172,14 +186,13 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
   // message about the previous one is no longer true.
   const problem = ov.account_suspended || latest?.key === "alldebridSuspended" ? null : latest;
 
-  return (
-    <div className="mx-auto flex min-h-screen w-full max-w-3xl flex-col gap-4 px-4 py-5 sm:px-6">
-      {/* Settings are global (top bar); the shortcuts below open them where needed. */}
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <Logo />
-        <Accounts ov={ov} onSettings={() => onSettings("destination")} onChanged={onChanged} />
-      </header>
+  const resting = state === "resting" && (ov.availability.state === "outside_schedule" || ov.availability.state === "quota_reached");
+  const stateName = resting ? t(`dash.title.${ov.availability.state as "outside_schedule"}`) : t(`dash.states.${state}`);
+  const showJob = !!job && job.total_bytes > 0;
+  const notReady = (ov.usenet_accounts ?? []).filter((a) => a.enabled !== false && a.role != null && a.role !== "checker" && !a.ready);
 
+  return (
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-5 sm:px-6">
       {ov.update_required_version && (
         <Notice
           tone="warn"
@@ -275,21 +288,32 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
           <p className="border-t border-line bg-field/50 px-6 py-2.5 text-xs text-muted">{t("dash.suspended.footer")}</p>
         </div>
       ) : (
-      <Card className="overflow-hidden p-0">
-        <div className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center">
-          <div className={`relative flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${style.ring} text-white shadow-lg`}>
-            <Icon size={28} strokeWidth={2.2} />
-            <span className={`absolute -right-1 -top-1 h-3.5 w-3.5 rounded-full border-2 border-card ${style.dot} ${state === "uploading" || state === "recovering" || state === "waiting" ? "pulse-dot" : ""}`} />
+      <Card className="overflow-hidden p-0!">
+        <div className="px-6 py-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <span className={"inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider " + (LIVE.includes(state) ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300" : "bg-field text-muted")}>
+                <span className={`h-2 w-2 rounded-full ${DOT[state]} ${LIVE.includes(state) ? "pulse-dot" : ""}`} />
+                {stateName}
+              </span>
+              <h1 className="mt-2 truncate text-2xl font-bold tracking-tight">{showJob ? ov.current_file ?? "…" : stateName}</h1>
+            </div>
+            <div className="flex items-center gap-5">
+              {showJob && <div className="text-4xl font-bold tracking-tight tabular-nums">{Math.floor(jobFraction * 100)}<span className="text-xl text-muted"> %</span></div>}
+              <Button onClick={() => primary()} loading={busy} icon={primaryIcon} variant={LIVE.includes(state) || state === "resting" ? "secondary" : "primary"} className="h-11 min-w-32 px-5">
+                {primaryLabel}
+              </Button>
+            </div>
           </div>
-          <div className="min-w-0 flex-1">
-            <h1 className="text-2xl font-semibold tracking-tight">
-              {state === "resting" && (ov.availability.state === "outside_schedule" || ov.availability.state === "quota_reached") ? t(`dash.title.${ov.availability.state}`) : t(`dash.states.${state}`)}
-            </h1>
-            <p className="mt-0.5 text-sm text-muted">{(state === "resting" || state === "capped") && why ? why : t(`dash.stateText.${state}`)}</p>
+          {showJob && (
+            <div className="mt-4 h-3 overflow-hidden rounded-full bg-field">
+              <div className="h-full rounded-full bg-gradient-to-r from-orange-500 to-violet-500 transition-[width] duration-700" style={{ width: `${Math.min(100, jobFraction * 100)}%` }} />
+            </div>
+          )}
+          <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted">
+            <span className="tabular-nums">{showJob && t(recheck ? "dash.recovered" : "dash.of", { done: formatBytes(jobDone), total: formatBytes(jobTotal) })}</span>
+            <span>{(state === "resting" || state === "capped") && why ? why : t(`dash.stateText.${state}`)}</span>
           </div>
-          <Button onClick={() => primary()} loading={busy} icon={primaryIcon} variant={state === "uploading" || state === "recovering" || state === "waiting" || state === "resting" ? "secondary" : "primary"} className="h-11 min-w-32 px-5">
-            {primaryLabel}
-          </Button>
         </div>
 
         {otherActive && (
@@ -309,20 +333,6 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
             >
               {t("dash.uploadsActive", { n: otherActive.length })}
             </Notice>
-          </div>
-        )}
-
-        {job && job.total_bytes > 0 && (
-          <div className="border-t border-line bg-field/50 px-6 py-4">
-            <div className="mb-2 flex items-baseline justify-between gap-3 text-sm">
-              <span className="min-w-0 truncate">
-                <span className="text-muted">{t(recheck ? "dash.resuming" : "dash.current")} · </span>
-                <span className="font-medium">{ov.current_file ?? "…"}</span>
-              </span>
-              <span className="shrink-0 tabular-nums text-muted">{Math.floor(jobFraction * 100)}%</span>
-            </div>
-            <ProgressBar value={jobFraction} />
-            <p className="mt-1.5 text-xs tabular-nums text-muted">{t(recheck ? "dash.recovered" : "dash.of", { done: formatBytes(jobDone), total: formatBytes(jobTotal) })}</p>
           </div>
         )}
       </Card>
@@ -348,15 +358,18 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
         </Notice>
       )}
 
+      {notReady.map((a) => (
+        <Notice key={a.name} tone="warn" action={<Button variant="secondary" className="h-8 shrink-0 px-3 text-xs" onClick={() => onSettings("destination")}>{t("dash.setPassword")}</Button>}>
+          {t("dash.noPassword", { host: a.host || a.name })}
+        </Notice>
+      ))}
+
       <TurboCard />
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat
-          icon={<ArrowUp size={15} />}
-          label={t("dash.up")}
-          value={formatSpeed(speed.up)}
-          accent
-          detail={perAccount.length > 0 && (
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat icon={<ArrowUp size={16} />} tint="bg-orange-500/25 text-orange-300" label={t("dash.up")} value={formatSpeed(speed.up)}>
+          <Spark data={upHistory} className="text-orange-400" />
+          {perAccount.length > 0 && (
             <ul className="mt-1 space-y-0.5 text-[11px] leading-tight text-muted" aria-label={t("dash.upByAccount")}>
               {perAccount.map((a) => (
                 <li key={a.name} className="flex justify-between gap-2">
@@ -366,10 +379,16 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
               ))}
             </ul>
           )}
-        />
-        <Stat icon={<ArrowDown size={15} />} label={t("dash.down")} value={formatSpeed(speed.down)} />
-        <Stat icon={<Radio size={15} />} label={t("dash.today")} value={formatBytes(ov.usage.uploaded_today)} />
-        <Stat icon={<Plug size={15} />} label={t("dash.conns")} value={`${ov.connections_open}`} sub={t("dash.connsOf", { max: ov.connections_max })} />
+        </Stat>
+        <Stat icon={<ArrowDown size={16} />} tint="bg-violet-500/25 text-violet-300" label={t("dash.down")} value={formatSpeed(speed.down)}>
+          <Spark data={downHistory} className="text-violet-400" />
+        </Stat>
+        <Stat icon={<Clock3 size={16} />} tint="bg-emerald-500/25 text-emerald-300" label={t("dash.today")} value={formatBytes(ov.usage.uploaded_today)}>
+          {!!ov.usage.uploaded_since_reset && <p className="mt-2 text-xs text-muted">{t("dash.sinceReset", { size: formatBytes(ov.usage.uploaded_since_reset) })}</p>}
+        </Stat>
+        <Stat icon={<Plug size={16} />} tint="bg-purple-500/25 text-purple-300" label={t("dash.conns")} value={`${ov.connections_open}`} sub={t("dash.connsOf", { max: ov.connections_max })}>
+          <div className="mt-3 h-2 overflow-hidden rounded-full bg-field"><div className="h-full rounded-full bg-purple-400" style={{ width: `${ov.connections_max ? Math.min(100, (ov.connections_open / ov.connections_max) * 100) : 0}%` }} /></div>
+        </Stat>
       </div>
 
       {/* a suspended account stops the link checks too */}
@@ -380,280 +399,43 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
   );
 }
 
-function Stat({ icon, label, value, sub, accent, detail }: { icon: React.ReactNode; label: string; value: string; sub?: string; accent?: boolean; detail?: React.ReactNode }) {
+function Stat({ icon, tint, label, value, sub, children }: { icon: React.ReactNode; tint: string; label: string; value: string; sub?: string; children?: React.ReactNode }) {
   return (
-    <div className="rounded-2xl border border-line bg-card px-4 py-3.5 shadow-card">
-      <div className={`flex items-center gap-1.5 text-xs font-medium ${accent ? "text-violet-600 dark:text-violet-400" : "text-muted"}`}>
-        {icon}
+    <Card className="px-4 py-3.5">
+      <div className="flex items-center gap-2.5 text-xs font-semibold text-muted">
+        <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${tint}`}>{icon}</span>
         {label}
       </div>
-      <div className="mt-1 text-xl font-semibold tabular-nums tracking-tight">
+      <div className="mt-2 text-2xl font-bold tabular-nums tracking-tight">
         {value}
         {sub && <span className="ml-1 text-xs font-normal text-muted">{sub}</span>}
       </div>
-      {detail}
-    </div>
+      {children}
+    </Card>
   );
 }
 
-const roleIcon = { download: ArrowDown, upload: ArrowUp, both: ArrowDownUp };
-
-/** Whether links are being checked with the dedicated download account:
- *  green when it is set up, red when it is missing or has no password. */
+/** Link checking is optional: a calm card that says whether it is on. */
 function CheckerStatus({ ov, onSettings }: { ov: Overview; onSettings: () => void }) {
   const { t } = useTranslation();
   const account = (ov.usenet_accounts ?? []).find((a) => a.enabled !== false && (
     ov.checker_profile === undefined ? a.role === "checker" : a.name === ov.checker_profile
   ));
   const on = !!account?.ready;
-  const hint = on ? t("checker.onHint", { host: account.host || account.name }) : account ? t("checker.notReady") : t("checker.offHint");
+  const text = on ? t("checker.onHint", { host: account.host || account.name }) : account ? t("checker.passwordText") : t("checker.offText");
   return (
-    <button
-      type="button"
-      onClick={onSettings}
-      title={hint}
-      data-checker={on ? "on" : "off"}
-      className={
-        "flex w-full items-center gap-2.5 rounded-2xl border px-4 py-3 text-left text-sm shadow-card transition-colors " +
-        (on
-          ? "border-emerald-200 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200"
-          : "border-red-200 bg-red-50 text-red-900 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-200")
-      }
-    >
-      <span aria-hidden className={"size-2.5 shrink-0 rounded-full " + (on ? "bg-emerald-500" : "bg-red-500")} />
-      <ShieldCheck size={16} className="shrink-0" />
-      <span className="font-medium">{t(on ? "checker.on" : "checker.off")}</span>
-      <span className="min-w-0 truncate text-xs opacity-80">{hint}</span>
-    </button>
-  );
-}
-
-/** Where jobs come from and which upload accounts post them, plus the
- *  Usenet accounts in use (the list is hidden with a single account). */
-function Accounts({ ov, onSettings, onChanged }: { ov: Overview; onSettings: () => void; onChanged: () => Promise<unknown> }) {
-  const { t } = useTranslation();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
-  const [cfg, setCfg] = useState<WorkerConfig | null>(null);
-  const all = ov.usenet_accounts ?? [];
-  const list = all.filter((a): a is typeof a & { role: keyof typeof roleIcon } => a.enabled !== false && a.role != null && a.role !== "checker");
-  const uploaders = list.filter((a) => roleUploads(a.role));
-  const readers = list.filter((a) => a.role === "download" || a.role === "both");
-  const signature = all.map((a) => `${a.name}:${a.role}:${a.enabled !== false}`).join("|") + `|${ov.source}`;
-  useEffect(() => {
-    ipc.getConfig().then(setCfg).catch(() => {});
-  }, [signature]);
-  if (!cfg) return null;
-
-  // «Origen»: AllDebrid, a Usenet download account (the preferred one; the
-  // others still fill in missing articles) or both kinds of job.
-  const usenetOptions = readers.length ? readers.map((a) => ({ value: `usenet:${a.name}`, label: `Usenet · ${a.host || a.name}` })) : [{ value: "usenet:", label: t("accounts.choose.usenet") }];
-  const sourceOptions = [
-    ...(ov.alldebrid_configured ? [{ value: "alldebrid", label: "AllDebrid" }] : []),
-    ...usenetOptions,
-    ...(ov.alldebrid_configured || cfg.source == null ? [{ value: "both", label: t("accounts.choose.both") }] : []),
-  ];
-  const preferred = cfg.source_usenet_profile && readers.some((a) => a.name === cfg.source_usenet_profile) ? cfg.source_usenet_profile : readers[0]?.name ?? "";
-  const sourceValue = cfg.source == null ? "both" : cfg.source === "alldebrid" ? "alldebrid" : `usenet:${preferred}`;
-  const chosenUpload = uploaders.some((a) => a.name === cfg.collaborate_upload_profile) ? cfg.collaborate_upload_profile! : "";
-
-  async function change(edit: (c: WorkerConfig) => WorkerConfig) {
-    setBusy(true);
-    setError(false);
-    try {
-      const current = await ipc.getConfig();
-      // Roles inferred from old configs follow `source_usenet_profile`:
-      // write them down so a new choice does not change what an account does.
-      const roles = new Map(all.map((a) => [a.name, a.role]));
-      const fixed = { ...current, usenet_profiles: current.usenet_profiles.map((p) => (p.role ? p : { ...p, role: roles.get(p.name) ?? null })) };
-      const next = edit(fixed);
-      await ipc.saveConfig(next, true);
-      setCfg(next);
-      await onChanged();
-    } catch {
-      setError(true);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function chooseSource(v: string) {
-    change((c) => {
-      if (v === "alldebrid") return { ...c, source: "alldebrid" };
-      if (v === "both") return { ...c, source: null };
-      const name = v.slice("usenet:".length);
-      return { ...c, source: "usenet", source_usenet_profile: name || c.source_usenet_profile || null };
-    });
-  }
-
-  const select = "h-9 w-full min-w-0 max-w-56 rounded-xl border border-line bg-field px-2 text-sm text-ink focus:border-violet-500 focus:outline-none disabled:opacity-60";
-  return (
-    <div className="min-w-0">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <label className="flex min-w-0 items-center gap-2 text-[13px] text-muted">
-          <span className="flex shrink-0 items-center gap-1.5"><ArrowDown size={13} />{t("accounts.choose.source")}</span>
-          <select aria-label={t("accounts.choose.source")} value={sourceValue} disabled={busy} onChange={(e) => chooseSource(e.target.value)} className={select}>
-            {sourceOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-        </label>
-        <label className="flex min-w-0 items-center gap-2 text-[13px] text-muted">
-          <span className="flex shrink-0 items-center gap-1.5"><ArrowUp size={13} />{t("accounts.choose.postWith")}</span>
-          <select
-            aria-label={t("accounts.choose.postWith")}
-            value={chosenUpload}
-            disabled={busy || uploaders.length === 0}
-            onChange={(e) => {
-              const name = e.target.value || null;
-              change((c) => ({ ...c, collaborate_upload_profile: name }));
-            }}
-            className={select}
-          >
-            {uploaders.length !== 1 && <option value="">{t("accounts.choose.allUploads", { n: uploaders.length })}</option>}
-            {uploaders.map((a) => <option key={a.name} value={a.name}>{a.host || a.name}</option>)}
-          </select>
-        </label>
-        <button type="button" onClick={onSettings} className="flex h-9 items-center gap-1.5 rounded-xl px-2 text-xs font-medium text-muted hover:bg-field hover:text-ink">
-          <Server size={15} />
-          {t("accounts.dashTitle")}
-        </button>
+    <Card className="flex flex-wrap items-center gap-3 px-4 py-3">
+      <span className={"flex h-9 w-9 shrink-0 items-center justify-center rounded-xl " + (on ? "bg-emerald-500/20 text-emerald-400" : "bg-field text-muted")}><ShieldCheck size={17} /></span>
+      <div className="min-w-48 flex-1" data-checker={on ? "on" : "off"}>
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          {t(on ? "checker.on" : "checker.title")}
+          {!on && <span className="text-xs font-normal text-muted">{t("checker.optional")}</span>}
+        </div>
+        <p className="text-xs text-muted">{text}</p>
       </div>
-      {error && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{t("accounts.choose.error")}</p>}
-      {list.length >= 2 && (
-        <ul className="mt-2 flex flex-wrap gap-2">
-          {list.map((a) => {
-            const Icon = roleIcon[a.role];
-            return (
-              <li key={a.name} title={t(`accounts.roleHint.${a.role}`)} className="flex min-w-0 items-center gap-1.5 rounded-lg border border-line bg-field/40 px-2.5 py-1 text-xs">
-                <Icon size={12} className="shrink-0 text-violet-600 dark:text-violet-400" />
-                <span className="truncate font-medium">{a.host || a.name}</span>
-                <span className="text-muted">{t(`accounts.roles.${a.role}`)} · {a.connections}</span>
-                {!a.ready && <span className="text-amber-600 dark:text-amber-400">· {t("accounts.notReady")}</span>}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-function Community() {
-  const { t, i18n } = useTranslation();
-  const [c, setC] = useState<CommunityOverview | null>(null);
-  const [open, setOpen] = useState(false);
-  const [page, setPage] = useState(0);
-  useEffect(() => {
-    let alive = true;
-    const load = () => ipc.community().then((v) => alive && setC(v)).catch(() => {});
-    load();
-    const i = setInterval(load, 15000);
-    return () => {
-      alive = false;
-      clearInterval(i);
-    };
-  }, []);
-  if (!c?.enabled) return null;
-  const me = c.ranking.find((r) => r.you);
-  const online = c.online_count ?? c.online.length;
-  // The coordinator sends the top positions in order and, when you are lower
-  // down, your own row last: page through the former and pin the latter.
-  const top = c.ranking.filter((r, i) => r.position === i + 1);
-  const pinned = me && !top.includes(me) ? me : null;
-  const pages = Math.max(1, Math.ceil(top.length / RANK_PAGE));
-  const current = Math.min(page, pages - 1);
-  const rows = top.slice(current * RANK_PAGE, (current + 1) * RANK_PAGE);
-  const myPage = me && !pinned ? Math.floor((me.position - 1) / RANK_PAGE) : null;
-  return (
-    <Card className="p-0">
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 p-5">
-        <div className="flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300">
-            <Users size={19} />
-          </span>
-          <div>
-            <div className="text-xs font-medium text-muted">{t("dash.community")}</div>
-            <div className="text-lg font-semibold tabular-nums tracking-tight">
-              {formatSpeed(c.upload_bytes_per_sec)} <span className="text-xs font-normal text-muted">{t("dash.networkSpeed")}</span>
-            </div>
-          </div>
-        </div>
-        <div className="flex flex-1 flex-wrap items-center gap-2 text-xs">
-          <Pill>{t("dash.online", { n: online })}</Pill>
-          <Pill>{t("dash.queue", { n: c.catalog.pending })}</Pill>
-          {c.total_jobs_completed > 0 && (
-            <Pill>{t("dash.totalJobs", { n: c.total_jobs_completed.toLocaleString(i18n.language) })}</Pill>
-          )}
-          {c.total_bytes_uploaded > 0 && (
-            <Pill>{t("dash.totalUploaded", { size: formatBytes(c.total_bytes_uploaded) })}</Pill>
-          )}
-          {me && (
-            <Pill strong>
-              <Trophy size={12} /> {t("dash.position", { n: me.position })}
-            </Pill>
-          )}
-        </div>
-        {c.ranking.length > 0 && (
-          <Button variant="ghost" className="h-8 px-3 text-xs" onClick={() => setOpen(!open)}>
-            {open ? t("dash.hideRanking") : t("dash.showRanking")}
-          </Button>
-        )}
-      </div>
-      {open && (
-        <div className="fade-in border-t border-line">
-          <ol className="divide-y divide-line">
-            {rows.map((r) => (
-              <RankRow key={r.position} r={r} />
-            ))}
-            {pinned && (
-              <>
-                <li className="px-5 py-1 text-center text-xs text-muted" aria-hidden>…</li>
-                <RankRow r={pinned} />
-              </>
-            )}
-          </ol>
-          {pages > 1 && (
-            <div className="flex items-center justify-between gap-2 border-t border-line px-3 py-2 text-xs text-muted">
-              <Button variant="ghost" className="h-8 w-8 shrink-0 px-0!" aria-label={t("dash.prev")} disabled={current === 0} onClick={() => setPage(current - 1)}>
-                <ChevronLeft size={16} />
-              </Button>
-              <span className="tabular-nums">{t("dash.page", { n: current + 1, total: pages })}</span>
-              {myPage !== null && myPage !== current && (
-                <Button variant="ghost" className="h-8 px-2.5 text-xs" onClick={() => setPage(myPage)}>
-                  {t("dash.goToMe")}
-                </Button>
-              )}
-              <Button variant="ghost" className="h-8 w-8 shrink-0 px-0!" aria-label={t("dash.next")} disabled={current >= pages - 1} onClick={() => setPage(current + 1)}>
-                <ChevronRight size={16} />
-              </Button>
-            </div>
-          )}
-        </div>
-      )}
+      <Button variant="secondary" className="h-8 px-3 text-xs" onClick={onSettings}>
+        {t(on ? "checker.change" : account ? "dash.setPassword" : "checker.activate")}
+      </Button>
     </Card>
-  );
-}
-
-const RANK_PAGE = 10;
-
-function RankRow({ r }: { r: CommunityOverview["ranking"][number] }) {
-  const { t } = useTranslation();
-  return (
-    <li className={`flex items-center gap-3 px-5 py-2.5 text-sm ${r.you ? "bg-violet-50/70 dark:bg-violet-500/10" : ""}`}>
-      <span className="w-6 text-center font-semibold tabular-nums text-muted">{r.position <= 3 ? ["🥇", "🥈", "🥉"][r.position - 1] : r.position}</span>
-      <span className="min-w-0 flex-1 truncate font-medium">
-        {r.nick ? `@${r.nick}` : t("dash.anon")}
-        {r.you && <span className="ml-1.5 text-xs font-normal text-violet-600 dark:text-violet-400">({t("dash.you")})</span>}
-      </span>
-      <span className="text-xs text-muted">{t("dash.jobs", { n: r.jobs_completed })}</span>
-      <span className="w-20 text-right font-medium tabular-nums">{formatBytes(r.bytes_uploaded)}</span>
-    </li>
-  );
-}
-
-function Pill({ children, strong }: { children: React.ReactNode; strong?: boolean }) {
-  return (
-    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium ${strong ? "bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300" : "bg-field text-muted ring-1 ring-line"}`}>
-      {children}
-    </span>
   );
 }

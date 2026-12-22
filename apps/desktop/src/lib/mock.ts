@@ -126,7 +126,10 @@ export function installMocks() {
         return joined
           ? {
               enabled: true, generated_at: now, upload_bytes_per_sec: 155e6 + Math.round(Math.sin(el / 5) * 4e6),
-              total_bytes_uploaded: 151.5e12, total_jobs_completed: 1284, catalog: { done: 1284, active: 10, pending: 402 }, online_count: 6, online: [],
+              total_bytes_uploaded: 151.5e12, total_jobs_completed: 1284, catalog: { done: 1284, active: 10, pending: 402 }, online_count: 6, online: ["marta_ul", "kiko88", "lince", "pixel", "otto", "zeta"].map((nick, i) => ({
+                nick, you: nick === "zeta", status: "available", upload_bytes_per_sec: nick === "zeta" ? 6e6 : (52 - i * 9) * 1e6,
+                uploads: [{ title: ["Dune (2021) 2160p", "Dark T1 E3", "Arrival 1080p", "Cosmos T1 E7", "Heat (1995)", "Sintel 2160p"][i], bytes_total: 4e9, bytes_confirmed: 4e9 * (0.8 - i * 0.12) }],
+              })),
               ranking,
               recent: [],
             }

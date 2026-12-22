@@ -33,6 +33,11 @@ const es = {
     group: "Grupo donde publicar", segment: "Tamaño de cada parte (KB)",
   },
   dash: {
+    network: "La red Reborn", networkHint: "lo que hacemos entre todos", now: "ahora mismo", uploaded: "subidos", connected: "conectados", completed: "completados",
+    queueTitle: "La cola", queueLeft: "faltan {{n}}", queueDetail: "{{active}} en marcha · {{pending}} por hacer",
+    champions: "Campeones", yourPlace: "Tu puesto", ahead: "te saca {{size}}", behind: "le sacas {{size}}", goal: "Te faltan {{size}} para el {{n}}º", first: "Vas en cabeza", seeRanking: "Ver ranking",
+    whoNow: "Quién sube más ahora", seeAll: "Ver todos ({{n}})", gap: "a {{speed}} del {{n}}º", idle: "Sin subir ahora",
+    sinceReset: "{{size}} desde el último reinicio", noPassword: "{{host}}: falta la contraseña. Esa cuenta no funciona hasta que la pongas.", setPassword: "Poner contraseña",
     settings: "Ajustes",
     uploadsActive: "Subir tiene subidas en curso ({{n}}). Para reanudar Colaborar se pausarán.",
     pauseUploadsYes: "Pausar Subir y reanudar",
@@ -78,6 +83,10 @@ const es = {
     page: "{{n}} de {{total}}", prev: "Anterior", next: "Siguiente", goToMe: "Ir a mi posición",
   },
   settings: {
+    speed: "Velocidad",
+    theme: "Apariencia",
+    themes: { dark: "Oscuro", light: "Claro", system: "Como el sistema" },
+    sections: { accounts: "Cuentas", collaboration: "Colaboración", schedule: "Horario y límites", speed: "Velocidad", network: "Red y proxy", keys: "Claves", general: "General" },
     title: "Ajustes", save: "Guardar cambios", saved: "Cambios guardados", test: "Probar conexión", testOk: "Conexión correcta",
     unsaved: "Tienes cambios pendientes. ¿Quieres guardarlos antes de cerrar?",
     keepEditing: "Seguir editando", discard: "Descartar cambios", saveAndClose: "Guardar y cerrar",
@@ -121,7 +130,7 @@ const es = {
     needUpload: "Hace falta al menos una cuenta de subida.",
     incomplete: "Completa los datos de todas las cuentas.",
     dashTitle: "Cuentas", notReady: "Falta contraseña",
-    choose: {
+    choose: { title: "Qué cuentas usas", saveFirst: "Guarda los cambios pendientes para elegirlas.",
       source: "Origen", postWith: "Publicar con", both: "AllDebrid y NZB de Usenet", usenet: "Usenet (cuenta de subida)",
       allUploads: "Todas las de subida ({{n}})", error: "No se ha podido guardar el cambio.",
     },
@@ -141,7 +150,11 @@ const es = {
     cancelled: "No se ha cambiado nada: hay que aceptar el permiso de administrador.",
     failed: "Windows no ha podido cambiar el ajuste. El interruptor muestra cómo está ahora.",
   },
+  nav: { home: "Inicio" },
   checker: {
+    title: "Comprobar enlaces", optional: "Opcional", activate: "Activar", change: "Cambiar",
+    offText: "Tu colaboración ya funciona. Si quieres, además puedes revisar que los enlaces siguen disponibles.",
+    passwordText: "Para activarlo falta la contraseña de la cuenta elegida. Tu colaboración funciona igual.",
     tab: "Comprobador",
     account: "Cuenta de comprobación", disabled: "Desactivado",
     saved: "Cuenta del comprobador guardada", disabledSaved: "Comprobador desactivado",
@@ -281,6 +294,7 @@ const es = {
     },
   },
   upload: {
+    renameOnly: "Solo renombrar archivos", sources: { files: "Películas o capítulos sueltos", folder: "Temporadas enteras", link: "AllDebrid o directo HTTPS", nzb: "Contenido de Usenet", telegram: "Busca en tus chats", addons: "Desde Stremio" },
     title: "Subir",
     addons: {
       button: "Addons", title: "Añadir desde Stremio", manifest: "URL del manifiesto",
@@ -678,6 +692,11 @@ const en: typeof es = {
     group: "Newsgroup to post to", segment: "Part size (KB)",
   },
   dash: {
+    network: "The Reborn network", networkHint: "what we do together", now: "right now", uploaded: "uploaded", connected: "connected", completed: "completed",
+    queueTitle: "The queue", queueLeft: "{{n}} left", queueDetail: "{{active}} in progress · {{pending}} to do",
+    champions: "Champions", yourPlace: "Your place", ahead: "{{size}} ahead of you", behind: "you are {{size}} ahead", goal: "{{size}} to reach #{{n}}", first: "You are in the lead", seeRanking: "See ranking",
+    whoNow: "Fastest uploads right now", seeAll: "See all ({{n}})", gap: "{{speed}} behind #{{n}}", idle: "Not uploading now",
+    sinceReset: "{{size}} since the last reset", noPassword: "{{host}}: the password is missing. That account does not work until you set it.", setPassword: "Set password",
     settings: "Settings",
     uploadsActive: "Upload has uploads in progress ({{n}}). Resuming Collaborate will pause them.",
     pauseUploadsYes: "Pause Upload and resume",
@@ -723,6 +742,10 @@ const en: typeof es = {
     page: "{{n}} of {{total}}", prev: "Previous", next: "Next", goToMe: "Go to my position",
   },
   settings: {
+    speed: "Speed",
+    theme: "Appearance",
+    themes: { dark: "Dark", light: "Light", system: "Follow the system" },
+    sections: { accounts: "Accounts", collaboration: "Collaboration", schedule: "Schedule and limits", speed: "Speed", network: "Network and proxy", keys: "Keys", general: "General" },
     title: "Settings", save: "Save changes", saved: "Changes saved", test: "Test connection", testOk: "Connection OK",
     unsaved: "You have unsaved changes. Save them before closing?",
     keepEditing: "Keep editing", discard: "Discard changes", saveAndClose: "Save and close",
@@ -766,7 +789,7 @@ const en: typeof es = {
     needUpload: "At least one upload account is needed.",
     incomplete: "Fill in the details of every account.",
     dashTitle: "Accounts", notReady: "Password missing",
-    choose: {
+    choose: { title: "Which accounts you use", saveFirst: "Save the pending changes to choose them.",
       source: "Source", postWith: "Post with", both: "AllDebrid and Usenet NZBs", usenet: "Usenet (upload account)",
       allUploads: "All upload accounts ({{n}})", error: "The change could not be saved.",
     },
@@ -786,7 +809,11 @@ const en: typeof es = {
     cancelled: "Nothing changed: the administrator permission has to be accepted.",
     failed: "Windows could not change the setting. The switch shows how it is now.",
   },
+  nav: { home: "Home" },
   checker: {
+    title: "Check links", optional: "Optional", activate: "Turn on", change: "Change",
+    offText: "Your collaboration already works. If you like, you can also check that links are still available.",
+    passwordText: "To turn it on, the chosen account still needs its password. Your collaboration works either way.",
     tab: "Checker",
     account: "Checker account", disabled: "Off",
     saved: "Checker account saved", disabledSaved: "Checker turned off",
@@ -926,6 +953,7 @@ const en: typeof es = {
     },
   },
   upload: {
+    renameOnly: "Rename files only", sources: { files: "Single films or episodes", folder: "Whole seasons", link: "AllDebrid or direct HTTPS", nzb: "Usenet content", telegram: "Search your chats", addons: "From Stremio" },
     title: "Upload",
     addons: {
       button: "Addons", title: "Add from Stremio", manifest: "Manifest URL",

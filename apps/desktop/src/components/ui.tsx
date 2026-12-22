@@ -171,7 +171,7 @@ export function Notice({ tone = "info", children, action }: { tone?: "info" | "w
 export function ProgressBar({ value, className }: { value: number; className?: string }) {
   return (
     <div className={cx("h-2 w-full overflow-hidden rounded-full bg-field", className)}>
-      <div className="h-full rounded-full bg-gradient-to-r from-violet-500 to-indigo-500 transition-[width] duration-700" style={{ width: `${Math.max(0, Math.min(100, value * 100))}%` }} />
+      <div className="h-full rounded-full bg-gradient-to-r from-orange-500 to-violet-500 transition-[width] duration-700" style={{ width: `${Math.max(0, Math.min(100, value * 100))}%` }} />
     </div>
   );
 }
