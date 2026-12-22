@@ -1491,11 +1491,13 @@ async fn read_loop(
     // MediaSanitizer is a stateful container parser (MKV/WebM and MP4/MOV):
     // resuming mid-file would leave trailing Tags or trailing moov metadata
     // unsanitized and fail CRC checks if metadata straddled the resume
-    // boundary. Re-read sanitizable containers from byte 0 so confirmed
+    // boundary. PAR2 needs every byte too, and its recovery data is only in
+    // RAM, so a restart loses it. In both cases re-read from byte 0: confirmed
     // segments are verified and skipped without re-uploading.
     let must_read_from_start = k > 0
-        && ctx.cfg.obfuscation.should_sanitize_media()
-        && is_sanitizable_media_file(&ctx.original_name, persisted_media_info.as_ref());
+        && (ctx.cfg.par2.is_enabled()
+            || (ctx.cfg.obfuscation.should_sanitize_media()
+                && is_sanitizable_media_file(&ctx.original_name, persisted_media_info.as_ref())));
 
     // Restore hash state at boundary k, if any.
     let restored = if must_read_from_start {
@@ -1552,6 +1554,13 @@ async fn read_loop(
             ctx.store.run(move |s| s.set_validators(&id, &v)).await?;
         }
     }
+
+    // Shown by the UI while the already posted part is read again.
+    let recheck = if start_idx == 0 { k_bytes } else { 0 };
+    ctx.progress.rechecked_bytes.store(0, Ordering::Relaxed);
+    ctx.progress
+        .recheck_total_bytes
+        .store(recheck, Ordering::Relaxed);
 
     let cost = ctx.cfg.segment_cost_kib();
     let mut pos = opened.start_offset;
@@ -1818,6 +1827,11 @@ async fn read_loop(
         let snapshot = (sha.snapshot(), crc.clone().finalize());
         let existing = existing_segments.remove(&idx);
         if idx < k {
+            if recheck > 0 {
+                ctx.progress
+                    .rechecked_bytes
+                    .fetch_add(len as u64, Ordering::Relaxed);
+            }
             // Already part of the confirmed prefix: verify CRC32 and confirm
             // the row is actually marked confirmed (defense-in-depth).
             match existing {

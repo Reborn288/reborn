@@ -95,6 +95,10 @@ pub struct Progress {
     pub post_retries: AtomicU64,
     /// NNTP connections currently open for this file.
     pub connections_open: AtomicU64,
+    /// Already posted bytes that a resume has to read again (0: none).
+    pub recheck_total_bytes: AtomicU64,
+    /// How many of them have been read.
+    pub rechecked_bytes: AtomicU64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -109,6 +113,10 @@ pub struct ProgressSnapshot {
     pub post_retries: u64,
     #[serde(default)]
     pub connections_open: u64,
+    #[serde(default)]
+    pub recheck_total_bytes: u64,
+    #[serde(default)]
+    pub rechecked_bytes: u64,
 }
 
 impl Progress {
@@ -124,6 +132,8 @@ impl Progress {
             segments_skipped: l(&self.segments_skipped),
             post_retries: l(&self.post_retries),
             connections_open: l(&self.connections_open),
+            recheck_total_bytes: l(&self.recheck_total_bytes),
+            rechecked_bytes: l(&self.rechecked_bytes),
         }
     }
 }
