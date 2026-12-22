@@ -23,8 +23,8 @@ function readableAccounts(config: WorkerConfig) {
   return accountsFrom(config).filter((a) => a.enabled && (roleDownloads(a.role) || a.role === "checker"));
 }
 
-function uploadLimitMBs(config: WorkerConfig) {
-  return Math.round((config.limits.upload / 1e6) * 10) / 10;
+function uploadLimitMbps(config: WorkerConfig) {
+  return Math.round((config.limits.upload * 8 / 1e6) * 10) / 10;
 }
 
 function downloadConnections(config: WorkerConfig) {
@@ -51,7 +51,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
   const [apiKey, setApiKey] = useState("");
   const [accounts, setAccounts] = useState<AccountDraft[]>([]);
   const [nick, setNick] = useState("");
-  const [upMBs, setUpMBs] = useState(0);
+  const [upMbps, setUpMbps] = useState(0);
   const [connections, setConnections] = useState(3);
   const [schedule, setSchedule] = useState<ScheduleDraft>(scheduleDraft(null));
   const [network, setNetwork] = useState<NetworkDraft>(networkDraft(null));
@@ -78,7 +78,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
     setCfg(c);
     setAccounts(accountsFrom(c));
     setNick(c.nick ?? "");
-    setUpMBs(uploadLimitMBs(c));
+    setUpMbps(uploadLimitMbps(c));
     setConnections(downloadConnections(c));
     setSchedule(scheduleDraft(c.schedule));
     setNetwork(networkDraft(c.network));
@@ -121,7 +121,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
   const nonNetworkChanges = (!headless && apiKey.trim() !== "")
     || nick !== (cfg.nick ?? "")
     || language !== cfg.language
-    || upMBs !== uploadLimitMBs(cfg)
+    || upMbps !== uploadLimitMbps(cfg)
     || connections !== downloadConnections(cfg)
     || JSON.stringify(schedule) !== JSON.stringify(scheduleDraft(cfg.schedule))
     || JSON.stringify(accountEdits(accounts)) !== JSON.stringify(accountEdits(accountsFrom(cfg)));
@@ -156,7 +156,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
       active_usenet_profile: active,
       source_usenet_profile: src,
       checker: checkerRemoved ? { profile: null } : checker,
-      limits: { ...cfg!.limits, upload: Math.max(0, Math.round(upMBs * 1e6)), download_connections: connections },
+      limits: { ...cfg!.limits, upload: Math.max(0, Math.round((upMbps * 1e6) / 8)), download_connections: connections },
       schedule: schedulePolicy(cfg!.schedule, schedule),
       network: networkSettings(network),
     };
@@ -204,7 +204,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
     setCfg(next);
     setApiKey((value) => value === apiKey ? "" : value);
     setNick((value) => value === nick ? next.nick ?? "" : value);
-    setUpMBs((value) => value === upMBs ? uploadLimitMBs(next) : value);
+    setUpMbps((value) => value === upMbps ? uploadLimitMbps(next) : value);
     setConnections((value) => value === connections ? downloadConnections(next) : value);
     setSchedule((value) => value === schedule ? scheduleDraft(next.schedule) : value);
     setNetwork((value) => value === network ? networkDraft(next.network) : value);
@@ -558,7 +558,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
         <TurboCard />
         <Section title={t("settings.speed")} icon={<Gauge size={16} />}>
           <Field label={t("settings.uploadLimit")} hint={t("settings.uploadLimitHint")}>
-            <Input type="number" min={0} step={0.5} value={upMBs} onChange={(e) => setUpMBs(Number(e.target.value))} />
+            <Input type="number" min={0} step={1} value={upMbps} onChange={(e) => setUpMbps(Number(e.target.value))} />
           </Field>
           <Field label={t("settings.downloadConnections")} hint={t("settings.downloadConnectionsHint")}>
             <div className="flex items-center gap-3">

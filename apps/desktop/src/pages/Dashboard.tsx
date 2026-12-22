@@ -384,7 +384,6 @@ export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings
           <Spark data={downHistory} className="text-violet-400" />
         </Stat>
         <Stat icon={<Clock3 size={16} />} tint="bg-emerald-500/25 text-emerald-300" label={t("dash.today")} value={formatBytes(ov.usage.uploaded_today)}>
-          {!!ov.usage.uploaded_since_reset && <p className="mt-2 text-xs text-muted">{t("dash.sinceReset", { size: formatBytes(ov.usage.uploaded_since_reset) })}</p>}
         </Stat>
         <Stat icon={<Plug size={16} />} tint="bg-purple-500/25 text-purple-300" label={t("dash.conns")} value={`${ov.connections_open}`} sub={t("dash.connsOf", { max: ov.connections_max })}>
           <div className="mt-3 h-2 overflow-hidden rounded-full bg-field"><div className="h-full rounded-full bg-purple-400" style={{ width: `${ov.connections_max ? Math.min(100, (ov.connections_open / ov.connections_max) * 100) : 0}%` }} /></div>

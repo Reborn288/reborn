@@ -366,8 +366,14 @@ export function formatBytes(n: number): string {
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${u[i]}`;
 }
 
+/** Speeds are shown in bits, as connections are sold (amounts stay in bytes). */
 export function formatSpeed(bytesPerSec: number): string {
-  return `${formatBytes(bytesPerSec)}/s`;
+  const bits = bytesPerSec * 8;
+  if (!bits || bits < 1) return "0 Mbps";
+  const u = ["bps", "Kbps", "Mbps", "Gbps", "Tbps"];
+  const i = Math.min(u.length - 1, Math.floor(Math.log10(bits) / 3));
+  const v = bits / 10 ** (i * 3);
+  return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${u[i]}`;
 }
 
 // ---------------------------------------------------------------------------

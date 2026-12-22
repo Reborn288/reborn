@@ -1,6 +1,6 @@
 // «La red Reborn»: what everyone does together, the champions with your place
 // between the ones above and below, and who is uploading fastest right now.
-import { CheckCircle2, Crown, Package, Radio, Trophy, Users, Zap } from "lucide-react";
+import { CheckCircle2, Crown, Package, Radio, Trophy, Users, Zap, Clock } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { formatBytes, formatSpeed, ipc, type CommunityOverview } from "../lib/ipc";
@@ -45,8 +45,7 @@ export default function Community() {
   const online = [...c.online].sort((a, b) => b.upload_bytes_per_sec - a.upload_bytes_per_sec);
   const fastest = online[0]?.upload_bytes_per_sec || 1;
   const mine = online.findIndex((p) => p.you);
-  const { done, active, pending } = c.catalog;
-  const total = done + active + pending || 1;
+  const { active, pending } = c.catalog;
 
   return (
     <>
@@ -59,14 +58,7 @@ export default function Community() {
         <Figure icon={<Package size={17} />} tint="bg-violet-500/25 text-violet-300" value={formatBytes(c.total_bytes_uploaded)} label={t("dash.uploaded")} />
         <Figure icon={<Users size={17} />} tint="bg-emerald-500/25 text-emerald-300" value={n(c.online_count ?? c.online.length)} label={t("dash.connected")} />
         <Figure icon={<CheckCircle2 size={17} />} tint="bg-purple-500/25 text-purple-300" value={n(c.total_jobs_completed)} label={t("dash.completed")} />
-        <div className="min-w-48 flex-1">
-          <div className="flex justify-between gap-2 text-xs"><b>{t("dash.queueTitle")}</b><span className="text-muted">{t("dash.queueLeft", { n: n(active + pending) })}</span></div>
-          <div className="my-1.5 flex h-2 overflow-hidden rounded-full bg-field">
-            <div className="bg-violet-500" style={{ width: `${(done / total) * 100}%` }} />
-            <div className="bg-orange-500" style={{ width: `${(active / total) * 100}%` }} />
-          </div>
-          <div className="text-xs text-muted">{t("dash.queueDetail", { active: n(active), pending: n(pending) })}</div>
-        </div>
+        <div className="ml-auto"><Figure icon={<Clock size={17} />} tint="bg-violet-500/25 text-violet-300" value={n(active + pending)} label={t("dash.queued")} /></div>
       </Card>
 
       <div className="grid gap-4 xl:grid-cols-2">
