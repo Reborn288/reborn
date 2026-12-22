@@ -173,8 +173,12 @@ también en docs/security.md):
 ## Redundancia PAR 2.0 en streaming (D37)
 
 - Activada por defecto (**5 %**, techo de RAM del codificador
-  **auto-dimensionado a la máquina** — `clamp(RAM total / 16, 128 MiB,
-  1 GiB)`, detectada de `/proc/meminfo` en Linux con *fallback* de 128 MiB —
+  **auto-dimensionado a la máquina** — al menos `clamp(RAM total / 16,
+  128 MiB, 1 GiB)` (*fallback* de 128 MiB), y más solo mientras haya memoria
+  libre: hasta 1/4 de la RAM total, la mitad de la libre y 8 GiB, para que los
+  archivos grandes no se queden en un 1–2 % de recuperación; en 32 bits y en
+  cgroups de Linux con límite de memoria no se sube; el valor se fija por
+  archivo y se guarda para regenerar los volúmenes en un reintento —
   por archivo para bloques de recuperación + metadatos IFSC/checksums, aparte
   del `buffer_budget` de 64 MiB del motor de streaming; 0 disco; desactivable
   con `--par2 0` o ajustable con `--par2` / `--par2-max-ram`, cuyo valor
