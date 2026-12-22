@@ -61,13 +61,13 @@ export default function Community() {
         <Figure icon={<Clock size={17} />} tint="bg-violet-500/25 text-violet-300" value={n(pending)} label={t("dash.queued")} />
       </Card>
 
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2">
         {top.length > 0 && (
-          <Card className="p-0!">
+          <Card className="overflow-hidden p-0!">
             <Title icon={<Trophy size={16} className="text-amber-300" />} text={t("dash.champions")}>
-              <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setModal("rank")}>{t("dash.seeRanking")}</Button>
+              <Button variant="secondary" className="h-8 shrink-0 whitespace-nowrap px-3 text-xs" onClick={() => setModal("rank")}>{t("dash.seeRanking")}</Button>
             </Title>
-            <div className="flex items-end justify-center gap-3 px-4 pt-4">
+            <div className="mx-auto flex w-full max-w-sm items-end justify-center gap-2 px-4 pt-3">
               {[top[1], top[0], top[2]].map((r) => r && <Step key={r.position} r={r} name={name(r)} />)}
             </div>
             {me && (
@@ -87,9 +87,9 @@ export default function Community() {
           </Card>
         )}
         {online.length > 0 && (
-          <Card className="p-0!">
+          <Card className="overflow-hidden p-0!">
             <Title icon={<Radio size={16} className="text-emerald-400" />} text={t("dash.whoNow")}>
-              <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => setModal("online")}>{t("dash.seeAll", { n: online.length })}</Button>
+              <Button variant="secondary" className="h-8 shrink-0 whitespace-nowrap px-3 text-xs" onClick={() => setModal("online")}>{t("dash.seeAll", { n: online.length })}</Button>
             </Title>
             <ol className="divide-y divide-line">
               {online.slice(0, 5).map((p, i) => <Live key={i} p={p} place={i + 1} fastest={fastest} name={name(p)} />)}
@@ -150,19 +150,19 @@ function Title({ icon, text, children }: { icon: ReactNode; text: string; childr
 }
 
 const STEP: Record<number, string> = {
-  1: "h-20 border-amber-300 text-amber-300 bg-amber-300/15",
-  2: "h-14 border-slate-300 text-slate-300 bg-slate-300/10",
-  3: "h-10 border-orange-400 text-orange-400 bg-orange-400/10",
+  1: "h-12 border-amber-300 text-amber-300 bg-amber-300/15",
+  2: "h-9 border-slate-300 text-slate-300 bg-slate-300/10",
+  3: "h-7 border-orange-400 text-orange-400 bg-orange-400/10",
 };
 
 function Step({ r, name }: { r: Rank; name: string }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col items-center gap-1">
       {r.position === 1 && <Crown size={20} className="text-amber-300" fill="currentColor" />}
-      <Face name={name} size={r.position === 1 ? "h-14 w-14 text-xl" : "h-11 w-11 text-base"} />
+      <Face name={name} size={r.position === 1 ? "h-11 w-11 text-base" : "h-9 w-9 text-sm"} />
       <span className="max-w-full truncate text-xs font-bold">{name}</span>
       <span className="text-xs text-muted">{formatBytes(r.bytes_uploaded)}</span>
-      <div className={`flex w-full items-start justify-center rounded-t-xl border-t-2 pt-1 text-xl font-bold ${STEP[r.position]}`}>{r.position}º</div>
+      <div className={`flex w-full items-start justify-center rounded-t-xl border-t-2 pt-1 text-base font-bold ${STEP[r.position]}`}>{r.position}º</div>
     </div>
   );
 }
@@ -172,8 +172,10 @@ function Near({ r, name, note }: { r: Rank; name: string; note?: string }) {
     <div className={"flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm " + (r.you ? "bg-violet-500/15" : "")}>
       <span className="w-6 text-center text-muted tabular-nums">{r.position}</span>
       <Face name={name} size="h-6 w-6 text-xs" />
-      <span className="min-w-0 flex-1 truncate font-semibold">{name}</span>
-      {note && <span className="text-xs text-muted">{note}</span>}
+      <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-2">
+        <span className="max-w-full truncate font-semibold">{name}</span>
+        {note && <span className="text-xs text-muted">{note}</span>}
+      </span>
       <span className="w-20 text-right font-semibold tabular-nums">{formatBytes(r.bytes_uploaded)}</span>
     </div>
   );
