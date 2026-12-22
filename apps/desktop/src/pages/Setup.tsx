@@ -202,6 +202,7 @@ export default function Setup({ ov, onDone, onRecheck }: { ov: Overview; onDone:
                 <Choice selected={source === "alldebrid"} onClick={() => setSource("alldebrid")} icon={<CloudDownload size={18} />} title={t("setup.source.alldebrid")} text={t("setup.source.alldebridText")} />
                 <Choice selected={source === "usenet"} onClick={() => setSource("usenet")} icon={<Server size={18} />} title={t("setup.source.usenet")} text={t("setup.source.usenetText")} />
               </div>
+              <p className="rounded-xl border border-violet-500/40 bg-violet-500/10 px-4 py-3 text-sm font-medium text-ink">{t("setup.source.palantir")}</p>
               {source === "alldebrid" ? (
                 headless ? <EnvSecretHelp name="REBORN_ALLDEBRID_API_KEY_FILE" onRecheck={onRecheck} /> :
                   <Field label={t("setup.source.apikey")} hint={t("setup.source.apikeyHint")}>

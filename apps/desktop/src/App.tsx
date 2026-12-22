@@ -1,8 +1,7 @@
-import { Settings2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Card, Field, Logo, PasswordInput } from "./components/ui";
-import UpdateButton from "./components/UpdateButton";
+import Sidebar, { type Page } from "./components/Sidebar";
 import type { FixTarget } from "./lib/errors";
 import { ipc, isWeb, onAuthenticationRequired, webLogin, webLogout, webSession, webUi, type Overview } from "./lib/ipc";
 import ServerPicker from "./components/ServerPicker";
@@ -10,71 +9,19 @@ import Dashboard from "./pages/Dashboard";
 import MediaRenamer from "./pages/MediaRenamer";
 import Catalog from "./pages/Catalog";
 import Requests from "./pages/Requests";
-import SettingsSheet from "./pages/SettingsSheet";
+import SettingsPage, { type LeaveGuard } from "./pages/SettingsPage";
 import Upload from "./pages/Upload";
 import Setup from "./pages/Setup";
 
-type Tab = "collaborate" | "upload" | "catalog" | "requests" | "renamer";
-
-/** Top tab bar: the collaboration flow, uploading your own files and the
- * independent media renamer, plus the global settings. */
-function Tabs({
-  tab,
-  onTab,
-  onLogout,
-  showLogout,
-  ov,
-  onRecheck,
-  onSettings,
-}: {
-  tab: Tab;
-  onTab: (t: Tab) => void;
-  onLogout: () => void;
-  showLogout: boolean;
-  ov: Overview;
-  onRecheck: () => void;
-  onSettings: () => void;
-}) {
-  const { t } = useTranslation();
-  // the web interface has «Subir» (files from its upload folders, links, NZBs
-  // and Telegram) and «Peticiones»; the renamer stays in the desktop app
-  const tabs: Tab[] = webUi() ? ["collaborate", "upload", "catalog", "requests"] : ["collaborate", "upload", "catalog", "requests", "renamer"];
-  return (
-    <nav className="sticky top-0 z-30 border-b border-line bg-card/90 backdrop-blur">
-      <div className="mx-auto flex w-full max-w-6xl items-center gap-1 px-4 py-1.5 sm:px-6" role="tablist">
-        {tabs.map((k) => (
-          <button
-            key={k}
-            type="button"
-            role="tab"
-            aria-selected={tab === k}
-            onClick={() => onTab(k)}
-            className={
-              "rounded-lg px-3 py-1.5 text-[13px] font-medium transition-colors " +
-              (tab === k ? "bg-violet-600 text-white" : "text-muted hover:bg-field hover:text-ink")
-            }
-          >
-            {t(`renamer.tabs.${k}`)}
-          </button>
-        ))}
-        <div className="ml-auto flex items-center gap-2">
-          <UpdateButton status={ov.update_status} version={ov.app_version} onUpdated={onRecheck} />
-          <Button variant="ghost" className="h-8 px-3 text-xs" icon={<Settings2 size={15} />} onClick={onSettings}>
-            {t("settings.title")}
-          </Button>
-          {isWeb() && showLogout && <Button variant="ghost" className="h-8 px-3 text-xs" onClick={onLogout}>{t("web.logout")}</Button>}
-        </div>
-      </div>
-    </nav>
-  );
-}
-
 export default function App() {
   const { i18n, t } = useTranslation();
-  const [tab, setTab] = useState<Tab>("collaborate");
+  const [page, setPage] = useState<Page>("collaborate");
   const [ov, setOv] = useState<Overview | null>(null);
   const [setup, setSetup] = useState(false);
-  const [settings, setSettings] = useState<{ open: boolean; focus: FixTarget }>({ open: false, focus: null });
+  const [focus, setFocus] = useState<FixTarget>(null);
+  // set by the settings page: asks before leaving with unsaved changes
+  const leaveGuard = useRef<LeaveGuard | null>(null);
+  const [nick, setNick] = useState<string | null>(null);
   // bumped when the settings close, so pages reload what may have changed
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [auth, setAuth] = useState<"checking" | "login" | "authenticated" | "unavailable">(isWeb() ? "checking" : "authenticated");
@@ -85,7 +32,7 @@ export default function App() {
   const showLogin = useCallback(() => {
     setOv(null);
     setLoginError("");
-    setSettings({ open: false, focus: null });
+    setPage("collaborate");
     setAuth("login");
   }, []);
   const connect = useCallback(async () => {
@@ -123,6 +70,11 @@ export default function App() {
     const i = setInterval(() => { if (active) refresh().catch(() => {}); }, 2000);
     return () => { active = false; clearInterval(i); };
   }, [auth, refresh]);
+  const joined = ov?.coordinator_joined;
+  useEffect(() => {
+    if (auth !== "authenticated") return;
+    ipc.getConfig().then((c) => setNick(c.nick ?? null)).catch(() => {});
+  }, [auth, joined, settingsVersion]);
   // Joining from the settings can complete the setup.
   useEffect(() => {
     if (ov?.setup_complete && setup) setSetup(false);
@@ -130,7 +82,7 @@ export default function App() {
   // Leaving the coordinator (from the settings) brings the setup back.
   useEffect(() => {
     if (ov && !ov.coordinator_joined && !setup) {
-      setSettings({ open: false, focus: null });
+      setPage("collaborate");
       setSetup(true);
     }
   }, [ov, setup]);
@@ -182,17 +134,26 @@ export default function App() {
     </div>
   );
   if (!ov) return null;
-  const openSettings = (focus: FixTarget = null) => setSettings({ open: true, focus });
-  const closeSettings = () => {
-    setSettings({ open: false, focus: null });
-    setSettingsVersion((v) => v + 1);
-    refresh().catch(() => {});
+  const go = (next: Page, target: FixTarget = null) => {
+    const move = () => {
+      // pages reload what the settings may have changed
+      if (page === "settings" && next !== "settings") {
+        setSettingsVersion((v) => v + 1);
+        refresh().catch(() => {});
+      }
+      setFocus(target);
+      setPage(next);
+    };
+    if (page === "settings" && next !== "settings" && leaveGuard.current) leaveGuard.current(move);
+    else move();
   };
+  const openSettings = (target: FixTarget = null) => go("settings", target);
   let body;
-  if (tab === "renamer" && !isWeb()) body = <MediaRenamer onSettings={openSettings} settingsVersion={settingsVersion} />;
-  else if (tab === "upload") body = <Upload ov={ov} onSettings={openSettings} settingsVersion={settingsVersion} />;
-  else if (tab === "catalog") body = <Catalog ov={ov} />;
-  else if (tab === "requests") body = <Requests />;
+  if (page === "settings") body = <SettingsPage ov={ov} focus={focus} onRecheck={refresh} leaveGuard={leaveGuard} />;
+  else if (page === "renamer" && !isWeb()) body = <MediaRenamer onSettings={openSettings} settingsVersion={settingsVersion} />;
+  else if (page === "upload") body = <Upload ov={ov} onSettings={openSettings} settingsVersion={settingsVersion} onRenamer={webUi() ? undefined : () => go("renamer")} />;
+  else if (page === "catalog") body = <Catalog ov={ov} />;
+  else if (page === "requests") body = <Requests />;
   else if (setup)
     body = (
       <Setup
@@ -204,13 +165,12 @@ export default function App() {
         }}
       />
     );
-  else body = <Dashboard ov={ov} onSettings={(focus) => openSettings(focus ?? null)} onChanged={refresh} />;
+  else body = <Dashboard ov={ov} onSettings={(target) => openSettings(target ?? null)} />;
   return (
-    <>
-      <Tabs tab={tab} onTab={setTab} showLogout={passwordRequired} onLogout={logOut} ov={ov} onRecheck={refresh} onSettings={() => openSettings()} />
-      {body}
-      <SettingsSheet ov={ov} open={settings.open} focus={settings.focus} onRecheck={refresh} onClose={closeSettings} />
+    <div className="flex h-screen overflow-hidden">
+      <Sidebar page={page} onPage={go} ov={ov} nick={nick} onRecheck={refresh} onLogout={isWeb() && passwordRequired ? logOut : null} />
+      <main className="min-w-0 flex-1 overflow-y-auto">{body}</main>
       {webUi() && <ServerPicker />}
-    </>
+    </div>
   );
 }

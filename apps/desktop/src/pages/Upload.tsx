@@ -6,8 +6,8 @@
 // When joined, supported metadata is shared after duplicate checking.
 // Items may also come from a direct link, AllDebrid or an NZB. Their files are
 // streamed to Usenet while uploading, never downloaded to disk.
-import { AlertTriangle, Archive, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, Hand, KeyRound, Laptop, Link2, Newspaper, Pause, Puzzle, Send, Play, RotateCcw, Server, Sparkles, Trash2, Tv, UploadCloud, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Archive, ArrowRight, CheckCircle2, Clapperboard, Copy, FilePlus2, FolderPlus, Hand, KeyRound, Laptop, Link2, Newspaper, Pause, Puzzle, Send, Play, RotateCcw, Server, Sparkles, Trash2, Tv, UploadCloud, X, Loader2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Notice, ProgressBar, Section } from "../components/ui";
 import type { FixTarget } from "../lib/errors";
@@ -35,6 +35,18 @@ const uploadTone: Record<LocalUploadState, string> = {
 };
 
 const isNzb = (p: string) => /\.nzb$/i.test(p);
+
+function Source({ tint, icon, title, hint, loading, disabled, expanded, onClick }: { tint: string; icon: ReactNode; title: string; hint?: string; loading?: boolean; disabled?: boolean; expanded?: boolean; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} disabled={disabled} aria-expanded={expanded} className={"flex flex-col items-start gap-3 rounded-2xl border bg-card p-4 text-left shadow-card transition-colors hover:border-violet-500 disabled:opacity-50 " + (expanded ? "border-violet-500" : "border-line")}>
+      <span className={`flex h-10 w-10 items-center justify-center rounded-xl ${tint}`}>{loading ? <Loader2 size={18} className="animate-spin" /> : icon}</span>
+      <span>
+        <span className="block text-sm font-bold">{title}</span>
+        {hint && <span className="block text-xs text-muted">{hint}</span>}
+      </span>
+    </button>
+  );
+}
 
 /** Where an item or upload is streamed from. Archives on
  * this computer show only their {@link ArchiveBadge}. */
@@ -81,7 +93,7 @@ interface UploadConfirmation {
 }
 
 /** Accounts, coordinator and metadata keys live in the global settings. */
-export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Overview; onSettings: (focus: FixTarget) => void; settingsVersion?: number }) {
+export default function Upload({ ov, onSettings, settingsVersion = 0, onRenamer }: { ov: Overview; onSettings: (focus: FixTarget) => void; settingsVersion?: number; onRenamer?: () => void }) {
   const { t } = useTranslation();
   const problem = useProblem();
   const [st, setSt] = useState<RenamerState | null>(null);
@@ -589,9 +601,10 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 pt-5 pb-8 sm:px-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-lg font-semibold tracking-tight">{t("upload.title")}</h1>
+          <h1 className="text-2xl font-bold tracking-tight">{t("upload.title")}</h1>
           <p className="text-[13px] text-muted">{t("upload.subtitle")}</p>
         </div>
+        <div className="flex flex-wrap items-center gap-3">
         {accounts.length > 0 && (
           <label className="flex items-center gap-2 text-[13px] text-muted">
             <Server size={15} className="shrink-0" />
@@ -610,6 +623,8 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
             </select>
           </label>
         )}
+        {onRenamer && <Button variant="secondary" onClick={onRenamer}>{t("upload.renameOnly")}</Button>}
+        </div>
       </header>
 
       {noAccount && (
@@ -662,46 +677,35 @@ export default function Upload({ ov, onSettings, settingsVersion = 0 }: { ov: Ov
         </>
       )}
 
-      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-card p-3 shadow-card">
-        <Button variant="secondary" icon={webUi() ? <Laptop size={16} /> : <FilePlus2 size={16} />} loading={busy === "scan" || busy === "hashing"} disabled={!!busy} onClick={() => add(false)}>
-          {t(webUi() ? "browserSource.files" : "renamer.addFiles")}
-        </Button>
-        <Button variant="secondary" icon={<FolderPlus size={16} />} disabled={!!busy} onClick={() => add(true)}>
-          {t(webUi() ? "browserSource.folder" : "renamer.addFolder")}
-        </Button>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-3">
+        <Source tint="bg-orange-500/25 text-orange-300" icon={webUi() ? <Laptop size={18} /> : <FilePlus2 size={18} />} title={t(webUi() ? "browserSource.files" : "renamer.addFiles")} hint={t("upload.sources.files")} loading={busy === "scan" || busy === "hashing"} disabled={!!busy} onClick={() => add(false)} />
+        <Source tint="bg-violet-500/25 text-violet-300" icon={<FolderPlus size={18} />} title={t(webUi() ? "browserSource.folder" : "renamer.addFolder")} hint={t("upload.sources.folder")} disabled={!!busy} onClick={() => add(true)} />
         {webUi() && (
-          <Button variant="secondary" icon={<Server size={16} />} disabled={!!busy} onClick={async () => {
+          <Source tint="bg-violet-500/25 text-violet-300" icon={<Server size={18} />} title={t("browserSource.server")} disabled={!!busy} onClick={async () => {
             const paths = await pickPaths(true).catch(() => null);
             if (paths?.length) await addPaths(paths);
-          }}>
-            {t("browserSource.server")}
-          </Button>
+          }} />
         )}
-        <Button variant="secondary" icon={<Link2 size={16} />} loading={busy === "link"} disabled={!!busy} aria-expanded={linkOpen} onClick={() => {
+        <Source tint="bg-emerald-500/25 text-emerald-300" icon={<Link2 size={18} />} title={t("upload.remote.addLink")} hint={t("upload.sources.link")} loading={busy === "link"} disabled={!!busy} expanded={linkOpen} onClick={() => {
           setLinkOpen(!linkOpen);
           setAddonsOpen(false);
           setDirectDownload(null);
-        }}>
-          {t("upload.remote.addLink")}
-        </Button>
+        }} />
         {ov.upload_from_nzb && (
-          <Button variant="secondary" icon={<Newspaper size={16} />} loading={busy === "nzb"} disabled={!!busy} onClick={addNzbFiles}>
-            {t("upload.remote.addNzb")}
-          </Button>
+          <Source tint="bg-purple-500/25 text-purple-300" icon={<Newspaper size={18} />} title={t("upload.remote.addNzb")} hint={t("upload.sources.nzb")} loading={busy === "nzb"} disabled={!!busy} onClick={addNzbFiles} />
         )}
+        <Source tint="bg-sky-500/25 text-sky-300" icon={<Send size={18} />} title={t("telegram.search.button")} hint={t("upload.sources.telegram")} loading={busy === "telegram"} disabled={!!busy} onClick={() => setTelegramOpen(true)} />
         {!webUi() && (
-          <Button variant="secondary" icon={<Puzzle size={16} />} disabled={!!busy} aria-expanded={addonsOpen} onClick={() => {
+          <Source tint="bg-amber-500/25 text-amber-300" icon={<Puzzle size={18} />} title={t("upload.addons.button")} hint={t("upload.sources.addons")} disabled={!!busy} expanded={addonsOpen} onClick={() => {
             setAddonsOpen(!addonsOpen);
             setLinkOpen(false);
             setDirectDownload(null);
-          }}>
-            {t("upload.addons.button")}
-          </Button>
+          }} />
         )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-card p-3 shadow-card">
         {webUi() && <input ref={nzbInput} type="file" accept=".nzb" multiple hidden onChange={(e) => onNzbChosen(e.target.files)} />}
-        <Button variant="secondary" icon={<Send size={16} />} loading={busy === "telegram"} disabled={!!busy} onClick={() => setTelegramOpen(true)}>
-          {t("telegram.search.button")}
-        </Button>
         <label className="flex items-center gap-2 text-[13px] text-muted">
           {t("renamer.mode.label")}
           <select
