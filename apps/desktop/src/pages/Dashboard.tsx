@@ -7,7 +7,7 @@ import { Button, Card, Logo, Notice, ProgressBar } from "../components/ui";
 import { explainStatus, type FixTarget } from "../lib/errors";
 import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, uploads, type CommunityOverview, type Overview, type WorkerConfig } from "../lib/ipc";
 
-type State = "uploading" | "waiting" | "paused" | "resting" | "capped" | "stopped" | "problem";
+type State = "uploading" | "recovering" | "waiting" | "paused" | "resting" | "capped" | "stopped" | "problem";
 
 /** Upload/download speed from the totals of consecutive polls (smoothed). */
 function useSpeeds(ov: Overview) {
@@ -52,18 +52,27 @@ function useAccountSpeeds(ov: Overview) {
   return accounts.length > 1 ? accounts.map((a) => ({ name: a.name, label: label(a), speed: speeds[a.name] ?? 0 })) : [];
 }
 
+/** A resumed job reading again what it had already uploaded, or null. */
+function recheckOf(ov: Overview) {
+  const total = ov.worker_job?.recheck_total_bytes ?? 0;
+  const done = ov.worker_job?.rechecked_bytes ?? 0;
+  return done < total ? { done, total } : null;
+}
+
 function stateOf(ov: Overview, up: number): State {
   if (ov.worker_error && !ov.worker_running) return "problem";
   if (ov.usage.manual_pause) return "paused";
   if (!ov.worker_running) return "stopped";
   if (ov.availability.state === "upload_cap_reached") return "capped";
   if (ov.availability.state !== "available") return "resting";
+  if (ov.worker_job && recheckOf(ov)) return "recovering";
   if (ov.worker_job && (ov.connections_open > 0 || up > 0)) return "uploading";
   return "waiting";
 }
 
 const stateStyle: Record<State, { icon: typeof Radio; ring: string; dot: string }> = {
   uploading: { icon: ArrowUp, ring: "from-violet-500 to-indigo-500", dot: "bg-emerald-500" },
+  recovering: { icon: RotateCw, ring: "from-sky-400 to-indigo-500", dot: "bg-sky-500" },
   waiting: { icon: Search, ring: "from-sky-400 to-violet-500", dot: "bg-sky-500" },
   paused: { icon: Pause, ring: "from-slate-400 to-slate-500", dot: "bg-slate-400" },
   resting: { icon: Moon, ring: "from-indigo-400 to-slate-500", dot: "bg-indigo-400" },
@@ -150,7 +159,10 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
   const primaryIcon = state === "paused" || state === "stopped" || state === "capped" ? <Play size={16} /> : state === "problem" ? <RotateCw size={16} /> : <Pause size={16} />;
 
   const job = ov.worker_job;
-  const jobFraction = job && job.total_bytes > 0 ? job.bytes_confirmed / job.total_bytes : 0;
+  const recheck = state === "recovering" ? recheckOf(ov) : null;
+  const jobDone = recheck ? recheck.done : (job?.bytes_confirmed ?? 0);
+  const jobTotal = recheck ? recheck.total : (job?.total_bytes ?? 0);
+  const jobFraction = jobTotal > 0 ? jobDone / jobTotal : 0;
   const latest = ov.worker_error
     ? { ...explainStatus("other", ov.worker_error), raw: ov.worker_error, retrying: false }
     : ov.status.last_error && Date.now() / 1000 - ov.status.last_error.at < 30 * 60
@@ -267,7 +279,7 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
         <div className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center">
           <div className={`relative flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br ${style.ring} text-white shadow-lg`}>
             <Icon size={28} strokeWidth={2.2} />
-            <span className={`absolute -right-1 -top-1 h-3.5 w-3.5 rounded-full border-2 border-card ${style.dot} ${state === "uploading" || state === "waiting" ? "pulse-dot" : ""}`} />
+            <span className={`absolute -right-1 -top-1 h-3.5 w-3.5 rounded-full border-2 border-card ${style.dot} ${state === "uploading" || state === "recovering" || state === "waiting" ? "pulse-dot" : ""}`} />
           </div>
           <div className="min-w-0 flex-1">
             <h1 className="text-2xl font-semibold tracking-tight">
@@ -275,7 +287,7 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
             </h1>
             <p className="mt-0.5 text-sm text-muted">{(state === "resting" || state === "capped") && why ? why : t(`dash.stateText.${state}`)}</p>
           </div>
-          <Button onClick={() => primary()} loading={busy} icon={primaryIcon} variant={state === "uploading" || state === "waiting" || state === "resting" ? "secondary" : "primary"} className="h-11 min-w-32 px-5">
+          <Button onClick={() => primary()} loading={busy} icon={primaryIcon} variant={state === "uploading" || state === "recovering" || state === "waiting" || state === "resting" ? "secondary" : "primary"} className="h-11 min-w-32 px-5">
             {primaryLabel}
           </Button>
         </div>
@@ -304,13 +316,13 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
           <div className="border-t border-line bg-field/50 px-6 py-4">
             <div className="mb-2 flex items-baseline justify-between gap-3 text-sm">
               <span className="min-w-0 truncate">
-                <span className="text-muted">{t("dash.current")} · </span>
+                <span className="text-muted">{t(recheck ? "dash.resuming" : "dash.current")} · </span>
                 <span className="font-medium">{ov.current_file ?? "…"}</span>
               </span>
               <span className="shrink-0 tabular-nums text-muted">{Math.floor(jobFraction * 100)}%</span>
             </div>
             <ProgressBar value={jobFraction} />
-            <p className="mt-1.5 text-xs tabular-nums text-muted">{t("dash.of", { done: formatBytes(job.bytes_confirmed), total: formatBytes(job.total_bytes) })}</p>
+            <p className="mt-1.5 text-xs tabular-nums text-muted">{t(recheck ? "dash.recovered" : "dash.of", { done: formatBytes(jobDone), total: formatBytes(jobTotal) })}</p>
           </div>
         )}
       </Card>

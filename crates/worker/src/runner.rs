@@ -279,6 +279,8 @@ impl RunObserver {
             t.segments_skipped += s.segments_skipped;
             t.post_retries += s.post_retries;
             t.connections_open += s.connections_open;
+            t.recheck_total_bytes += s.recheck_total_bytes;
+            t.rechecked_bytes += s.rechecked_bytes;
         }
         t
     }

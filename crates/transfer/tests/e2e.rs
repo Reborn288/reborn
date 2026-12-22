@@ -2353,3 +2353,67 @@ async fn debrid_advert_is_refused_before_posting() {
     .unwrap();
     assert_eq!(out.files[0].posted, (size as u64).div_ceil(seg));
 }
+
+/// A resumed upload with PAR2 reads the posted part again: the recovery
+/// volumes come out and nothing is posted twice.
+#[tokio::test]
+async fn resume_with_par2_rereads_and_keeps_recovery_volumes() {
+    let origin = HttpOrigin::start().await;
+    let m = MockNntp::start(MockNntpConfig::default()).await;
+    let size = 2_000_000;
+    let mut spec = FileSpec::new(size, 11);
+    spec.throttle_bps = 2_000_000;
+    origin.add("p.bin", spec);
+    let store = CheckpointStore::open_in_memory().unwrap();
+    let engine = || {
+        let mut cfg = engine_cfg();
+        cfg.par2 = Par2Config::default();
+        Engine::new(
+            cfg,
+            nntp_cfg(&m),
+            store.clone(),
+            Arc::new(Limits::unlimited()),
+        )
+        .unwrap()
+    };
+
+    let ctl = TransferControl::new();
+    let first = Arc::new(Progress::default());
+    let (c2, p2) = (ctl.clone(), Arc::clone(&first));
+    tokio::spawn(async move {
+        while p2.segments_confirmed.load(Ordering::Relaxed) < 8 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        c2.cancel();
+    });
+    let r = transfer_job(
+        &engine(),
+        "j",
+        vec![input(&origin, "p.bin", size, "f1")],
+        &ctl,
+        &[first],
+    )
+    .await;
+    assert!(r.is_err(), "interrupted");
+
+    origin.update("p.bin", |s| s.throttle_bps = 0);
+    let served_before = origin.state.bytes_served.load(Ordering::Relaxed);
+    let progress = Arc::new(Progress::default());
+    let out = transfer_job(
+        &engine(),
+        "j",
+        vec![input(&origin, "p.bin", size, "f1")],
+        &TransferControl::new(),
+        &[Arc::clone(&progress)],
+    )
+    .await
+    .unwrap();
+
+    assert!(origin.state.bytes_served.load(Ordering::Relaxed) - served_before >= size);
+    assert!(!out.par2_files.is_empty(), "recovery volumes");
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    assert_eq!(m.state.duplicates_rejected.load(Ordering::SeqCst), 0);
+    let p = progress.snapshot();
+    assert!(p.recheck_total_bytes >= 8 * SEG);
+    assert_eq!(p.rechecked_bytes, p.recheck_total_bytes);
+}

@@ -81,12 +81,14 @@ export function installMocks() {
         const posters = enabled.filter((p) => roleUploads(p.role));
         const conns = (p: (typeof profiles)[number]) => p.max_connections;
         const postingConnections = posters.reduce((total, account) => total + conns(account), 0);
+        // ?resumed shows a job that reads again what it had already uploaded
+        const resumed = new URLSearchParams(location.search).has("resumed") && el * 76e6 < 2.1e9;
         if (active) {
           const step = 38e6 * 2 + Math.sin(el) * 3e6;
           const weights = posters.map((p, i) => conns(p) * (1 + 0.25 * Math.sin(el / 3 + i * 2)));
           const sum = weights.reduce((a, b) => a + b, 0) || 1;
-          posters.forEach((p, i) => { upBy[p.name] = (upBy[p.name] ?? 0) + (step * weights[i]) / sum; });
-          up += step;
+          posters.forEach((p, i) => { upBy[p.name] = (upBy[p.name] ?? 0) + (resumed ? 0 : (step * weights[i]) / sum); });
+          up += resumed ? 0 : step;
           down += 40e6 * 2;
         }
         const total = 4.7e9;
@@ -96,13 +98,13 @@ export function installMocks() {
           upload_from_link: sourceOk, upload_from_nzb: destination,
           keyring_available: true, coordinator_url: joined ? coordUrl : null, default_coordinator_url: "https://coord.example",
           worker_running: running && destination, worker_error: forced === "problem" ? "worker: usenet: authentication failed (481): Authentication failed" : null,
-          worker_job: active ? { total_bytes: total, total_segments: 6556, bytes_downloaded: 0, bytes_uploaded: 0, bytes_confirmed: Math.min(total, 1.9e9 + el * 76e6), segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: postingConnections } : null,
+          worker_job: active ? { total_bytes: total, total_segments: 6556, bytes_downloaded: 0, bytes_uploaded: 0, bytes_confirmed: Math.min(total, 1.9e9 + el * 76e6), segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: resumed ? 0 : postingConnections, ...(resumed ? { recheck_total_bytes: 2.1e9, rechecked_bytes: Math.min(2.1e9, el * 76e6) } : {}) } : null,
           current_file: active ? "Sintel.2010.2160p.mkv" : null,
           availability: availability(),
           usage: { downloaded_today: 31.2e9, uploaded_today: 32.9e9 + up, active_secs_today: 3600, break_until: null, manual_pause: paused, uploaded_since_reset: sinceReset + up },
           language: cfg.language, setup_complete: joined && sourceOk && destination,
           bytes_down_total: down, bytes_up_total: up,
-          connections_open: active ? postingConnections : 0, connections_max: postingConnections,
+          connections_open: active && !resumed ? postingConnections : 0, connections_max: postingConnections,
           app_version: "0.1.42", update_available: null, update_required_version: null,
           checker_profile: checkerProfile?.name ?? null,
           usenet_accounts: profiles.map((p) => ({

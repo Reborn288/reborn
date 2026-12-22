@@ -98,6 +98,9 @@ export interface Progress {
   segments_skipped: number;
   post_retries: number;
   connections_open?: number;
+  /** Already uploaded bytes a resumed job reads again, and how many are done. */
+  recheck_total_bytes?: number;
+  rechecked_bytes?: number;
 }
 export interface NetworkOverview {
   jobs_pending: number;

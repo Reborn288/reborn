@@ -43,10 +43,11 @@ const es = {
       footer: "Trabajador detenido · Se reanuda solo al poner otra clave",
     },
     states: {
-      uploading: "Subiendo", waiting: "Buscando trabajo", paused: "En pausa", resting: "Descansando", stopped: "Detenido", problem: "Hay un problema", capped: "Tope de subida alcanzado",
+      uploading: "Subiendo", recovering: "Reanudando la subida", waiting: "Buscando trabajo", paused: "En pausa", resting: "Descansando", stopped: "Detenido", problem: "Hay un problema", capped: "Tope de subida alcanzado",
     },
     stateText: {
       uploading: "Todo va bien. Puedes cerrar la ventana: seguirá funcionando en segundo plano.",
+      recovering: "Se está descargando otra vez lo que ya habías subido, para comprobarlo. No se vuelve a subir: la subida sigue al terminar.",
       waiting: "Conectado. En cuanto haya algo en la cola empezará solo.",
       paused: "No se descarga ni se sube nada hasta que reanudes.",
       resting: "Fuera de tu horario o en un descanso. Seguirá solo.",
@@ -65,7 +66,7 @@ const es = {
     resetCap: "Reiniciar y seguir", at: "a las {{time}}", onAt: "el {{day}} a las {{time}}",
     pause: "Pausar", resume: "Reanudar", start: "Empezar", retry: "Reintentar",
     up: "Subida", upByAccount: "Subida por cuenta", down: "Descarga", today: "Subido hoy", conns: "Conexiones", connsOf: "de {{max}}",
-    current: "Subiendo ahora", of: "{{done}} de {{total}}",
+    current: "Subiendo ahora", resuming: "Reanudando", of: "{{done}} de {{total}}", recovered: "Comprobado {{done}} de {{total}} ya subidos",
     fix: { alldebrid: "Revisar AllDebrid", source: "Revisar cuentas Usenet", destination: "Revisar cuentas Usenet", token: "Revisar token" },
     details: "Detalles técnicos", retrying: "Se reintenta automáticamente.",
     update: "Hay una versión nueva ({{v}}).", download: "Descargar",
@@ -687,10 +688,11 @@ const en: typeof es = {
       footer: "Worker stopped · It resumes on its own once you set another key",
     },
     states: {
-      uploading: "Uploading", waiting: "Looking for work", paused: "Paused", resting: "Resting", stopped: "Stopped", problem: "Something needs attention", capped: "Upload cap reached",
+      uploading: "Uploading", recovering: "Resuming the upload", waiting: "Looking for work", paused: "Paused", resting: "Resting", stopped: "Stopped", problem: "Something needs attention", capped: "Upload cap reached",
     },
     stateText: {
       uploading: "All good. You can close the window: it keeps working in the background.",
+      recovering: "Downloading again what you had already uploaded, to check it. It is not uploaded twice: the upload goes on when this finishes.",
       waiting: "Connected. It will start on its own as soon as there is work.",
       paused: "Nothing is downloaded or uploaded until you resume.",
       resting: "Outside your schedule or on a break. It will carry on by itself.",
@@ -709,7 +711,7 @@ const en: typeof es = {
     resetCap: "Reset and carry on", at: "at {{time}}", onAt: "on {{day}} at {{time}}",
     pause: "Pause", resume: "Resume", start: "Start", retry: "Retry",
     up: "Upload", upByAccount: "Upload per account", down: "Download", today: "Uploaded today", conns: "Connections", connsOf: "of {{max}}",
-    current: "Uploading now", of: "{{done}} of {{total}}",
+    current: "Uploading now", resuming: "Resuming", of: "{{done}} of {{total}}", recovered: "Checked {{done}} of {{total}} already uploaded",
     fix: { alldebrid: "Check AllDebrid", source: "Check Usenet accounts", destination: "Check Usenet accounts", token: "Check token" },
     details: "Technical details", retrying: "Retrying automatically.",
     update: "A new version is available ({{v}}).", download: "Download",
