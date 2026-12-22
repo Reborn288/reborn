@@ -196,9 +196,10 @@ también en docs/security.md):
   y se incluyen en el mismo NZB. Si un fallo interrumpe la subida a mitad de
   los volúmenes, el reintento regenera deterministamente los volúmenes desde la
   fuente verificando SHA-256 y reanuda sólo los segmentos pendientes (`STAT`).
-- Si un archivo se reanuda a mitad por HTTP `Range` (sin leer desde el byte 0),
-  se omite PAR2 para ese archivo y se persiste el aviso (`par2_skipped_on_resume`)
-  para no perderlo en reintentos posteriores.
+- Al reanudar un archivo con PAR2 activado se vuelve a leer desde el byte 0:
+  los segmentos ya confirmados se verifican por CRC32 y no se vuelven a subir.
+  El aviso `par2_skipped_on_resume` queda para lo que se haya publicado sin
+  PAR2 antes de este cambio.
 - En modo coordinado, el coordinador anuncia `accepts_par2_companions: true` en
   `ClaimResponse`; contra coordinadores antiguos que no anuncian esa capacidad,
   el worker desactiva PAR2 en ese trabajo para no romper actualizaciones graduales.
