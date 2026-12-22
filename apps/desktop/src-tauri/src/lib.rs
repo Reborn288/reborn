@@ -17,6 +17,7 @@ mod preview;
 mod requests;
 mod saved_addons;
 mod telegram;
+mod turbo;
 mod upload;
 mod upload_addons;
 
@@ -369,7 +370,9 @@ pub fn run() {
             requests::rq_reports,
             requests::rq_report,
             requests::rq_report_vote,
-            requests::rq_report_status
+            requests::rq_report_status,
+            turbo::turbo_status,
+            turbo::turbo_set
         ])
         .run(tauri::generate_context!())
         .expect("error while running reborn");

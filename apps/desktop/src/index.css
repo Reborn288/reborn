@@ -72,3 +72,14 @@ input[type="range"] {
 .slide-in {
   animation: reborn-slide 0.22s ease-out both;
 }
+
+@keyframes reborn-beat {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-violet-500) 70%, transparent); }
+  70%, 100% { box-shadow: 0 0 0 12px transparent; }
+}
+.turbo-beat {
+  animation: reborn-beat 2s ease-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .turbo-beat { animation: none; }
+}
