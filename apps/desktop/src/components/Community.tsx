@@ -53,12 +53,12 @@ export default function Community() {
         <h2 className="text-lg font-bold tracking-tight">{t("dash.network")}</h2>
         <span className="text-xs text-muted">{t("dash.networkHint")}</span>
       </div>
-      <Card className="flex flex-wrap items-center gap-x-6 gap-y-4">
+      <Card className="grid grid-cols-2 items-center gap-4 sm:grid-cols-3 lg:grid-cols-5">
         <Figure icon={<Zap size={17} />} tint="bg-orange-500/25 text-orange-300" value={formatSpeed(c.upload_bytes_per_sec)} label={t("dash.now")} />
         <Figure icon={<Package size={17} />} tint="bg-violet-500/25 text-violet-300" value={formatBytes(c.total_bytes_uploaded)} label={t("dash.uploaded")} />
         <Figure icon={<Users size={17} />} tint="bg-emerald-500/25 text-emerald-300" value={n(c.online_count ?? c.online.length)} label={t("dash.connected")} />
         <Figure icon={<CheckCircle2 size={17} />} tint="bg-purple-500/25 text-purple-300" value={n(c.total_jobs_completed)} label={t("dash.completed")} />
-        <div className="ml-auto"><Figure icon={<Clock size={17} />} tint="bg-violet-500/25 text-violet-300" value={n(active + pending)} label={t("dash.queued")} /></div>
+        <Figure icon={<Clock size={17} />} tint="bg-violet-500/25 text-violet-300" value={n(active + pending)} label={t("dash.queued")} />
       </Card>
 
       <div className="grid gap-4 xl:grid-cols-2">
