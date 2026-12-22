@@ -5,7 +5,7 @@
 // resting|stopped|outside|quota|cap` forces a dashboard state; `?fail=destination`
 // makes the destination check fail with a login error; `?rank=low` puts you
 // below the top 50 of the ranking. `?catalog=unsupported|offline|indexing`
-// changes the «Catálogo» tab; `?turbo=win10|cancel` the Turbo card.
+// changes the «Catálogo» tab; `?turbo=win10|cancel|fail` the Turbo card.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { roleDownloads, roleUploads, type CatalogBrowseRequest, type CatalogBrowseVersion, type CatalogFacetValue, type CatalogIdentity, type CatalogTitle, type CatalogVersion, type DirectDownloadProgress, type PublicationReview, type RenameItem, type StremioSavedAddon, type WorkerConfig } from "./ipc";
 
@@ -118,6 +118,7 @@ export function installMocks() {
       case "turbo_status": return { available: q.get("turbo") !== "win10", enabled: turbo };
       case "turbo_set":
         if (q.get("turbo") === "cancel") throw "turbo_cancelled";
+        if (q.get("turbo") === "fail") throw "turbo_failed";
         turbo = (args as { enabled: boolean }).enabled;
         return { available: true, enabled: turbo };
       case "network_community":
