@@ -2,6 +2,7 @@
 import { AlertTriangle, ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Flag, KeyRound, Moon, Pause, Play, Plug, Radio, RotateCw, Search, Server, ShieldCheck, Trophy, UserX, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import TurboCard from "../components/TurboCard";
 import { Button, Card, Logo, Notice, ProgressBar } from "../components/ui";
 import { explainStatus, type FixTarget } from "../lib/errors";
 import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, uploads, type CommunityOverview, type Overview, type WorkerConfig } from "../lib/ipc";
@@ -334,6 +335,8 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
           </details>
         </Notice>
       )}
+
+      <TurboCard />
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Stat

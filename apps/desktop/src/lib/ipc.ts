@@ -304,7 +304,15 @@ export interface UsenetCheck {
   posting_allowed: boolean | null;
 }
 
+export interface TurboStatus {
+  /** Windows 11 or later. */
+  available: boolean;
+  enabled: boolean;
+}
+
 export const ipc = {
+  turboStatus: () => call<TurboStatus>("turbo_status"),
+  turboSet: (enabled: boolean) => call<TurboStatus>("turbo_set", { enabled }),
   overview: () => call<Overview>("overview"),
   community: () => call<CommunityOverview | null>("network_community"),
   getConfig: () => call<WorkerConfig>("get_config"),
