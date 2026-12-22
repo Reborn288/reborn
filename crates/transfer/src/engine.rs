@@ -932,6 +932,11 @@ impl Engine {
         {
             cfg.par2 = Par2Config::disabled();
         }
+        // Decided once per file, so that the planned set and the one recorded
+        // for a retry use the same budget.
+        if cfg.par2.is_enabled() && cfg.par2.max_ram_bytes.is_none() {
+            cfg.par2.max_ram_bytes = Some(reborn_par2::auto_ram_bytes());
+        }
         if !allow_par2 {
             cfg.obfuscation.sanitize_media = false;
             // In-memory PAR2 volumes do not compete with an active NNTP download.

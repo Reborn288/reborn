@@ -1,7 +1,10 @@
 //! Host RAM detection for the automatic PAR2 memory budget.
 //!
 //! [`default_ram_bytes`] picks `clamp(total RAM / 16, 128 MiB, 1 GiB)` (never
-//! more than a quarter of a machine below 512 MiB).
+//! more than a quarter of a machine below 512 MiB). That is the floor the
+//! transfer engine starts from: [`auto_ram_bytes`] raises it, only while the
+//! memory is actually free, so that big files still get the whole redundancy
+//! (1 GiB only holds 5 % of a 20 GiB file).
 //! /16 is safe because PAR2 recovery data is the only large allocation the
 //! transfer engine makes besides `buffer_budget` (small segment buffers): the
 //! engine encodes at most one file at a time, so even a small host has the
@@ -16,6 +19,8 @@ pub const AUTO_RAM_MIN_BYTES: u64 = 128 * 1024 * 1024;
 pub const AUTO_RAM_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 /// Share of the total RAM used when `max_ram_bytes` is auto.
 pub const AUTO_RAM_DIVISOR: u64 = 16;
+/// Most [`auto_ram_bytes`] ever takes: 5 % of a file of about 160 GiB.
+pub const AUTO_RAM_RAISED_MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 /// Overridable total-system-RAM source (bytes), for tests: runtime input, so
 /// `OnceLock` (not `LazyLock`) is the right cell here.
@@ -42,7 +47,7 @@ pub fn detect_total_ram() -> Option<u64> {
     }
     #[cfg(target_os = "windows")]
     {
-        read_windows_total_ram()
+        read_windows_memory().map(|m| m.total)
     }
     #[cfg(target_os = "macos")]
     {
@@ -55,7 +60,13 @@ pub fn detect_total_ram() -> Option<u64> {
 }
 
 #[cfg(target_os = "windows")]
-fn read_windows_total_ram() -> Option<u64> {
+struct WindowsMemory {
+    total: u64,
+    available: u64,
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_memory() -> Option<WindowsMemory> {
     #[repr(C)]
     struct MemoryStatusEx {
         dw_length: u32,
@@ -89,11 +100,20 @@ fn read_windows_total_ram() -> Option<u64> {
     // SAFETY: `status` is a valid stack-allocated `MEMORYSTATUSEX` with
     // `dw_length` set to its exact byte size as required by Win32.
     let ok = unsafe { GlobalMemoryStatusEx(&raw mut status) };
-    (ok != 0 && status.ull_total_phys > 0).then_some(status.ull_total_phys)
+    (ok != 0 && status.ull_total_phys > 0).then_some(WindowsMemory {
+        total: status.ull_total_phys,
+        available: status.ull_avail_phys.min(status.ull_avail_page_file),
+    })
 }
 
 #[cfg(target_os = "macos")]
 fn read_macos_total_ram() -> Option<u64> {
+    read_macos_sysctl::<u64>(c"hw.memsize").filter(|&total| total > 0)
+}
+
+/// An integer `sysctl` value of exactly the size of `T` (`u32` or `u64`).
+#[cfg(target_os = "macos")]
+fn read_macos_sysctl<T: Default + Copy>(name: &std::ffi::CStr) -> Option<T> {
     use std::ffi::{c_char, c_int, c_void};
 
     unsafe extern "C" {
@@ -106,27 +126,32 @@ fn read_macos_total_ram() -> Option<u64> {
         ) -> c_int;
     }
 
-    let mut total: u64 = 0;
-    let mut size = std::mem::size_of::<u64>();
-    // SAFETY: `"hw.memsize"` is a static NUL-terminated C string, `total` is a
-    // writable `u64` whose byte length is passed in `size`, and `newp` is null.
+    let mut value = T::default();
+    let mut size = std::mem::size_of::<T>();
+    // SAFETY: `name` is NUL-terminated, `value` is a writable integer whose
+    // byte length is passed in `size`, and `newp` is null.
     let rc = unsafe {
         sysctlbyname(
-            c"hw.memsize".as_ptr(),
-            (&raw mut total).cast::<c_void>(),
+            name.as_ptr(),
+            (&raw mut value).cast::<c_void>(),
             &raw mut size,
             std::ptr::null(),
             0,
         )
     };
-    (rc == 0 && size == std::mem::size_of::<u64>() && total > 0).then_some(total)
+    (rc == 0 && size == std::mem::size_of::<T>()).then_some(value)
 }
 
 #[cfg(target_os = "linux")]
 fn read_linux_memtotal() -> Option<u64> {
+    read_linux_meminfo("MemTotal:")
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_meminfo(key: &str) -> Option<u64> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let line = meminfo.lines().find(|l| l.starts_with("MemTotal:"))?;
-    let kib = line["MemTotal:".len()..]
+    let line = meminfo.lines().find(|l| l.starts_with(key))?;
+    let kib = line[key.len()..]
         .trim()
         .trim_end_matches("kB")
         .trim()
@@ -189,6 +214,68 @@ pub fn default_ram_bytes() -> u64 {
     total.map(budget_for).unwrap_or(AUTO_RAM_MIN_BYTES)
 }
 
+/// The automatic budget for the file about to be encoded: at least
+/// [`default_ram_bytes`], and more when the machine has it free, up to a
+/// quarter of its RAM, half of what is free and 8 GiB. It is only a ceiling:
+/// a file takes what its redundancy needs. Call it once per file and keep the
+/// value: the PAR2 volumes of a retry must be planned with the same one.
+pub fn auto_ram_bytes() -> u64 {
+    let base = default_ram_bytes();
+    // a test's own RAM source, or a 32-bit address space: nothing to raise
+    if TOTAL_RAM_SOURCE.get().is_some() || cfg!(target_pointer_width = "32") {
+        return base;
+    }
+    let (Some(total), Some(available)) = (detect_total_ram(), detect_available_ram()) else {
+        return base;
+    };
+    let mut budget = raised_budget(base, total, available);
+    // the system may still refuse that much in one piece: then settle for less
+    while budget > base {
+        let mut probe = Vec::<u8>::new();
+        if probe.try_reserve_exact(budget as usize).is_ok() {
+            std::hint::black_box(&probe);
+            break;
+        }
+        budget = (budget / 2).max(base);
+    }
+    budget
+}
+
+fn raised_budget(base: u64, total: u64, available: u64) -> u64 {
+    (total / 4)
+        .min(available / 2)
+        .min(AUTO_RAM_RAISED_MAX_BYTES)
+        .max(base)
+}
+
+/// Memory that can be taken now without swapping. `None` when unknown, and
+/// inside a limited Linux cgroup (a container or a service with a memory
+/// limit), where the floor is kept.
+fn detect_available_ram() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        if read_linux_cgroup_limit().is_some_and(|l| l < read_linux_memtotal().unwrap_or(0)) {
+            return None;
+        }
+        read_linux_meminfo("MemAvailable:")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        // free physical memory, and no more than can still be committed
+        read_windows_memory().map(|m| m.available)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // the percentage of memory macOS considers free (`memory_pressure`)
+        let level = read_macos_sysctl::<u32>(c"kern.memorystatus_level")?;
+        Some(read_macos_total_ram()? / 100 * u64::from(level.min(100)))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        None
+    }
+}
+
 /// `clamp(total / 16, 128 MiB, 1 GiB)`, except that on a machine (or
 /// container) too small for the 128 MiB floor the budget never exceeds a
 /// quarter of its memory (PAR2 is then capped or skipped, not OOM-killed).
@@ -242,5 +329,19 @@ mod tests {
             (1024 * 1024..=AUTO_RAM_MAX_BYTES).contains(&budget),
             "budget out of range: {budget}"
         );
+    }
+
+    #[test]
+    fn the_budget_is_raised_only_as_far_as_the_memory_is_free() {
+        const MIB: u64 = 1 << 20;
+        const GIB: u64 = 1024 * MIB;
+        // 16 GiB machine with 10 free: a quarter of it
+        assert_eq!(raised_budget(GIB, 16 * GIB, 10 * GIB), 4 * GIB);
+        // the same machine when busy: half of what is free, never below today's
+        assert_eq!(raised_budget(GIB, 16 * GIB, 5 * GIB), 5 * GIB / 2);
+        assert_eq!(raised_budget(GIB, 16 * GIB, 512 * MIB), GIB);
+        // a big server stops at 8 GiB
+        assert_eq!(raised_budget(GIB, 256 * GIB, 200 * GIB), 8 * GIB);
+        assert!(auto_ram_bytes() >= default_ram_bytes());
     }
 }
