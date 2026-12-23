@@ -302,7 +302,7 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
           </div>
           {showJob && (
             <div className="mt-4 h-3 overflow-hidden rounded-full bg-field">
-              <div className="h-full rounded-full bg-gradient-to-r from-orange-500 to-violet-500 transition-[width] duration-700" style={{ width: `${Math.min(100, jobFraction * 100)}%` }} />
+              <div className={"h-full rounded-full bg-emerald-500 transition-[width,opacity] duration-700 " + (state === "uploading" || state === "recovering" ? "progress-live" : "opacity-50")} style={{ width: `${Math.min(100, jobFraction * 100)}%` }} />
             </div>
           )}
           <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted">
