@@ -1062,3 +1062,25 @@ async fn the_browser_is_an_origin_over_a_websocket() {
     }
     panic!("the closed tab is still counted as connected");
 }
+
+/// The web interface once blocked the TMDB posters the desktop app showed.
+#[test]
+fn the_web_allows_the_same_image_hosts_as_the_desktop_app() {
+    fn image_sources(csp: &str) -> Vec<&str> {
+        csp.split(';')
+            .find_map(|d| d.trim().strip_prefix("img-src "))
+            .expect("img-src")
+            .split_whitespace()
+            .collect()
+    }
+    let desktop: Value = serde_json::from_str(include_str!(
+        "../../../../apps/desktop/src-tauri/tauri.conf.json"
+    ))
+    .unwrap();
+    let desktop = desktop["app"]["security"]["csp"].as_str().unwrap();
+    let mut headers = axum::http::HeaderMap::new();
+    super::apply_security_headers(&mut headers);
+    let web = headers["content-security-policy"].to_str().unwrap();
+    assert!(image_sources(web).contains(&"https://image.tmdb.org"));
+    assert_eq!(image_sources(web), image_sources(desktop));
+}
