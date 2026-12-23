@@ -1,5 +1,5 @@
 // The one screen: what the app is doing, one main button, and the network.
-import { ArrowDown, ArrowUp, Clock3, KeyRound, Pause, Play, Plug, RotateCw, ShieldCheck, UserX } from "lucide-react";
+import { ArrowDown, ArrowUp, Flag, KeyRound, Pause, Play, Plug, Power, RotateCw, ShieldCheck, Timer, UserX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Community from "../components/Community";
@@ -7,7 +7,8 @@ import { AfterCurrent, ScheduleStop } from "../components/StopControls";
 import TurboCard from "../components/TurboCard";
 import { Button, Card, Notice } from "../components/ui";
 import { explainStatus, type FixTarget } from "../lib/errors";
-import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, uploads, type Overview } from "../lib/ipc";
+import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, uploads, type AfterAction, type Overview } from "../lib/ipc";
+import { useSecondsLeft } from "../lib/remaining";
 
 type State = "uploading" | "recovering" | "waiting" | "paused" | "resting" | "capped" | "stopped" | "problem";
 
@@ -192,6 +193,8 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
   const resting = state === "resting" && (ov.availability.state === "outside_schedule" || ov.availability.state === "quota_reached");
   const stateName = resting ? t(`dash.title.${ov.availability.state as "outside_schedule"}`) : t(`dash.states.${state}`);
   const showJob = !!job && job.total_bytes > 0;
+  // while recovering, what is measured is the check, not the upload
+  const secondsLeft = useSecondsLeft(showJob && state === "uploading" && !recheck ? `${ov.current_file}:${jobTotal}` : null, jobDone, jobTotal, ov);
   const notReady = (ov.usenet_accounts ?? []).filter((a) => a.enabled !== false && a.role != null && a.role !== "checker" && !a.ready);
 
   return (
@@ -389,11 +392,15 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
         <Stat icon={<ArrowDown size={16} />} tint="bg-violet-500/25 text-violet-300" label={t("dash.down")} value={formatSpeed(speed.down)}>
           <Spark data={downHistory} className="text-violet-400" />
         </Stat>
-        <Stat icon={<Clock3 size={16} />} tint="bg-emerald-500/25 text-emerald-300" label={t("dash.today")} value={formatBytes(ov.usage.uploaded_today)}>
-        </Stat>
         <Stat icon={<Plug size={16} />} tint="bg-purple-500/25 text-purple-300" label={t("dash.conns")} value={`${ov.connections_open}`} sub={t("dash.connsOf", { max: ov.connections_max })}>
           <div className="mt-3 h-2 overflow-hidden rounded-full bg-field"><div className="h-full rounded-full bg-purple-400" style={{ width: `${ov.connections_max ? Math.min(100, (ov.connections_open / ov.connections_max) * 100) : 0}%` }} /></div>
         </Stat>
+        <TimeLeft
+          seconds={secondsLeft}
+          missing={Math.max(0, jobTotal - jobDone)}
+          active={showJob && (state === "uploading" || state === "recovering")}
+          then={ov.after_current ?? null}
+        />
       </div>
 
       {/* a suspended account stops the link checks too */}
@@ -401,6 +408,40 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
 
       <Community />
     </div>
+  );
+}
+
+/** When the upload in progress ends, and what happens then. */
+function TimeLeft({ seconds, missing, active, then }: { seconds: number | null; missing: number; active: boolean; then: AfterAction | null }) {
+  const { t, i18n } = useTranslation();
+  const minutes = seconds === null ? 0 : Math.ceil(seconds / 60);
+  const value = !active ? "—"
+    : missing === 0 ? t("dash.left.ending")
+    : seconds === null ? t("dash.left.working")
+    : seconds < 60 ? t("dash.left.soon")
+    : minutes < 60 ? t("dash.left.minutes", { m: minutes })
+    : minutes < 48 * 60 ? t("dash.left.hours", { h: Math.floor(minutes / 60), m: minutes % 60 })
+    : t("dash.left.days", { d: Math.round(minutes / (24 * 60)) });
+  const end = seconds === null ? null : new Date(Date.now() + seconds * 1000);
+  const sameDay = end?.toDateString() === new Date().toDateString();
+  const time = end && active && missing > 0
+    ? end.toLocaleTimeString(i18n.language, { hour: "2-digit", minute: "2-digit" }) + (sameDay ? "" : ` (${end.toLocaleDateString(i18n.language, { weekday: "short" })})`)
+    : null;
+  const look = then === "poweroff" ? { tone: "bg-red-500/15 text-red-700 dark:text-red-300", icon: Power, key: "dash.left.poweroffAt" as const }
+    : then === "pause" ? { tone: "bg-amber-500/15 text-amber-700 dark:text-amber-300", icon: Pause, key: "dash.left.pauseAt" as const }
+    : { tone: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300", icon: Flag, key: "dash.left.endsAt" as const };
+  return (
+    <Stat icon={<Timer size={16} />} tint="bg-emerald-500/25 text-emerald-300" label={t("dash.left.title")} value={value}>
+      {time ? (
+        <>
+          <p className={"mt-2 flex min-h-8 items-center gap-1.5 rounded-lg px-2 py-1 text-xs leading-tight font-semibold " + look.tone}>
+            <look.icon size={13} className="shrink-0" />
+            <span className="tabular-nums">{t(look.key, { time })}</span>
+          </p>
+          <p className="mt-1.5 text-[11px] leading-tight text-muted tabular-nums">{t("dash.left.missing", { size: formatBytes(missing) })}</p>
+        </>
+      ) : <p className="mt-2 text-[11px] leading-snug text-muted">{t(active ? "dash.left.workingHint" : "dash.left.idle")}</p>}
+    </Stat>
   );
 }
 
