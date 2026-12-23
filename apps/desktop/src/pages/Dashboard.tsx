@@ -1,12 +1,13 @@
 // The one screen: what the app is doing, one main button, and the network.
-import { ArrowDown, ArrowUp, Clock3, KeyRound, Pause, Play, Plug, Power, RotateCw, ShieldCheck, Timer, UserX, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Clock3, KeyRound, Pause, Play, Plug, RotateCw, ShieldCheck, UserX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Community from "../components/Community";
+import { AfterCurrent, ScheduleStop } from "../components/StopControls";
 import TurboCard from "../components/TurboCard";
 import { Button, Card, Notice } from "../components/ui";
 import { explainStatus, type FixTarget } from "../lib/errors";
-import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, uploads, type AfterAction, type Overview, type ScheduledStop } from "../lib/ipc";
+import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, uploads, type Overview } from "../lib/ipc";
 
 type State = "uploading" | "recovering" | "waiting" | "paused" | "resting" | "capped" | "stopped" | "problem";
 
@@ -121,7 +122,7 @@ function useWhy(ov: Overview) {
   }
 }
 
-export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview; onSettings: (focus?: FixTarget) => void; onChanged?: () => void }) {
+export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview; onSettings: (focus?: FixTarget) => void; onChanged?: () => unknown }) {
   const { t } = useTranslation();
   const speed = useSpeeds(ov);
   const perAccount = useAccountSpeeds(ov);
@@ -131,81 +132,9 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
   // «Subir» uploads in progress that must be paused before «Colaborar» works.
   const [otherActive, setOtherActive] = useState<string[] | null>(null);
   const canPoweroff = ov.can_poweroff ?? !isWeb();
-  const afterCurrent = ov.after_current ?? null;
-  const scheduledStop = ov.scheduled_stop ?? null;
-  const [popOpen, setPopOpen] = useState(false);
-  const popRef = useRef<HTMLDivElement>(null);
-  const [schedWhen, setSchedWhen] = useState<"end" | "time">("end");
-  const [schedAction, setSchedAction] = useState<AfterAction>("pause");
-  const [schedTime, setSchedTime] = useState("02:00");
-  const [schedFinish, setSchedFinish] = useState(true);
-  const [schedUseDeadline, setSchedUseDeadline] = useState(false);
-  const [schedDeadline, setSchedDeadline] = useState("02:30");
   const upHistory = useHistory(speed.up, ov.bytes_up_total);
   const downHistory = useHistory(speed.down, ov.bytes_down_total);
   const why = useWhy(ov);
-
-  useEffect(() => {
-    if (!popOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (popRef.current && !popRef.current.contains(e.target as Node)) setPopOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPopOpen(false); };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [popOpen]);
-
-  function nextUnixForHHMM(hhmm: string, minUnix?: number): number {
-    const [h, m] = hhmm.split(":").map(Number);
-    const base = minUnix ? new Date(minUnix * 1000) : new Date();
-    const d = new Date(base);
-    d.setHours(h || 0, m || 0, 0, 0);
-    if (d.getTime() <= base.getTime()) d.setDate(d.getDate() + 1);
-    return Math.floor(d.getTime() / 1000);
-  }
-  function fmtUnixTime(ts: number): string {
-    return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  }
-  async function applySchedule() {
-    const action: AfterAction = canPoweroff ? schedAction : "pause";
-    if (schedWhen === "end") {
-      await ipc.setScheduledStop(null);
-      await ipc.setAfterCurrent(action);
-    } else {
-      await ipc.setAfterCurrent(null);
-      const at = nextUnixForHHMM(schedTime);
-      const mode: ScheduledStop["mode"] = !schedFinish
-        ? { kind: "exact" }
-        : schedUseDeadline
-          ? { kind: "window", deadline_at: nextUnixForHHMM(schedDeadline, at) }
-          : { kind: "finish_current" };
-      await ipc.setScheduledStop({ action, at, mode });
-    }
-    setPopOpen(false);
-    onChanged?.();
-  }
-  async function clearSchedule() {
-    setPopOpen(false);
-    await ipc.setAfterCurrent(null);
-    await ipc.setScheduledStop(null);
-    onChanged?.();
-  }
-  const effectiveSchedAction: AfterAction = canPoweroff ? schedAction : "pause";
-  const previewKey = schedWhen === "end"
-    ? (effectiveSchedAction === "poweroff" ? "previewAfterPoweroff" : "previewAfterPause")
-    : effectiveSchedAction === "poweroff"
-      ? (!schedFinish ? "previewPoweroffExact" : schedUseDeadline ? "previewPoweroffWindow" : "previewPoweroffFinish")
-      : (!schedFinish ? "previewPauseExact" : schedUseDeadline ? "previewPauseWindow" : "previewPauseFinish");
-  const activePlanAction: AfterAction | null = scheduledStop?.action ?? afterCurrent;
-  const activePillLabel = scheduledStop
-    ? t(scheduledStop.action === "poweroff" ? "dash.after.pillAtPoweroff" : "dash.after.pillAtPause", { time: fmtUnixTime(scheduledStop.at) })
-    : afterCurrent
-      ? t(afterCurrent === "poweroff" ? "dash.after.pillAfterPoweroff" : "dash.after.pillAfterPause")
-      : null;
 
   /** Live, unpaused «Subir» uploads. */
   async function activeLocalUploads(): Promise<string[]> {
@@ -361,10 +290,10 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
           <p className="border-t border-line bg-field/50 px-6 py-2.5 text-xs text-muted">{t("dash.suspended.footer")}</p>
         </div>
       ) : (
-      <Card className="p-0!">
+      <Card className="overflow-hidden p-0!">
         <div className="px-6 py-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-48 flex-1">
               <span className={"inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider " + (LIVE.includes(state) ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300" : "bg-field text-muted")}>
                 <span className={`h-2 w-2 rounded-full ${DOT[state]} ${LIVE.includes(state) ? "pulse-dot" : ""}`} />
                 {stateName}
@@ -376,186 +305,6 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
               <Button onClick={() => primary()} loading={busy} icon={primaryIcon} variant={LIVE.includes(state) || state === "resting" ? "secondary" : "primary"} className="h-11 min-w-32 px-5">
                 {primaryLabel}
               </Button>
-              {(LIVE.includes(state) || state === "resting" || !!activePillLabel) && (
-                <div className="relative" ref={popRef}>
-                  {activePillLabel ? (
-                    <div
-                      className={`inline-flex h-11 items-center rounded-xl border text-xs font-medium ${
-                        activePlanAction === "poweroff"
-                          ? "border-red-300 bg-red-50 text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
-                          : "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        aria-haspopup="dialog"
-                        aria-expanded={popOpen}
-                        onClick={() => setPopOpen((o) => !o)}
-                        className="inline-flex h-full items-center gap-1.5 pl-3 pr-2 hover:opacity-80"
-                      >
-                        {activePlanAction === "poweroff" ? <Power size={14} className="shrink-0" /> : <Timer size={14} className="shrink-0" />}
-                        <span className="tabular-nums">{activePillLabel}</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={t("common.cancel")}
-                        onClick={() => void clearSchedule()}
-                        className="inline-flex h-full items-center border-l border-current/20 px-2 hover:opacity-80"
-                      >
-                        <X size={13} />
-                      </button>
-                    </div>
-                  ) : (
-                    <Button
-                      variant="ghost"
-                      className="h-11 border border-line px-3.5 text-sm font-medium text-muted hover:text-ink"
-                      icon={<Timer size={16} />}
-                      aria-haspopup="dialog"
-                      aria-expanded={popOpen}
-                      onClick={() => setPopOpen((o) => !o)}
-                    >
-                      {t("dash.after.trigger")}
-                    </Button>
-                  )}
-
-                  {popOpen && (
-                    <div
-                      role="dialog"
-                      aria-label={t("dash.after.trigger")}
-                      className="absolute right-0 z-30 mt-2 w-80 space-y-3 rounded-2xl border border-line bg-card p-3.5 shadow-xl"
-                    >
-                      <div className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-field p-0.5" role="tablist">
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={schedWhen === "end"}
-                          onClick={() => setSchedWhen("end")}
-                          className={`h-8 rounded-lg px-2 text-xs font-medium transition-colors ${
-                            schedWhen === "end" ? "bg-card text-ink shadow-xs" : "text-muted hover:text-ink"
-                          }`}
-                        >
-                          {t("dash.after.whenEnd")}
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={schedWhen === "time"}
-                          onClick={() => setSchedWhen("time")}
-                          className={`h-8 rounded-lg px-2 text-xs font-medium transition-colors ${
-                            schedWhen === "time" ? "bg-card text-ink shadow-xs" : "text-muted hover:text-ink"
-                          }`}
-                        >
-                          {t("dash.after.whenTime")}
-                        </button>
-                      </div>
-
-                      {canPoweroff && (
-                        <div className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-field p-0.5" role="group" aria-label={t("dash.after.actionLabel")}>
-                          <button
-                            type="button"
-                            onClick={() => setSchedAction("pause")}
-                            className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors ${
-                              schedAction === "pause" ? "bg-card text-ink shadow-xs" : "text-muted hover:text-ink"
-                            }`}
-                          >
-                            <Pause size={13} className="shrink-0" />
-                            {t("dash.after.actionPause")}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSchedAction("poweroff")}
-                            className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors ${
-                              schedAction === "poweroff" ? "bg-red-600 text-white shadow-xs" : "text-muted hover:text-ink"
-                            }`}
-                          >
-                            <Power size={13} className="shrink-0" />
-                            {t("dash.after.actionPoweroff")}
-                          </button>
-                        </div>
-                      )}
-
-                      {schedWhen === "time" && (
-                        <div className="space-y-2.5">
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-medium text-muted">{t("dash.after.timeLabel")}</span>
-                            <input
-                              type="time"
-                              aria-label={t("dash.after.timeLabel")}
-                              value={schedTime}
-                              onChange={(e) => setSchedTime(e.target.value)}
-                              className="h-9 flex-1 rounded-xl border border-line bg-field px-3 text-sm font-medium tabular-nums text-ink focus:border-violet-500 focus:bg-card focus:outline-none"
-                            />
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-field p-0.5" role="group" aria-label={t("dash.after.modeLabel")}>
-                            <button
-                              type="button"
-                              onClick={() => setSchedFinish(true)}
-                              className={`h-8 rounded-lg px-2 text-xs font-medium transition-colors ${
-                                schedFinish ? "bg-card text-ink shadow-xs" : "text-muted hover:text-ink"
-                              }`}
-                            >
-                              {t("dash.after.modeFinish")}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setSchedFinish(false)}
-                              className={`h-8 rounded-lg px-2 text-xs font-medium transition-colors ${
-                                !schedFinish ? "bg-card text-ink shadow-xs" : "text-muted hover:text-ink"
-                              }`}
-                            >
-                              {t("dash.after.modeExact")}
-                            </button>
-                          </div>
-
-                          {schedFinish && (
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted hover:text-ink">
-                                <input
-                                  type="checkbox"
-                                  checked={schedUseDeadline}
-                                  onChange={(e) => setSchedUseDeadline(e.target.checked)}
-                                  className="h-3.5 w-3.5 rounded border-line accent-violet-600"
-                                />
-                                {t("dash.after.hasDeadline")}
-                              </label>
-                              {schedUseDeadline && (
-                                <input
-                                  type="time"
-                                  aria-label={t("dash.after.deadlineLabel")}
-                                  value={schedDeadline}
-                                  onChange={(e) => setSchedDeadline(e.target.value)}
-                                  className="h-8 w-28 rounded-lg border border-line bg-field px-2 text-xs font-medium tabular-nums text-ink focus:border-violet-500 focus:bg-card focus:outline-none"
-                                />
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="space-y-2.5 border-t border-line pt-2.5">
-                        <p className="text-xs leading-relaxed text-muted">
-                          {t(`dash.after.${previewKey}`, { time: schedTime, deadline: schedDeadline })}
-                        </p>
-                        <div className="flex justify-end gap-2">
-                          {activePillLabel && (
-                            <Button variant="ghost" className="h-8 px-2.5 text-xs" onClick={() => void clearSchedule()}>
-                              {t("common.cancel")}
-                            </Button>
-                          )}
-                          <Button
-                            variant={effectiveSchedAction === "poweroff" ? "danger" : "primary"}
-                            className="h-8 px-3.5 text-xs"
-                            onClick={() => void applySchedule()}
-                          >
-                            {t("dash.after.apply")}
-                          </Button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           </div>
           {showJob && (
@@ -568,6 +317,11 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
             <span>{(state === "resting" || state === "capped") && why ? why : t(`dash.stateText.${state}`)}</span>
           </div>
         </div>
+
+        {(ov.after_current || (showJob && ["available", "resting"].includes(ov.availability.state))) && (
+          <AfterCurrent ov={ov} canPoweroff={canPoweroff} onChanged={onChanged} />
+        )}
+        <ScheduleStop plan={ov.scheduled_stop ?? null} canPoweroff={canPoweroff} onChanged={onChanged} />
 
         {otherActive && (
           <div className="border-t border-line px-6 py-4">

@@ -788,6 +788,11 @@ impl Entry {
             && self.view.manifest_path.is_some()
     }
 
+    /// Not transferring yet: another upload has the slot.
+    fn waiting(&self) -> bool {
+        self.view.state == LocalUploadState::Queued || self.observer.queued.load(Ordering::Relaxed)
+    }
+
     fn snapshot(&self) -> LocalUploadView {
         let mut v = self.view.clone();
         v.publication_retry_available = self.publication_pending();
@@ -913,8 +918,9 @@ impl LocalUploads {
             .map_err(|e| invalid(format!("could not save local upload queue: {e}")))
     }
 
-    /// Registers a callback invoked whenever an upload finishes (`Done` or
-    /// `Duplicate`) with the count of remaining active unpaused uploads.
+    /// Registers a callback invoked whenever an upload ends, with whether it
+    /// ended by itself (done, duplicate or failed; false = the user cancelled
+    /// it) and how many active uploads are left without pausing.
     pub fn set_on_finished(&self, cb: OnFinishedCallback) {
         *self.on_finished.lock().unwrap() = Some(cb);
     }
@@ -928,18 +934,37 @@ impl LocalUploads {
             .count()
     }
 
-    /// Pauses every queued or running upload that is not already paused.
-    pub fn pause_all_active(&self) -> usize {
+    /// The same without the ones still waiting for their turn.
+    pub fn running_unpaused_count(&self) -> usize {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .iter()
+            .filter(|e| e.active() && !e.view.paused && !e.waiting())
+            .count()
+    }
+
+    /// Pauses every queued or running upload that is not already paused, and
+    /// returns their ids.
+    pub fn pause_all_active(&self) -> Vec<String> {
+        self.pause_where(|_| true)
+    }
+
+    /// Pauses only the uploads still waiting for their turn.
+    pub fn pause_waiting(&self) -> Vec<String> {
+        self.pause_where(Entry::waiting)
+    }
+
+    fn pause_where(&self, which: impl Fn(&Entry) -> bool) -> Vec<String> {
         let mut entries = self.entries.lock().unwrap();
-        let mut changed = 0;
+        let mut changed = Vec::new();
         for e in entries.iter_mut() {
-            if e.active() && !e.view.paused {
+            if e.active() && !e.view.paused && which(e) {
                 e.view.paused = true;
-                let _ = e.pause.send(true);
-                changed += 1;
+                e.pause.send_replace(true);
+                changed.push(e.view.id.clone());
             }
         }
-        if changed > 0
+        if !changed.is_empty()
             && let Err(error) = self.persist_locked(&entries)
         {
             tracing::warn!(
@@ -1190,9 +1215,9 @@ impl LocalUploads {
                 }
             }
         }
-        let completed_ok = matches!(
+        let ended = matches!(
             entries[index].view.state,
-            LocalUploadState::Done | LocalUploadState::Duplicate
+            LocalUploadState::Done | LocalUploadState::Duplicate | LocalUploadState::Failed
         );
         // Keep only recent XML under one global byte budget.
         let mut cached = 0usize;
@@ -1240,10 +1265,9 @@ impl LocalUploads {
             .filter(|e| e.active() && !e.view.paused)
             .count();
         drop(entries);
-        if (completed_ok || remaining == 0)
-            && let Some(cb) = self.on_finished.lock().unwrap().clone()
-        {
-            cb(completed_ok, remaining);
+        let cb = self.on_finished.lock().unwrap().clone();
+        if ended && let Some(cb) = cb {
+            cb(true, remaining);
         }
     }
 
@@ -1310,10 +1334,9 @@ impl LocalUploads {
             .filter(|e| e.active() && !e.view.paused)
             .count();
         drop(entries);
-        if remaining == 0
-            && let Some(cb) = self.on_finished.lock().unwrap().clone()
-        {
-            cb(false, 0);
+        let cb = self.on_finished.lock().unwrap().clone();
+        if let Some(cb) = cb {
+            cb(false, remaining);
         }
         true
     }

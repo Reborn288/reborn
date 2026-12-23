@@ -1,9 +1,10 @@
 //! Local worker controls shared by the desktop and browser interfaces.
 
+use crate::after::{AfterNotice, AfterStop};
 use crate::config::{Paths, SourceKind, UsenetProfile};
 use crate::local_remote::RemoteListing;
 use crate::local_upload::{LocalJob, LocalPublicationStatus, LocalUploadView, LocalUploads};
-use crate::power::{AfterAction, AfterPlan, AfterScope, ScheduledStop, ScheduledStopMode};
+use crate::power::{AfterAction, AfterPlan, ScheduledStop};
 use crate::requests::{
     BulkOutcome, CatalogResults, NewReport, ReportOutcome, ReportPage, ReportQuery, RequestPage,
     RequestQuery, RequestsClient, RequestsMe, SeasonEpisode, SeasonEpisodes, TitleDetail,
@@ -25,161 +26,6 @@ use tokio_util::sync::CancellationToken;
 pub type Res<T> = Result<T, String>;
 
 const DEFAULT_COORDINATOR: Option<&str> = option_env!("REBORN_DEFAULT_COORDINATOR");
-const POWEROFF_COUNTDOWN_SECS: u64 = 30;
-
-type PoweroffFn = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
-
-#[derive(Default)]
-struct PoweroffSlot {
-    id: u64,
-    at: Option<i64>,
-    cancel: Option<CancellationToken>,
-}
-
-#[derive(Default)]
-struct ScheduledStopSlot {
-    plan: Option<ScheduledStop>,
-    cancel: Option<CancellationToken>,
-    armed_by_schedule: bool,
-}
-
-#[derive(Default)]
-struct AfterInner {
-    collab_gen: u64,
-    upload_gen: u64,
-    next_poweroff_id: u64,
-    after_current: Option<AfterAction>,
-    upload_after: Option<AfterPlan>,
-    scheduled_stop: ScheduledStopSlot,
-    poweroff: PoweroffSlot,
-}
-
-struct AfterState {
-    can_poweroff: bool,
-    inner: std::sync::Mutex<AfterInner>,
-    worker_drain: Arc<AtomicBool>,
-    poweroff_active: Arc<AtomicBool>,
-    poweroff_delay: std::sync::Mutex<Duration>,
-    poweroff_fn: std::sync::Mutex<PoweroffFn>,
-}
-
-impl AfterState {
-    fn new(can_poweroff: bool) -> Self {
-        Self {
-            can_poweroff,
-            inner: std::sync::Mutex::new(AfterInner::default()),
-            worker_drain: Arc::new(AtomicBool::new(false)),
-            poweroff_active: Arc::new(AtomicBool::new(false)),
-            poweroff_delay: std::sync::Mutex::new(Duration::from_secs(POWEROFF_COUNTDOWN_SECS)),
-            poweroff_fn: std::sync::Mutex::new(Arc::new(crate::power::poweroff_host)),
-        }
-    }
-
-    fn cancel_scheduled_stop(&self) {
-        let mut g = self.inner.lock().unwrap();
-        if let Some(tok) = g.scheduled_stop.cancel.take() {
-            tok.cancel();
-        }
-        g.scheduled_stop.plan = None;
-        if std::mem::take(&mut g.scheduled_stop.armed_by_schedule) {
-            g.collab_gen += 1;
-            g.upload_gen += 1;
-            g.after_current = None;
-            g.upload_after = None;
-            self.worker_drain.store(false, Ordering::Release);
-        }
-    }
-
-    fn finish_scheduled_stop_locked(g: &mut AfterInner) {
-        if let Some(tok) = g.scheduled_stop.cancel.take() {
-            tok.cancel();
-        }
-        g.scheduled_stop.plan = None;
-        g.scheduled_stop.armed_by_schedule = false;
-    }
-
-    fn cancel_countdown(&self) {
-        let mut g = self.inner.lock().unwrap();
-        if let Some(tok) = g.poweroff.cancel.take() {
-            tok.cancel();
-        }
-        g.poweroff.id = 0;
-        g.poweroff.at = None;
-        self.poweroff_active.store(false, Ordering::Release);
-    }
-
-    fn cancel_all(&self) {
-        let mut g = self.inner.lock().unwrap();
-        g.collab_gen += 1;
-        g.upload_gen += 1;
-        g.after_current = None;
-        g.upload_after = None;
-        self.worker_drain.store(false, Ordering::Release);
-        if let Some(tok) = g.scheduled_stop.cancel.take() {
-            tok.cancel();
-        }
-        g.scheduled_stop.plan = None;
-        g.scheduled_stop.armed_by_schedule = false;
-        if let Some(tok) = g.poweroff.cancel.take() {
-            tok.cancel();
-        }
-        g.poweroff.id = 0;
-        g.poweroff.at = None;
-        self.poweroff_active.store(false, Ordering::Release);
-    }
-
-    fn schedule_poweroff_locked(
-        self: &Arc<Self>,
-        g: &mut AfterInner,
-        local_uploads: Arc<LocalUploads>,
-        updater_stop: CancellationToken,
-    ) {
-        if !self.can_poweroff {
-            return;
-        }
-        let delay = *self.poweroff_delay.lock().unwrap();
-        let target_ts = jiff::Timestamp::now().as_second() + delay.as_secs().max(1) as i64;
-        let cancel = CancellationToken::new();
-        g.next_poweroff_id += 1;
-        let my_id = g.next_poweroff_id;
-        if let Some(prev) = g.poweroff.cancel.take() {
-            prev.cancel();
-        }
-        g.poweroff.id = my_id;
-        g.poweroff.at = Some(target_ts);
-        g.poweroff.cancel = Some(cancel.clone());
-        self.poweroff_active.store(true, Ordering::Release);
-
-        let state = Arc::clone(self);
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = cancel.cancelled() => return,
-                _ = tokio::time::sleep(delay) => {}
-            }
-            {
-                let mut g = state.inner.lock().unwrap();
-                if cancel.is_cancelled() || g.poweroff.id != my_id {
-                    return;
-                }
-                g.poweroff.id = 0;
-                g.poweroff.at = None;
-                g.poweroff.cancel = None;
-                state.poweroff_active.store(false, Ordering::Release);
-            }
-            local_uploads.pause_all_active();
-            let poweroff = state.poweroff_fn.lock().unwrap().clone();
-            match poweroff() {
-                Ok(()) => {
-                    local_uploads.preserve_for_restart();
-                    updater_stop.cancel();
-                }
-                Err(e) => {
-                    tracing::error!(error = %reborn_core::redact(&e), "host poweroff failed");
-                }
-            }
-        });
-    }
-}
 
 pub struct LocalService {
     paths: Paths,
@@ -194,7 +40,7 @@ pub struct LocalService {
     updater: Arc<reborn_updater::Updater>,
     updater_stop: CancellationToken,
     local_uploads: Arc<LocalUploads>,
-    after: Arc<AfterState>,
+    after: Arc<AfterStop>,
 }
 
 #[derive(Default)]
@@ -337,86 +183,18 @@ impl LocalService {
         let paths = ctx.paths.clone();
         let ctx_lock = Arc::new(RwLock::new(Arc::new(ctx)));
         let worker_observer: Arc<Mutex<Option<Arc<RunObserver>>>> = Arc::default();
-        let updater_stop = CancellationToken::new();
-        let after = Arc::new(AfterState::new(can_poweroff));
-
-        {
-            let after_cb = Arc::clone(&after);
-            let uploads_weak = Arc::downgrade(&local_uploads);
-            let ctx_cb = Arc::clone(&ctx_lock);
-            let obs_cb = Arc::clone(&worker_observer);
-            let upd_stop = updater_stop.clone();
-            local_uploads.set_on_finished(Arc::new(move |completed_ok, remaining| {
-                if !completed_ok {
-                    if remaining == 0 {
-                        let mut g = after_cb.inner.lock().unwrap();
-                        if g.upload_after.is_some() {
-                            g.upload_after = None;
-                            g.upload_gen += 1;
-                        }
-                    }
-                    return;
-                }
-                let Some(uploads_cb) = uploads_weak.upgrade() else {
-                    return;
-                };
-                let (plan, upload_gen) = {
-                    let mut g = after_cb.inner.lock().unwrap();
-                    let plan = match g.upload_after {
-                        Some(p) if p.scope == AfterScope::Current || remaining == 0 => {
-                            g.upload_after.take()
-                        }
-                        _ => None,
-                    };
-                    (plan, g.upload_gen)
-                };
-                let Some(plan) = plan else { return };
-                if remaining > 0 {
-                    uploads_cb.pause_all_active();
-                }
-                if plan.action == AfterAction::Poweroff {
-                    let ctx_pause = Arc::clone(&ctx_cb);
-                    let obs_check = Arc::clone(&obs_cb);
-                    let after_pow = Arc::clone(&after_cb);
-                    let uploads_pow = Arc::clone(&uploads_cb);
-                    let upd_pow = upd_stop.clone();
-                    tokio::spawn(async move {
-                        let ctx = ctx_pause.read().await.clone();
-                        let collab_running = obs_check.lock().await.is_some()
-                            && ctx.availability().await.is_available();
-                        if collab_running {
-                            let mut g = after_pow.inner.lock().unwrap();
-                            if g.upload_gen != upload_gen {
-                                return;
-                            }
-                            g.after_current = Some(AfterAction::Poweroff);
-                            after_pow.worker_drain.store(true, Ordering::Release);
-                            return;
-                        }
-                        let mut s = ctx.scheduler.lock().await;
-                        let should_pause = {
-                            let mut g = after_pow.inner.lock().unwrap();
-                            if g.upload_gen != upload_gen {
-                                false
-                            } else {
-                                AfterState::finish_scheduled_stop_locked(&mut g);
-                                after_pow.schedule_poweroff_locked(&mut g, uploads_pow, upd_pow);
-                                true
-                            }
-                        };
-                        if should_pause {
-                            s.set_manual_pause(true);
-                            let _ = s.save(&ctx.paths.counters_file());
-                        }
-                    });
-                } else {
-                    let mut g = after_cb.inner.lock().unwrap();
-                    if g.upload_gen == upload_gen && g.after_current.is_none() {
-                        AfterState::finish_scheduled_stop_locked(&mut g);
-                    }
-                }
-            }));
-        }
+        let worker_loop_running = Arc::new(AtomicBool::new(false));
+        // Next to the queue, and like it one per kind of client.
+        let stop_file = |name: &str| paths.data_dir.join(queue.replace("local_uploads", name));
+        let after = AfterStop::new(
+            can_poweroff,
+            Arc::clone(&ctx_lock),
+            Arc::clone(&worker_observer),
+            Arc::clone(&worker_loop_running),
+            Arc::clone(&local_uploads),
+            stop_file("scheduled_stop"),
+            stop_file("paused_by_poweroff"),
+        );
 
         Ok(Self {
             paths,
@@ -426,10 +204,10 @@ impl LocalService {
             operations: Mutex::default(),
             worker_observer,
             worker_error: Arc::default(),
-            worker_loop_running: Arc::new(AtomicBool::new(false)),
+            worker_loop_running,
             worker_parked: Arc::new(AtomicBool::new(false)),
             updater,
-            updater_stop,
+            updater_stop: CancellationToken::new(),
             local_uploads,
             after,
         })
@@ -441,8 +219,7 @@ impl LocalService {
         delay: Duration,
         hook: impl Fn() -> Result<(), String> + Send + Sync + 'static,
     ) {
-        *self.after.poweroff_delay.lock().unwrap() = delay;
-        *self.after.poweroff_fn.lock().unwrap() = Arc::new(hook);
+        self.after.set_hook(delay, Arc::new(hook));
     }
 
     pub fn secrets(&self) -> Arc<LayeredStore> {
@@ -463,18 +240,20 @@ impl LocalService {
             let loop_running = Arc::clone(&self.worker_loop_running);
             let parked = Arc::clone(&self.worker_parked);
             let local_uploads = Arc::clone(&self.local_uploads);
-            let poweroff_active = Arc::clone(&self.after.poweroff_active);
+            let after = Arc::clone(&self.after);
             // Restart only when neither the coordinator jobs nor the uploads
-            // of «Subir» have work in progress, so nobody loses progress.
+            // of «Subir» have work in progress, so nobody loses progress, nor
+            // a stop about to happen.
             self.updater.spawn_auto_loop(
                 move || {
                     (!loop_running.load(Ordering::Acquire) || parked.load(Ordering::Acquire))
                         && local_uploads.is_idle()
-                        && !poweroff_active.load(Ordering::Acquire)
+                        && !after.blocks_restart()
                 },
                 self.updater_stop.clone(),
             );
         }
+        self.after.restore().await;
         let ctx = self.ctx.read().await.clone();
         // Local uploads do not depend on coordinator readiness or its pull loop.
         self.local_uploads.resume_pending(ctx.clone());
@@ -487,8 +266,7 @@ impl LocalService {
     pub async fn shutdown(&self) {
         let mut lifecycle = self.operations.lock().await;
         lifecycle.closed = true;
-        self.after.cancel_scheduled_stop();
-        self.after.cancel_countdown();
+        self.after.close();
         self.local_uploads.preserve_for_restart();
         let _ = self
             .local_uploads
@@ -505,6 +283,7 @@ impl LocalService {
         if lifecycle.closed {
             return Err("worker service is shutting down".into());
         }
+        self.after.new_work().await;
         let ctx = self.ctx.read().await.clone();
         // Joined uploads are shared with the coordinator: never anonymously.
         let settings = &ctx.config.coordinator;
@@ -997,7 +776,10 @@ impl LocalService {
         self.local_uploads.nzb(id)
     }
 
-    pub fn local_upload_pause(&self, id: &str, paused: bool) -> bool {
+    pub async fn local_upload_pause(&self, id: &str, paused: bool) -> bool {
+        if !paused {
+            self.after.new_work().await;
+        }
         self.local_uploads.set_paused(id, paused)
     }
 
@@ -1049,64 +831,19 @@ impl LocalService {
         let loop_running = Arc::clone(&self.worker_loop_running);
         let parked = Arc::clone(&self.worker_parked);
         let task_stop = stop.clone();
-        let after_cb = Arc::clone(&self.after);
-        let ctx_cb = Arc::clone(&self.ctx);
-        let uploads_cb = Arc::clone(&self.local_uploads);
-        let upd_stop = self.updater_stop.clone();
+        let after = Arc::clone(&self.after);
         let on_drained = Arc::new(move || {
-            let after_cb = Arc::clone(&after_cb);
-            let ctx_cb = Arc::clone(&ctx_cb);
-            let uploads_cb = Arc::clone(&uploads_cb);
-            let upd_stop = upd_stop.clone();
-            Box::pin(async move {
-                let (action, collab_gen) = {
-                    let mut g = after_cb.inner.lock().unwrap();
-                    let action = g.after_current.take();
-                    after_cb.worker_drain.store(false, Ordering::Release);
-                    (action, g.collab_gen)
-                };
-                let Some(action) = action else { return };
-                let ctx = ctx_cb.read().await.clone();
-                let mut s = ctx.scheduler.lock().await;
-                if after_cb.inner.lock().unwrap().collab_gen != collab_gen {
-                    return;
-                }
-                s.set_manual_pause(true);
-                let _ = s.save(&ctx.paths.counters_file());
-                drop(s);
-                if action == AfterAction::Poweroff {
-                    {
-                        let mut g = after_cb.inner.lock().unwrap();
-                        if g.collab_gen != collab_gen {
-                            return;
-                        }
-                        let scope = g.upload_after.map(|p| p.scope).unwrap_or(AfterScope::Queue);
-                        g.upload_after = Some(AfterPlan {
-                            action: AfterAction::Poweroff,
-                            scope,
-                        });
-                    }
-                    if uploads_cb.active_unpaused_count() == 0 {
-                        let mut g = after_cb.inner.lock().unwrap();
-                        if g.collab_gen == collab_gen && g.upload_after.is_some() {
-                            g.upload_after = None;
-                            AfterState::finish_scheduled_stop_locked(&mut g);
-                            after_cb.schedule_poweroff_locked(&mut g, uploads_cb, upd_stop);
-                        }
-                    }
-                } else {
-                    let mut g = after_cb.inner.lock().unwrap();
-                    if g.collab_gen == collab_gen && g.upload_after.is_none() {
-                        AfterState::finish_scheduled_stop_locked(&mut g);
-                    }
-                }
-            }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+            let after = Arc::clone(&after);
+            Box::pin(async move { after.collaborate_drained().await })
+                as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
         });
+        let after = Arc::clone(&self.after);
+        let ended_stop = stop.clone();
         let updates = coordinated::UpdateHooks {
             ready: Some(self.updater.update_ready_flag()),
             parked: Some(Arc::clone(&parked)),
             wake: Some(self.updater.wake_handle()),
-            drain: Some(Arc::clone(&self.after.worker_drain)),
+            drain: Some(Arc::clone(&self.after.drain)),
             on_drained: Some(on_drained),
             max_jobs: None,
         };
@@ -1133,6 +870,12 @@ impl LocalService {
             *obs.lock().await = None;
             if let Err(e) = result {
                 *werr.lock().await = Some(err(e));
+                // Nothing more will be uploaded: the stop chosen for the end
+                // of this upload still has to happen.
+                if !ended_stop.is_cancelled() {
+                    drop(_guard);
+                    after.collaborate_drained().await;
+                }
             }
         });
         lifecycle.worker = Some(RunningWorker { stop, task, client });
@@ -1248,15 +991,7 @@ impl LocalService {
                 }
             });
         }
-        let (after_current, upload_after, scheduled_stop, poweroff_at) = {
-            let g = self.after.inner.lock().unwrap();
-            (
-                g.after_current,
-                g.upload_after,
-                g.scheduled_stop.plan,
-                g.poweroff.at,
-            )
-        };
+        let after = self.after.view();
         Ok(Overview {
             alldebrid_configured: ready.alldebrid,
             account_suspended: ctx.account_suspended(),
@@ -1334,10 +1069,12 @@ impl LocalService {
             status,
             app_version: crate::status::APP_VERSION,
             can_poweroff: self.after.can_poweroff,
-            after_current,
-            upload_after,
-            scheduled_stop,
-            poweroff_at,
+            after_current: after.after_current,
+            upload_after: after.upload_after,
+            scheduled_stop: after.scheduled_stop,
+            stopping: after.stopping,
+            poweroff_at: after.poweroff_at,
+            after_notice: after.notice,
         })
     }
 
@@ -1485,18 +1222,7 @@ impl LocalService {
     }
 
     pub async fn set_manual_pause(&self, paused: bool) -> Res<()> {
-        if paused {
-            let mut g = self.after.inner.lock().unwrap();
-            g.collab_gen += 1;
-            g.after_current = None;
-            self.after.worker_drain.store(false, Ordering::Release);
-            if let Some(tok) = g.poweroff.cancel.take() {
-                tok.cancel();
-            }
-            g.poweroff.id = 0;
-            g.poweroff.at = None;
-            self.after.poweroff_active.store(false, Ordering::Release);
-        }
+        self.after.user_paused_or_resumed();
         let ctx = self.ctx.read().await.clone();
         let mut s = ctx.scheduler.lock().await;
         s.set_manual_pause(paused);
@@ -1506,222 +1232,43 @@ impl LocalService {
         s.save(&ctx.paths.counters_file()).map_err(err)
     }
 
+    /// A job of «Colaborar» is in progress.
+    pub async fn uploading_for_coordinator(&self) -> bool {
+        self.worker_observer.lock().await.is_some()
+    }
+
+    /// Pauses or powers off once the upload of «Colaborar» in progress ends.
     pub async fn set_after_current(&self, action: Option<AfterAction>) -> Res<()> {
-        if action == Some(AfterAction::Poweroff) && !self.after.can_poweroff {
-            return Err("host poweroff is disabled on this client".into());
-        }
-        let mut g = self.after.inner.lock().unwrap();
-        if action.is_none() {
-            g.collab_gen += 1;
-            if g.scheduled_stop.armed_by_schedule {
-                if let Some(cancel) = g.scheduled_stop.cancel.take() {
-                    cancel.cancel();
-                }
-                g.scheduled_stop.plan = None;
-                g.scheduled_stop.armed_by_schedule = false;
-                g.upload_gen += 1;
-                g.upload_after = None;
-            }
-        }
-        g.after_current = action;
-        self.after
-            .worker_drain
-            .store(action.is_some(), Ordering::Release);
-        Ok(())
+        self.after.set_after_current(action).await
     }
 
+    /// The same for the uploads of «Subir».
     pub async fn set_upload_after(&self, plan: Option<AfterPlan>) -> Res<()> {
-        if plan.is_some_and(|p| p.action == AfterAction::Poweroff) && !self.after.can_poweroff {
-            return Err("host poweroff is disabled on this client".into());
-        }
-        let mut g = self.after.inner.lock().unwrap();
-        if plan.is_none() {
-            g.upload_gen += 1;
-            if g.scheduled_stop.armed_by_schedule {
-                if let Some(cancel) = g.scheduled_stop.cancel.take() {
-                    cancel.cancel();
-                }
-                g.scheduled_stop.plan = None;
-                g.scheduled_stop.armed_by_schedule = false;
-                g.collab_gen += 1;
-                g.after_current = None;
-                self.after.worker_drain.store(false, Ordering::Release);
-            }
-        }
-        g.upload_after = plan;
-        Ok(())
+        self.after.set_upload_after(plan).await
     }
 
+    /// Pauses or powers off at a given time (saved: it survives a restart).
     pub async fn set_scheduled_stop(&self, stop: Option<ScheduledStop>) -> Res<()> {
-        if let Some(plan) = stop {
-            if plan.action == AfterAction::Poweroff && !self.after.can_poweroff {
-                return Err("host poweroff is disabled on this client".into());
-            }
-            if let ScheduledStopMode::Window { deadline_at } = plan.mode
-                && deadline_at <= plan.at
-            {
-                return Err("deadline must be later than the scheduled start time".into());
-            }
-        }
-        self.after.cancel_scheduled_stop();
-        let Some(plan) = stop else {
-            return Ok(());
-        };
-        let cancel = CancellationToken::new();
-        {
-            let mut g = self.after.inner.lock().unwrap();
-            g.scheduled_stop.plan = Some(plan);
-            g.scheduled_stop.cancel = Some(cancel.clone());
-            g.scheduled_stop.armed_by_schedule = false;
-        }
-        let after = Arc::clone(&self.after);
-        let ctx_lock = Arc::clone(&self.ctx);
-        let uploads = Arc::clone(&self.local_uploads);
-        let observer = Arc::clone(&self.worker_observer);
-        let updater_stop = self.updater_stop.clone();
-        tokio::spawn(async move {
-            let wait_until = |target_ts: i64| -> Duration {
-                let now = jiff::Timestamp::now().as_second();
-                Duration::from_secs((target_ts - now).max(0) as u64)
-            };
-            let initial_wait = wait_until(plan.at);
-            if !initial_wait.is_zero() {
-                tokio::select! {
-                    _ = cancel.cancelled() => return,
-                    _ = tokio::time::sleep(initial_wait) => {}
-                }
-            }
-            if cancel.is_cancelled() {
-                return;
-            }
-            let execute_hard = |action: AfterAction| {
-                let after = Arc::clone(&after);
-                let ctx_lock = Arc::clone(&ctx_lock);
-                let uploads = Arc::clone(&uploads);
-                let updater_stop = updater_stop.clone();
-                let cancel = cancel.clone();
-                async move {
-                    let ctx = ctx_lock.read().await.clone();
-                    let mut s = ctx.scheduler.lock().await;
-                    let committed = {
-                        let mut g = after.inner.lock().unwrap();
-                        if cancel.is_cancelled() {
-                            false
-                        } else {
-                            g.collab_gen += 1;
-                            g.upload_gen += 1;
-                            g.after_current = None;
-                            g.upload_after = None;
-                            after.worker_drain.store(false, Ordering::Release);
-                            AfterState::finish_scheduled_stop_locked(&mut g);
-                            if action == AfterAction::Poweroff {
-                                after.schedule_poweroff_locked(
-                                    &mut g,
-                                    Arc::clone(&uploads),
-                                    updater_stop,
-                                );
-                            }
-                            true
-                        }
-                    };
-                    if committed {
-                        s.set_manual_pause(true);
-                        let _ = s.save(&ctx.paths.counters_file());
-                        drop(s);
-                        uploads.pause_all_active();
-                    }
-                }
-            };
-            if matches!(plan.mode, ScheduledStopMode::Exact) {
-                execute_hard(plan.action).await;
-                return;
-            }
-            {
-                let mut g = after.inner.lock().unwrap();
-                if cancel.is_cancelled() {
-                    return;
-                }
-                g.scheduled_stop.armed_by_schedule = true;
-                g.after_current = Some(plan.action);
-                after.worker_drain.store(true, Ordering::Release);
-                g.upload_after = Some(AfterPlan {
-                    action: plan.action,
-                    scope: AfterScope::Current,
-                });
-            }
+        self.after.set_scheduled_stop(stop).await
+    }
 
-            let ctx = ctx_lock.read().await.clone();
-            let now = jiff::Timestamp::now();
-            let (avail_collab, avail_local) = {
-                let mut s = ctx.scheduler.lock().await;
-                (
-                    s.availability(now).is_available(),
-                    s.availability_ignoring_pause(now).is_available(),
-                )
-            };
-            let collab_active = avail_collab && observer.lock().await.is_some();
-            let local_active = avail_local && uploads.active_unpaused_count() > 0;
-            {
-                let mut g = after.inner.lock().unwrap();
-                if cancel.is_cancelled() {
-                    return;
-                }
-                if !collab_active {
-                    g.after_current = None;
-                    after.worker_drain.store(false, Ordering::Release);
-                }
-                if !local_active {
-                    g.upload_after = None;
-                }
-            }
-            if !collab_active && !local_active {
-                if !cancel.is_cancelled() && !after.poweroff_active.load(Ordering::Acquire) {
-                    execute_hard(plan.action).await;
-                }
-                return;
-            }
-            match plan.mode {
-                ScheduledStopMode::FinishCurrent => {
-                    let mut g = after.inner.lock().unwrap();
-                    if !cancel.is_cancelled() {
-                        g.scheduled_stop.cancel = None;
-                        g.scheduled_stop.plan = None;
-                    }
-                }
-                ScheduledStopMode::Window { deadline_at } => {
-                    let rem = wait_until(deadline_at);
-                    if !rem.is_zero() {
-                        tokio::select! {
-                            _ = cancel.cancelled() => return,
-                            _ = tokio::time::sleep(rem) => {}
-                        }
-                    }
-                    if cancel.is_cancelled() {
-                        return;
-                    }
-                    execute_hard(plan.action).await;
-                }
-                ScheduledStopMode::Exact => unreachable!(),
-            }
-        });
+    /// Cancels the stop under way and resumes what it had paused.
+    pub async fn cancel_poweroff(&self) -> Res<()> {
+        self.after.cancel_stop().await;
         Ok(())
     }
 
-    pub async fn cancel_poweroff(&self) -> Res<()> {
-        self.after.cancel_all();
-        Ok(())
+    /// When the computer powers off, while the countdown runs.
+    pub fn poweroff_at(&self) -> Option<i64> {
+        self.after.view().poweroff_at
     }
 
     pub async fn poweroff_now(&self) -> Res<()> {
-        if !self.after.can_poweroff {
-            return Err("host poweroff is disabled on this client".into());
-        }
-        self.after.cancel_all();
-        let _ = self.set_manual_pause(true).await;
-        self.local_uploads.pause_all_active();
-        let poweroff = self.after.poweroff_fn.lock().unwrap().clone();
-        poweroff()?;
-        self.shutdown().await;
+        self.after.poweroff_now().await
+    }
+
+    pub async fn dismiss_after_notice(&self) -> Res<()> {
+        self.after.dismiss_notice();
         Ok(())
     }
 
@@ -1901,7 +1448,10 @@ pub struct Overview {
     after_current: Option<AfterAction>,
     upload_after: Option<AfterPlan>,
     scheduled_stop: Option<ScheduledStop>,
+    /// The time to stop has come: waiting for what is being uploaded.
+    stopping: Option<AfterAction>,
     poweroff_at: Option<i64>,
+    after_notice: Option<AfterNotice>,
 }
 
 #[derive(Serialize)]

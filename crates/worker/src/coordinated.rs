@@ -725,12 +725,27 @@ impl Default for LoopTiming {
     }
 }
 
+/// [`sleep_or_stop`] while there is nothing to do; ends early when asked to
+/// drain.
+async fn idle_sleep(d: Duration, stop: &CancellationToken, updates: &UpdateHooks) {
+    let until = tokio::time::Instant::now() + d;
+    while !updates.is_draining() {
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() || sleep_or_stop(left.min(Duration::from_millis(500)), stop).await {
+            return;
+        }
+    }
+}
+
 async fn sleep_or_stop(d: Duration, stop: &CancellationToken) -> bool {
     tokio::select! {
         _ = tokio::time::sleep(d) => false,
         _ = stop.cancelled() => true,
     }
 }
+
+type OnDrainedHook =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
 /// Coordination hooks between the worker pull loop and the background
 /// auto-updater:
@@ -741,9 +756,6 @@ async fn sleep_or_stop(d: Duration, stop: &CancellationToken) -> bool {
 ///   restarts mid-claim or before a finished NZB is reported.
 /// - `wake`: notified when the coordinator advertises a newly seen newer or
 ///   required version.
-type OnDrainedHook =
-    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
-
 #[derive(Clone, Default)]
 pub struct UpdateHooks {
     pub ready: Option<Arc<AtomicBool>>,
@@ -765,10 +777,13 @@ impl UpdateHooks {
             .is_some_and(|flag| flag.load(Ordering::Acquire))
     }
 
+    /// Asked to drain, with someone to tell when done.
     fn is_draining(&self) -> bool {
-        self.drain
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        self.on_drained.is_some()
+            && self
+                .drain
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
     }
 
     async fn notify_drained(&self) {
@@ -875,6 +890,8 @@ struct Prefetched {
 /// One job that has handed off the foreground and still owns its assignment.
 struct Tail {
     task: tokio::task::JoinHandle<Result<bool, WorkerError>>,
+    /// The upload ended; only its result is still being delivered.
+    uploaded: CancellationToken,
     finished: CancellationToken,
     observer: Arc<RunObserver>,
 }
@@ -886,15 +903,20 @@ impl Tail {
     ) -> Self {
         let finished = CancellationToken::new();
         let signal_done = finished.clone().drop_guard();
+        let uploaded = CancellationToken::new();
+        let signal_uploaded = uploaded.clone().drop_guard();
         let task = tokio::spawn(async move {
             let _signal_done = signal_done;
-            Ok(match run.await? {
+            let outcome = run.await;
+            drop(signal_uploaded);
+            Ok(match outcome? {
                 Some(delivered) => delivered.await.is_ok(),
                 None => false,
             })
         });
         Self {
             task,
+            uploaded,
             finished,
             observer: Arc::clone(observer),
         }
@@ -909,6 +931,34 @@ async fn drain_tail(tail: &mut Option<Tail>) -> Result<bool, WorkerError> {
     let result = (&mut t.task).await;
     tail.take();
     result.map_err(|e| WorkerError::Other(format!("job tail failed: {e}")))?
+}
+
+/// Waits for everything in progress to end and be delivered. An unreachable
+/// coordinator holds this back only for [`DELIVERY_LIMIT`]: the user is
+/// waiting for the pause or the power-off.
+async fn drain_all(
+    client: &Arc<CoordinatorClient>,
+    prefetched: &mut Option<Prefetched>,
+    tail: &mut Option<Tail>,
+    completions: &Completions,
+    current: &Option<Arc<tokio::sync::Mutex<Option<Arc<RunObserver>>>>>,
+) -> Result<bool, WorkerError> {
+    release_prefetched(client, prefetched).await;
+    if let Some(t) = tail.as_ref() {
+        // Still uploading: it counts as the job in progress until it ends.
+        if let Some(c) = current {
+            *c.lock().await = Some(Arc::clone(&t.observer));
+        }
+        t.uploaded.cancelled().await;
+        if let Some(c) = current {
+            *c.lock().await = None;
+        }
+    }
+    let result = tokio::time::timeout(DELIVERY_LIMIT, drain_tail(tail))
+        .await
+        .unwrap_or(Ok(false));
+    completions.wait_idle(Some(DELIVERY_LIMIT)).await;
+    result
 }
 
 /// Hands a prepared-but-unstarted assignment back to the queue (the worker
@@ -1011,6 +1061,9 @@ async fn checked_fail_request(
     req
 }
 
+/// How long a requested pause or power-off waits for the coordinator to take a
+/// finished upload's result.
+const DELIVERY_LIMIT: Duration = Duration::from_secs(2 * 60);
 /// How long a resolved link may sit unused before it must be resolved again
 /// (AllDebrid unlocks expire).
 const MAX_PREFETCH_AGE: Duration = Duration::from_secs(10 * 60);
@@ -1042,6 +1095,15 @@ async fn run_inner(
                 .status(proto::WorkerStatus::Paused, Some("worker stopped".into()))
                 .await;
             return Ok(LoopExit::Stopped);
+        }
+        if updates.is_draining() {
+            // Asked to stop with nothing in progress: do not claim another.
+            let result =
+                drain_all(&client, prefetched, &mut prev_tail, &completions, &current).await;
+            ctx.nntp_pool.close_all().await;
+            updates.notify_drained().await;
+            result?;
+            continue;
         }
         if updates.is_ready() {
             // A verified update is staged: park safely without claiming
@@ -1075,7 +1137,7 @@ async fn run_inner(
                 )
                 .await;
             let _parked = ParkGuard::enter(&updates.parked);
-            sleep_or_stop(timing.idle_poll, &stop).await;
+            idle_sleep(timing.idle_poll, &stop, &updates).await;
             continue;
         }
         if !can_upload {
@@ -1087,7 +1149,7 @@ async fn run_inner(
                 )
                 .await;
             let _parked = ParkGuard::enter(&updates.parked);
-            sleep_or_stop(timing.idle_poll, &stop).await;
+            idle_sleep(timing.idle_poll, &stop, &updates).await;
             continue;
         }
         let avail = ctx.availability().await;
@@ -1104,7 +1166,7 @@ async fn run_inner(
             tail_result?;
             let _ = client.status(status_of(&avail), None).await;
             let _parked = ParkGuard::enter(&updates.parked);
-            sleep_or_stop(timing.idle_poll, &stop).await;
+            idle_sleep(timing.idle_poll, &stop, &updates).await;
             continue;
         }
         // A prefetched assignment (claimed with `prefetch: true` and already
@@ -1157,6 +1219,7 @@ async fn run_inner(
                 &mut prev_tail,
                 &completions,
                 &updates,
+                &current,
                 jobs_run,
             )
             .await?
@@ -1207,7 +1270,7 @@ async fn run_inner(
                     true,
                 );
                 let _parked = ParkGuard::enter(&updates.parked);
-                sleep_or_stop(timing.idle_poll, &stop).await;
+                idle_sleep(timing.idle_poll, &stop, &updates).await;
                 continue;
             }
         };
@@ -1239,7 +1302,7 @@ async fn run_inner(
             let wait = Duration::from_secs(claim.retry_after_secs)
                 .clamp(timing.idle_poll, timing.max_idle_poll);
             let _parked = ParkGuard::enter(&updates.parked);
-            sleep_or_stop(wait, &stop).await;
+            idle_sleep(wait, &stop, &updates).await;
             continue;
         };
         tracing::info!(job = %a.job_id, attempt = a.attempt, "assignment received");
@@ -1269,6 +1332,7 @@ async fn run_inner(
             &mut prev_tail,
             &completions,
             &updates,
+            &current,
             jobs_run,
         )
         .await?
@@ -1280,6 +1344,7 @@ async fn run_inner(
 
 /// Drains pending tail/completions after a job when `--max-jobs` or a user
 /// drain request is active. Returns `true` when the loop should exit cleanly.
+#[allow(clippy::too_many_arguments)]
 async fn maybe_drain_after_job(
     ctx: &Arc<WorkerContext>,
     client: &Arc<CoordinatorClient>,
@@ -1287,6 +1352,7 @@ async fn maybe_drain_after_job(
     prev_tail: &mut Option<Tail>,
     completions: &Arc<Completions>,
     updates: &UpdateHooks,
+    current: &Option<Arc<tokio::sync::Mutex<Option<Arc<RunObserver>>>>>,
     jobs_run: u64,
 ) -> Result<bool, WorkerError> {
     let hit_max = updates.max_jobs.is_some_and(|limit| jobs_run >= limit);
@@ -1294,14 +1360,12 @@ async fn maybe_drain_after_job(
     if !hit_max && !draining {
         return Ok(false);
     }
-    release_prefetched(client, prefetched).await;
-    let tail_result = drain_tail(prev_tail).await;
-    completions.wait_idle(None).await;
+    let result = drain_all(client, prefetched, prev_tail, completions, current).await;
     ctx.nntp_pool.close_all().await;
-    tail_result?;
     if draining {
         updates.notify_drained().await;
     }
+    result?;
     if hit_max {
         let _ = client
             .status(proto::WorkerStatus::Paused, Some("max jobs reached".into()))

@@ -416,7 +416,7 @@ pub async fn list(app: &LocalService) -> Res<Vec<LocalUploadView>> {
 
 /// Pauses or resumes one «Subir» upload (its own pause, not «Colaborar»'s).
 pub async fn pause(app: &LocalService, id: String, paused: bool) -> Res<bool> {
-    Ok(app.local_upload_pause(&id, paused))
+    Ok(app.local_upload_pause(&id, paused).await)
 }
 
 pub async fn cancel(app: &LocalService, id: String) -> Res<bool> {

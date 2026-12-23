@@ -304,6 +304,9 @@ async fn command(
         }
         "cancel_poweroff" => call::<Empty, _, _, _>(args, |_| service.cancel_poweroff()).await,
         "poweroff_now" => call::<Empty, _, _, _>(args, |_| service.poweroff_now()).await,
+        "dismiss_after_notice" => {
+            call::<Empty, _, _, _>(args, |_| service.dismiss_after_notice()).await
+        }
         "reset_upload_cap" => call::<Empty, _, _, _>(args, |_| service.reset_upload_cap()).await,
         "coordinator_join" => {
             call::<Join, _, _, _>(args, |a| {

@@ -51,14 +51,14 @@ pub struct ScheduledStop {
 }
 
 /// Requests an immediate, clean OS shutdown without requiring root on standard
-/// desktop sessions.
+/// desktop sessions. Programs with unsaved work may still hold it back.
 pub fn poweroff_host() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        if run_cmd("systemctl", &["poweroff"]).is_ok() {
-            return Ok(());
-        }
-        run_cmd("loginctl", &["poweroff"])
+        // Nobody may be there to type a password: fail and say so instead.
+        let args = ["poweroff", "--no-ask-password"];
+        run_cmd("systemctl", &args)
+            .or_else(|first| run_cmd("loginctl", &args).map_err(|e| format!("{first}; {e}")))
     }
     #[cfg(target_os = "macos")]
     {
@@ -77,12 +77,42 @@ pub fn poweroff_host() -> Result<(), String> {
     }
 }
 
+/// Makes macOS ask now for the permission the power-off needs (Automation →
+/// System Events). Nothing to do elsewhere.
+pub fn prepare_poweroff() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        run_cmd(
+            "osascript",
+            &[
+                "-e",
+                "tell application \"System Events\" to get name of startup disk",
+            ],
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn run_cmd(program: &str, args: &[&str]) -> Result<(), String> {
-    let output = Command::new(program)
-        .args(args)
-        .output()
-        .map_err(|e| format!("{program}: {e}"))?;
+    let mut command = Command::new(program);
+    command.args(args);
+    // The AppImage points the loader to its own libraries, which the
+    // system's programs must not use.
+    #[cfg(target_os = "linux")]
+    command
+        .env_remove("LD_LIBRARY_PATH")
+        .env_remove("LD_PRELOAD");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command.output().map_err(|e| format!("{program}: {e}"))?;
     if output.status.success() {
         Ok(())
     } else {

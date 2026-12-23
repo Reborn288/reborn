@@ -152,7 +152,7 @@ enum Cmd {
     /// Run as a coordinated worker: pull jobs until Ctrl-C (or SIGUSR1 to drain).
     Worker {
         /// Stop cleanly after completing this many jobs.
-        #[arg(long)]
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         max_jobs: Option<u64>,
         /// Power off the host once the worker finishes cleanly (with --max-jobs or SIGUSR1).
         #[arg(long)]
@@ -810,6 +810,10 @@ async fn run(cli: Cli) -> Result<(), String> {
             }
         }
         Cmd::Worker { max_jobs, poweroff } => {
+            // Only Unix has a signal to finish cleanly without a job limit.
+            if cfg!(not(unix)) && poweroff && max_jobs.is_none() {
+                return Err("--poweroff needs --max-jobs on this system".into());
+            }
             use std::sync::atomic::{AtomicBool, Ordering};
             // No anonymous collaborators: the coordinator must know who uploads.
             if config.nick.is_none() {

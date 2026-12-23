@@ -109,10 +109,7 @@ async fn set_after_current(
 }
 
 #[tauri::command]
-async fn set_upload_after(
-    app: State<'_, Arc<LocalService>>,
-    plan: Option<AfterPlan>,
-) -> Res<()> {
+async fn set_upload_after(app: State<'_, Arc<LocalService>>, plan: Option<AfterPlan>) -> Res<()> {
     app.set_upload_after(plan).await
 }
 
@@ -132,6 +129,11 @@ async fn cancel_poweroff(app: State<'_, Arc<LocalService>>) -> Res<()> {
 #[tauri::command]
 async fn poweroff_now(app: State<'_, Arc<LocalService>>) -> Res<()> {
     app.poweroff_now().await
+}
+
+#[tauri::command]
+async fn dismiss_after_notice(app: State<'_, Arc<LocalService>>) -> Res<()> {
+    app.dismiss_after_notice().await
 }
 
 #[tauri::command]
@@ -210,6 +212,30 @@ async fn notify_suspension(app: tauri::AppHandle, service: Arc<LocalService>, en
         }
         was_suspended = suspended;
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+}
+
+/// The countdown to power off must be seen even with the window closed.
+async fn announce_poweroff(app: AppHandle, state: Arc<LocalService>, english: bool) {
+    let mut announced = false;
+    loop {
+        let counting = state.poweroff_at().is_some();
+        if counting && !announced {
+            show_window(&app);
+            let (title, body) = if english {
+                (
+                    "The computer is about to shut down",
+                    "Open Reborn to cancel it.",
+                )
+            } else {
+                ("El PC se va a apagar", "Abre Reborn para cancelarlo.")
+            };
+            if let Err(e) = app.notification().builder().title(title).body(body).show() {
+                tracing::warn!(error = %e, "could not show the notification");
+            }
+        }
+        announced = counting;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 }
 
@@ -312,9 +338,14 @@ pub fn run() {
                         } else {
                             AfterAction::Pause
                         };
-                        let s = Arc::clone(&tray_state);
+                        // The window shows what was chosen, how to cancel it
+                        // and, with nothing in progress, that it did nothing.
+                        let (s, app) = (Arc::clone(&tray_state), app.clone());
                         tauri::async_runtime::spawn(async move {
-                            let _ = s.set_after_current(Some(action)).await;
+                            if s.uploading_for_coordinator().await {
+                                let _ = s.set_after_current(Some(action)).await;
+                            }
+                            show_window(&app);
                         });
                     }
                     "quit" => app.exit(0),
@@ -325,6 +356,11 @@ pub fn run() {
             }
             tray.build(app)?;
             tauri::async_runtime::spawn(notify_suspension(
+                app.handle().clone(),
+                Arc::clone(&state),
+                english,
+            ));
+            tauri::async_runtime::spawn(announce_poweroff(
                 app.handle().clone(),
                 Arc::clone(&state),
                 english,
@@ -360,6 +396,7 @@ pub fn run() {
             set_scheduled_stop,
             cancel_poweroff,
             poweroff_now,
+            dismiss_after_notice,
             reset_upload_cap,
             coordinator_join,
             coordinator_set_url,

@@ -7,8 +7,9 @@
 // below the top 50 of the ranking, out of it or in place N; `?uploading=N`
 // leaves N people uploading. `?catalog=unsupported|offline|indexing`
 // changes the «Catálogo» tab; `?turbo=win10|cancel|fail` the Turbo card.
+// `?stop=countdown|waiting|missed|failed|permission` shows a stop under way or its problem.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { roleDownloads, roleUploads, type AfterAction, type AfterPlan, type CatalogBrowseRequest, type CatalogBrowseVersion, type CatalogFacetValue, type CatalogIdentity, type CatalogTitle, type CatalogVersion, type DirectDownloadProgress, type PublicationReview, type RenameItem, type ScheduledStop, type StremioSavedAddon, type WorkerConfig } from "./ipc";
+import { roleDownloads, roleUploads, type AfterAction, type AfterNotice, type AfterPlan, type CatalogBrowseRequest, type CatalogBrowseVersion, type CatalogFacetValue, type CatalogIdentity, type CatalogTitle, type CatalogVersion, type DirectDownloadProgress, type PublicationReview, type RenameItem, type ScheduledStop, type StremioSavedAddon, type WorkerConfig } from "./ipc";
 
 export function installMocks() {
   mockWindows("main");
@@ -22,7 +23,13 @@ export function installMocks() {
   let afterCurrent: AfterAction | null = null;
   let uploadAfter: AfterPlan | null = null;
   let scheduledStop: ScheduledStop | null = null;
-  let poweroffAt: number | null = q.has("poweroff") ? Math.floor(Date.now() / 1000) + 28 : null;
+  // `?stop=countdown|waiting|missed|failed|permission`: a stop under way or its problem.
+  const stop = q.get("stop");
+  let stopping: AfterAction | null = stop === "waiting" ? "poweroff" : null;
+  let notice: AfterNotice | null = stop === "missed" ? { kind: "missed", at: Math.floor(Date.now() / 1000) - 5 * 3600, action: "poweroff" }
+    : stop === "failed" ? { kind: "poweroff_failed", error: "systemctl: Interactive authentication required." }
+    : stop === "permission" ? { kind: "no_permission", error: "osascript: Not authorized to send Apple events to System Events. (-1743)" } : null;
+  let poweroffAt: number | null = stop === "countdown" ? Math.floor(Date.now() / 1000) + 28 : null;
   let running = forced !== "stopped" && forced !== "problem";
   let up = 0;
   let turbo = false;
@@ -118,7 +125,9 @@ export function installMocks() {
           after_current: afterCurrent,
           upload_after: uploadAfter,
           scheduled_stop: scheduledStop,
+          stopping,
           poweroff_at: poweroffAt,
+          after_notice: notice,
           usenet_accounts: profiles.map((p) => ({
             name: p.name, host: p.host, role: p.role ?? null, enabled: p.enabled !== false, connections: conns(p), ready: true,
             bytes_up_total: Math.round(upBy[p.name] ?? 0),
@@ -171,11 +180,12 @@ export function installMocks() {
         else destOk = true;
         return { connected: true, authenticated: true, posting_allowed: true };
       }
-      case "set_manual_pause": paused = (args as { paused: boolean }).paused; if (paused) { afterCurrent = null; scheduledStop = null; } return null;
+      case "set_manual_pause": paused = (args as { paused: boolean }).paused; afterCurrent = null; stopping = null; poweroffAt = null; return null;
       case "set_after_current": afterCurrent = (args as { action: AfterAction | null }).action ?? null; return null;
       case "set_upload_after": uploadAfter = (args as { plan: AfterPlan | null }).plan ?? null; return null;
       case "set_scheduled_stop": scheduledStop = (args as { stop: ScheduledStop | null }).stop ?? null; return null;
-      case "cancel_poweroff": poweroffAt = null; return null;
+      case "cancel_poweroff": poweroffAt = null; stopping = null; return null;
+      case "dismiss_after_notice": notice = null; return null;
       case "poweroff_now": poweroffAt = null; paused = true; return null;
       case "reset_upload_cap": sinceReset = 0; up = 0; return null;
       case "coordinator_join": joined = true; running = true; return "w1";

@@ -184,6 +184,10 @@ export interface ScheduledStop {
   at: number;
   mode: ScheduledStopMode;
 }
+export type AfterNotice =
+  | { kind: "missed"; at: number; action: AfterAction }
+  | { kind: "poweroff_failed"; error: string }
+  | { kind: "no_permission"; error: string };
 export interface Overview {
   alldebrid_configured: boolean;
   /** The stored AllDebrid key's account is suspended: the worker takes no work. */
@@ -229,8 +233,12 @@ export interface Overview {
   upload_after?: AfterPlan | null;
   /** One-shot time-based stop/poweroff plan. */
   scheduled_stop?: ScheduledStop | null;
+  /** The time to stop has come: waiting for what is being uploaded. */
+  stopping?: AfterAction | null;
   /** Unix timestamp (seconds) when a pending host poweroff will fire. */
   poweroff_at?: number | null;
+  /** What went wrong with a stop, until dismissed. */
+  after_notice?: AfterNotice | null;
 }
 export type UsenetRole = "download" | "upload" | "both" | "checker";
 export type UpdateState =
@@ -357,6 +365,7 @@ export const ipc = {
   setScheduledStop: (stop: ScheduledStop | null) => call<void>("set_scheduled_stop", { stop }),
   cancelPoweroff: () => call<void>("cancel_poweroff"),
   poweroffNow: () => call<void>("poweroff_now"),
+  dismissAfterNotice: () => call<void>("dismiss_after_notice"),
   resetUploadCap: () => call<void>("reset_upload_cap"),
   join: (url: string, token: string, name: string, consent: boolean) => call<string>("coordinator_join", { url, token, name, consent }),
   setCoordinatorUrl: (url: string) => call<void>("coordinator_set_url", { url }),
