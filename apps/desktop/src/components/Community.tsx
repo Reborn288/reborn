@@ -26,13 +26,13 @@ export default function Community({ c }: { c: CommunityOverview | null | undefin
 
   const name = (p: { nick: string | null }) => p.nick ?? t("dash.anon");
   const n = (v: number) => v.toLocaleString(i18n.language);
-  // the coordinator sends the top positions in order and, when you are lower
-  // down, your own row last
+  // the coordinator sends every position in order (older ones only the first
+  // 50 and, when you are lower down, your own row last)
   const me = c.ranking.find((r) => r.you);
   const top = c.ranking.filter((r, i) => r.position === i + 1);
   const pinned = me && !top.includes(me) ? me : null;
   const places = aroundYou(c.ranking, PLACES);
-  // the closest place above yours the coordinator sent (the 50th, further down)
+  // the place above yours (with an older coordinator, the closest it sent)
   const above = me ? [...c.ranking].reverse().find((r) => r.position < me.position) : undefined;
   const uploading = uploadingNow(c.online);
   const mine = uploading.findIndex((p) => p.you);

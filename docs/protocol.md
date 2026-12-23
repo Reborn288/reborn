@@ -55,8 +55,8 @@ subidas. Sólo muestra apodos: nunca nombres de equipo, ids, enlaces ni
 cuentas. Los equipos con el mismo apodo (sin distinguir mayúsculas) cuentan
 como una persona; los que no tienen apodo salen como anónimos y, en el
 ranking, agrupados en una sola fila. Las entradas del que pregunta van
-marcadas (`you`) y, si no está entre las 50 primeras del ranking, se añade la
-suya al final. La app pagina esa lista en el cliente (10 por página). El coordinador lo calcula como mucho cada 15 s para todos (con
+marcadas (`you`). El ranking llega completo; los coordinadores hasta la 0.1.64
+envían los 50 primeros y, si el que pregunta va más abajo, su fila al final. La app pagina esa lista en el cliente (10 por página). El coordinador lo calcula como mucho cada 15 s para todos (con
 300 000 trabajos: ~60 ms y unos MB de RAM). El administrador puede apagarlo en
 Ajustes (`enabled: false`, listas vacías); viene encendido. Un coordinador
 antiguo responde 404 y la app simplemente no lo muestra. Consultar
@@ -68,6 +68,15 @@ La velocidad de cada subida se mide entre heartbeats (`bytes_uploaded`, que
 envían todas las versiones); deja de contar si no hay heartbeat en tres
 intervalos. Desde D31 el heartbeat incluye `resolved` con los nombres de
 archivo para cualquier enlace (antes sólo con `source_id`, es decir, magnets).
+
+Las subidas hechas desde «Subir» no tienen asignación ni heartbeats: cada una
+envía `POST /live-upload` cada 30 s mientras sube (`upload_id`, `title`,
+`bytes_total`, `bytes_confirmed`, y `bytes_uploaded` en `elapsed_secs` desde
+el último envío que llegó) y una última vez con `ended: true` al terminar,
+cancelarse o pausarse. No se envía nada mientras espera turno o se comprueba
+si ya está en el catálogo. Cuenta para la velocidad y para quién está subiendo;
+el ranking y los totales sólo suman al publicarse (`/local-publication`). Un
+coordinador antiguo responde 404 y la app no vuelve a intentarlo en esa subida.
 
 ### Réplicas en Omicron (D39/D40)
 

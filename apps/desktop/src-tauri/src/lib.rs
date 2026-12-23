@@ -271,6 +271,10 @@ pub fn run() {
             std::process::exit(1);
         }
     };
+    let renamer = media_renamer::commands::RenamerState::new(
+        state.secrets(),
+        state.data_dir().join("renamer-history.jsonl"),
+    );
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_window(app)
@@ -282,11 +286,10 @@ pub fn run() {
         .manage(upload::DirectDownload::default())
         .manage(reborn_renamer::addons::AddonState::default())
         .manage(reborn_renamer::preview::PreviewServer::default())
-        .manage(media_renamer::commands::RenamerState::new(
-            state.secrets(),
-            state.data_dir().join("renamer-history.jsonl"),
-        ))
+        .manage(renamer)
         .setup(move |app| {
+            app.state::<media_renamer::commands::RenamerState>()
+                .clean_copies(state.copies());
             // the renamer's bundled libmediainfo (absent in dev builds)
             if let Ok(dir) = app.path().resource_dir() {
                 media_renamer::mediainfo::ffi::set_bundled_dir(dir.join("mediainfo"));

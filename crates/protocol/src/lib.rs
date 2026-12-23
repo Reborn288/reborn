@@ -13,6 +13,7 @@
 //! | `POST /api/v1/worker/claim`       | ask for a job (may return none)           |
 //! | `POST /api/v1/worker/check-duplicate` | check binary duplicates before upload |
 //! | `POST /api/v1/worker/local-publication` | submit a local upload for verification |
+//! | `POST /api/v1/worker/live-upload` | progress of a local upload while it runs |
 //! | `POST /api/v1/worker/catalog-versions` | list existing versions of identified media |
 //! | `POST /api/v1/worker/local-publication-status` | read review status of own uploads |
 //! | `POST /api/v1/worker/catalog-browse` | page through the whole catalogue with filters |
@@ -253,6 +254,28 @@ pub struct HeartbeatRequest {
     pub resolved: Option<ResolvedInfo>,
 }
 
+/// `POST /live-upload`: how a manual upload (it has no assignment, so no
+/// heartbeats) is going, for the network's speed and who is uploading now.
+/// Never counts for the ranking: the publication does. Coordinators that do
+/// not show them answer 404.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveUploadRequest {
+    /// Tells apart the uploads of one worker (letters, digits and `-`, ≤ 64).
+    pub upload_id: String,
+    /// Shown to the other collaborators, like the title of a job.
+    #[serde(default)]
+    pub title: Option<String>,
+    pub bytes_total: u64,
+    pub bytes_confirmed: u64,
+    /// Posted since the previous report that got through…
+    pub bytes_uploaded: u64,
+    /// …and the seconds that took.
+    pub elapsed_secs: u64,
+    /// Finished, paused or cancelled: no longer uploading.
+    #[serde(default)]
+    pub ended: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopReason {
@@ -366,8 +389,9 @@ pub struct CommunityOverview {
     pub online_count: u64,
     /// Collaborators connected right now, uploading ones first.
     pub online: Vec<OnlineCollaborator>,
-    /// By bytes uploaded, highest first. When the requesting collaborator is
-    /// not among the first entries, its own entry is appended at the end.
+    /// Everyone, by bytes uploaded, highest first. Older coordinators send
+    /// the first 50 and, when the requesting collaborator is lower, its own
+    /// entry at the end.
     pub ranking: Vec<RankingEntry>,
     /// Latest completed jobs, newest first.
     pub recent: Vec<RecentUpload>,

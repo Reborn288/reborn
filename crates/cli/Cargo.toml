@@ -49,3 +49,4 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["process"] }
 tower = { version = "0.5", features = ["util"] }
 tokio-tungstenite = "0.29"
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }

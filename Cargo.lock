@@ -2465,6 +2465,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "sevenz-rust2",
  "sha2",
  "subtle",
  "tempfile",

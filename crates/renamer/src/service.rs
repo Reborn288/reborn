@@ -13,9 +13,10 @@ use super::providers::{self, Candidate, Client, Endpoints, Keys, MediaKind};
 use super::session::{ItemView, Options, RenameReport, ScanMode, ScanReport, Session};
 use reborn_core::Secret;
 use reborn_worker::secrets::{LayeredStore, SecretStore};
+use reborn_worker::staged_copies::CopyCleaner;
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::sync::Mutex;
 
 type Res<T> = Result<T, String>;
@@ -39,6 +40,8 @@ pub struct RenamerState {
     endpoints: Endpoints,
     /// Which keys exist, cached (reading the keychain is not free).
     keys_cache: std::sync::Mutex<Option<(bool, bool, bool)>>,
+    /// Removes the copies «Subir» made once these lists let them go.
+    copies: OnceLock<Arc<CopyCleaner>>,
 }
 
 impl RenamerState {
@@ -60,6 +63,27 @@ impl RenamerState {
             secrets,
             client: Mutex::new(None),
             keys_cache: std::sync::Mutex::new(None),
+            copies: OnceLock::new(),
+        }
+    }
+
+    /// Lets the copies «Subir» makes on this computer be removed: the ones in
+    /// these lists stay, and taking files out of them lets theirs go.
+    pub fn clean_copies(&self, cleaner: Arc<CopyCleaner>) {
+        if self.copies.set(Arc::clone(&cleaner)).is_err() {
+            return;
+        }
+        let sessions = [&self.session, &self.upload_session].map(Arc::clone);
+        // Called on the cleaner's thread, never from async code.
+        cleaner.watch_list(move || {
+            let listed = sessions.iter().map(|s| s.blocking_lock().sources());
+            listed.flatten().collect()
+        });
+    }
+
+    fn files_let_go(&self) {
+        if let Some(copies) = self.copies.get() {
+            copies.request();
         }
     }
 
@@ -193,11 +217,13 @@ impl RenamerState {
 
     pub async fn clear(&self, scope: Option<String>) -> Res<Snapshot> {
         self.session(scope.as_deref())?.lock().await.clear();
+        self.files_let_go();
         self.snapshot_of(scope.as_deref()).await
     }
 
     pub async fn remove(&self, ids: Vec<u32>, scope: Option<String>) -> Res<Snapshot> {
         self.session(scope.as_deref())?.lock().await.remove(&ids);
+        self.files_let_go();
         self.snapshot_of(scope.as_deref()).await
     }
 

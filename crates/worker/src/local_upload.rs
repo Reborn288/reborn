@@ -21,6 +21,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod live;
 mod publication;
 use publication::{publication_request, send_publication};
 
@@ -655,7 +656,9 @@ async fn run_queued(
         }
     };
     let (share_allowed, publication_path) = sharing;
-    let client = share_allowed.then(|| client_for(ctx)).transpose();
+    let client = share_allowed
+        .then(|| client_for(ctx).map(Arc::new))
+        .transpose();
     let mut recheck_before_publishing = false;
     if let Ok(Some(client)) = &client {
         // A fresh re-upload was asked for explicitly: republish even if the
@@ -688,6 +691,16 @@ async fn run_queued(
     } else if client.is_err() {
         completion.warnings.push("duplicate_check_failed".into());
     }
+    let live = client.as_ref().ok().and_then(Option::as_ref).map(|client| {
+        live::report_while_running(
+            Arc::clone(client),
+            expected_id,
+            &job.title,
+            Arc::clone(observer),
+            control.clone(),
+            live::LiveTiming::default(),
+        )
+    });
     completion.result = ctx
         .run_local_inner(
             job,
@@ -698,6 +711,7 @@ async fn run_queued(
             Some(own_pause),
         )
         .await;
+    drop(live);
     match &completion.result {
         Ok(_) => ctx.status.clear_error(),
         Err(error) if !control.is_cancelled() => ctx.status.record_worker_error(error, false),
@@ -756,6 +770,35 @@ struct StoredEntry {
     share_target: Option<(String, Option<String>)>,
 }
 
+/// Paths of this computer `job` reads.
+fn sources_of(job: &LocalJob) -> impl Iterator<Item = PathBuf> + '_ {
+    let root = match &job.remote {
+        Some(RemoteOrigin::Disk { root }) => Some(root.clone()),
+        _ => None,
+    };
+    let files = job.files.iter().filter(|f| f.remote.is_none());
+    root.into_iter().chain(files.map(|f| f.path.clone()))
+}
+
+/// An upload in `state` may still read its files: it has not ended, or it
+/// failed and can be tried again.
+fn needs_sources(state: LocalUploadState) -> bool {
+    matches!(
+        state,
+        LocalUploadState::Queued | LocalUploadState::Running | LocalUploadState::Failed
+    )
+}
+
+/// Paths still needed by the uploads of the queue file `path`.
+pub(crate) fn stored_sources(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let stored: Vec<StoredEntry> = serde_json::from_slice(&std::fs::read(path)?)?;
+    Ok(stored
+        .iter()
+        .filter(|entry| needs_sources(entry.view.state))
+        .flat_map(|entry| sources_of(&entry.job))
+        .collect())
+}
+
 struct Entry {
     job: LocalJob,
     view: LocalUploadView,
@@ -810,6 +853,7 @@ impl Entry {
 }
 
 type OnFinishedCallback = Arc<dyn Fn(bool, usize) + Send + Sync>;
+type OnReleasedCallback = Arc<dyn Fn() + Send + Sync>;
 
 /// The list of local uploads. `default()` is intentionally in-memory for
 /// standalone callers and tests; desktop services use `open` for durable state.
@@ -818,6 +862,7 @@ pub struct LocalUploads {
     entries: Mutex<Vec<Entry>>,
     persistence: Option<PathBuf>,
     on_finished: Mutex<Option<OnFinishedCallback>>,
+    on_released: Mutex<Option<OnReleasedCallback>>,
 }
 
 impl LocalUploads {
@@ -861,6 +906,7 @@ impl LocalUploads {
             entries: Mutex::new(entries),
             persistence: Some(path),
             on_finished: Mutex::new(None),
+            on_released: Mutex::new(None),
         };
         {
             let entries = uploads.entries.lock().unwrap();
@@ -923,6 +969,37 @@ impl LocalUploads {
     /// it) and how many active uploads are left without pausing.
     pub fn set_on_finished(&self, cb: OnFinishedCallback) {
         *self.on_finished.lock().unwrap() = Some(cb);
+    }
+
+    /// Registers a callback invoked whenever an upload may no longer need the
+    /// files it reads: it ended or was taken out of the list.
+    pub(crate) fn set_on_released(&self, cb: OnReleasedCallback) {
+        *self.on_released.lock().unwrap() = Some(cb);
+    }
+
+    fn released(&self) {
+        let cb = self.on_released.lock().unwrap().clone();
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
+
+    /// Paths of this computer the uploads of the list read, and whether each
+    /// one is still needed.
+    pub(crate) fn sources(&self) -> Vec<(PathBuf, bool)> {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .iter()
+            .flat_map(|e| {
+                let needed = e.task_running || needs_sources(e.view.state);
+                sources_of(&e.job).map(move |path| (path, needed))
+            })
+            .collect()
+    }
+
+    /// Whether this queue is kept in the file `path`.
+    pub(crate) fn is_stored_in(&self, path: &Path) -> bool {
+        self.persistence.as_deref() == Some(path)
     }
 
     /// Number of queued or running uploads that are not paused.
@@ -1150,6 +1227,12 @@ impl LocalUploads {
         if e.active() || e.task_running || busy(&e.job) {
             return Err(invalid("already_uploading"));
         }
+        // Reborn removes its own copy once the upload succeeds.
+        if let Some(RemoteOrigin::Disk { root }) = &e.job.remote
+            && !root.is_dir()
+        {
+            return Err(invalid("upload_copy_removed"));
+        }
         let mut job = e.job.clone();
         let now = jiff::Timestamp::now().as_nanosecond().to_string();
         job.fresh = Some(stable_id(&["fresh", id, &now]));
@@ -1265,6 +1348,7 @@ impl LocalUploads {
             .filter(|e| e.active() && !e.view.paused)
             .count();
         drop(entries);
+        self.released();
         let cb = self.on_finished.lock().unwrap().clone();
         if ended && let Some(cb) = cb {
             cb(true, remaining);
@@ -1334,6 +1418,7 @@ impl LocalUploads {
             .filter(|e| e.active() && !e.view.paused)
             .count();
         drop(entries);
+        self.released();
         let cb = self.on_finished.lock().unwrap().clone();
         if let Some(cb) = cb {
             cb(false, remaining);
@@ -1356,6 +1441,8 @@ impl LocalUploads {
             return false;
         }
         self.remove_publication(id);
+        drop(entries);
+        self.released();
         true
     }
 
@@ -1665,6 +1752,57 @@ mod persistence_tests {
         assert!(!uploads.is_idle());
         uploads.entries.lock().unwrap()[0].task_running = false;
         assert!(uploads.is_idle());
+    }
+
+    /// The copy Reborn made for an upload goes with it, unless the upload can
+    /// still go on or be tried again.
+    #[test]
+    fn copies_stay_only_for_uploads_that_may_still_read_them() {
+        use crate::staged_copies::CopyCleaner;
+        for (state, needed) in [
+            (LocalUploadState::Queued, true),
+            (LocalUploadState::Running, true),
+            (LocalUploadState::Failed, true),
+            (LocalUploadState::Done, false),
+            (LocalUploadState::Duplicate, false),
+            (LocalUploadState::Cancelled, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let copy = dir.path().join("direct-downloads/stage-a");
+            std::fs::create_dir_all(&copy).unwrap();
+            let job = queued_job(&copy.join("sample.mkv"));
+            let mut view = view(&job, state);
+            view.paused = state == LocalUploadState::Queued;
+            let id = view.id.clone();
+            let stored = [StoredEntry {
+                job,
+                view,
+                share_target: None,
+            }];
+            let stored = serde_json::to_vec(&stored).unwrap();
+
+            // the queue of this app
+            let queue = dir.path().join("local_uploads.json");
+            std::fs::write(&queue, &stored).unwrap();
+            let uploads = Arc::new(LocalUploads::open(&queue).unwrap());
+            let cleaner = CopyCleaner::new(dir.path().into(), Arc::clone(&uploads));
+            cleaner.watch_list(Vec::new);
+            cleaner.clean();
+            assert_eq!(copy.exists(), needed, "{state:?}");
+            if !needed {
+                continue;
+            }
+
+            // the queue of another one on the same data folder
+            let other = dir.path().join("local_uploads-web.json");
+            std::fs::write(&other, &stored).unwrap();
+            assert!(uploads.cancel(&id) || uploads.dismiss(&id));
+            cleaner.clean();
+            assert!(copy.exists(), "{state:?} in the web interface");
+            std::fs::write(&other, b"[]").unwrap();
+            cleaner.clean();
+            assert!(!copy.exists(), "{state:?} let go");
+        }
     }
 
     #[test]

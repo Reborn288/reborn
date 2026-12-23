@@ -480,6 +480,7 @@ mod tests {
             locked: 0,
             skipped: Vec::new(),
             incomplete: Vec::new(),
+            hold: None,
         }
     }
 

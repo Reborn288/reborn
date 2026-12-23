@@ -5,6 +5,25 @@
 Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real**
 (probado con servicios reales) · **Pendiente** · **Bloqueado**.
 
+> **«Subir» en directo en la red (2026-12-23)** — **Implementado y simulado; necesita un
+> coordinador que tenga `POST /live-upload`**. Una subida manual cuenta en la velocidad de la
+> red y en quién está subiendo mientras dura (`crates/worker/src/local_upload/live.rs`,
+> cada 30 s). Con un coordinador anterior no cambia nada: sigue contando solo al publicarse.
+
+> **«Subir» borra las copias que hace en el equipo (2026-12-23)** — **Implementado y
+> simulado; pendiente de validar en Windows y con descargas reales**. Los archivos
+> descargados enteros (`direct-downloads`) y lo extraído de un 7z (`7z-extracted`) se
+> quedaban para siempre en la carpeta de datos; un 7z por enlace dejaba dos veces su
+> tamaño. Ahora los volúmenes de un 7z descargado se borran al extraerlo y el resto en
+> cuanto nadie lo necesita: subida terminada, ya en el catálogo o cancelada, o vídeo
+> quitado de la lista. Se queda mientras esté en la lista, en cola, en pausa, subiendo o
+> con la subida fallida, y si falta la contraseña o Reborn no puede abrir la descarga. Lo
+> que dejó una sesión anterior y no usa ninguna subida se borra al abrir Reborn si tiene
+> más de 72 h (enseguida si es de una subida ya terminada del historial). El 7z del
+> usuario no se toca. «Subir de nuevo desde cero» avisa si la copia ya no está. Todo en
+> `crates/worker/src/staged_copies.rs`. Límite: una subida fallida de `reborn upload`
+> conserva lo extraído hasta que se repite, porque la CLI no tiene lista que vaciar.
+
 > **Pausar o apagar más tarde (2026-12-23)** — **Implementado y simulado; pendiente de
 > validar un apagado real en Windows, Linux y macOS**. «Cuando termine esta subida»
 > (Inicio) y su equivalente en «Subir» (la actual o toda la cola), y «Programar la
@@ -12,7 +31,8 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > `crates/worker/src/after.rs`: espera a lo que se está subiendo (y a que el coordinador
 > reciba el resultado, 5 min como mucho), pausa el resto y, para apagar, cuenta atrás de
 > 30 s cancelable. La hora programada se guarda (`scheduled_stop*.json`) y sobrevive a
-> cerrar o actualizar la app; si pasó hace más de 10 min se avisa en vez de apagar. Lo que
+> cerrar o actualizar la app; si pasó hace más de 10 min se avisa en vez de apagar. En Inicio las dos cosas van
+> en una sola línea bajo la subida (`StopLine`). Lo que
 > pausó un apagado sigue solo al volver a encender (`paused_by_poweroff*.json`). Una subida
 > fallida también cuenta como terminada; una cancelada por el usuario, no. Apagado:
 > `shutdown` en Windows, `systemctl`/`loginctl` en Linux y System Events en macOS, que pide
@@ -740,7 +760,7 @@ real en la app Mac.
 > del vídeo subido desde un enlace simple y desde un RAR por partes.
 > Si un servidor no admite rangos, la app pide confirmación antes de guardar en disco
 > los volúmenes del conjunto. Los archivos completos quedan en la carpeta que muestra
-> la app y se pueden reutilizar si el enlace caduca. El usuario elige si los añade
+> la app y se pueden reutilizar si el enlace caduca, hasta que termina la subida (2026-12-23). El usuario elige si los añade
 > a «Subir» o si pone en cola los vídeos listos en cuanto acabe la descarga, con
 > la cuenta de subida seleccionada. Los que necesitan revisión quedan en la lista.
 > Durante la descarga completa se muestran los bytes guardados, el porcentaje y la
@@ -754,7 +774,7 @@ real en la app Mac.
 > **«Subir» desde 7z (2026-12-16)** — **Implementado y simulado**. Los `.7z` y los
 > conjuntos `.7z.001`, `.7z.002`… se añaden desde el disco, enlaces HTTPS directos o
 > AllDebrid. Los enlaces requieren confirmación para guardar los volúmenes y extraer
-> vídeos y subtítulos. La copia extraída se usa para la subida y se conserva en disco.
+> vídeos y subtítulos. La copia extraída se usa para la subida y se borra al terminar (2026-12-23).
 > Si faltan partes, se indica el nombre del conjunto. La prueba con 13 volúmenes
 > LZMA2 simula ambas clases de enlaces y verifica el SHA-256 tras la subida a MockNntp.
 > UI comprobada con `VITE_MOCK=1`. Falta validar con servicios reales y añadir la vía NZB.
@@ -1188,7 +1208,6 @@ real en la app Mac.
   la app de escritorio y la interfaz web desde otro equipo.
 - Renombrador multimedia: validar con claves reales de TMDB/TheTVDB y con las
   instalaciones de la release (macOS, Windows y Linux) que la `libmediainfo` incluida carga.
-
 
 ## Addons de Stremio en «Subir»
 

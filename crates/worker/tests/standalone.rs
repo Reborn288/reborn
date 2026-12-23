@@ -1698,6 +1698,11 @@ async fn remote_seven_zip_volumes_are_extracted_only_after_consent() {
         assert_eq!(file.name, name);
         assert_eq!(std::fs::read(root.join(name)).unwrap(), video);
         assert!(!root.join("extras.nfo").exists());
+        let left: Vec<_> = std::fs::read_dir(&stage)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["extracted"], "the volumes are no longer needed");
         assert_eq!(
             e.ctx.list_disk_archives(&[stage], None).await.unwrap()[0].origin,
             listing.origin

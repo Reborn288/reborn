@@ -12,8 +12,8 @@ export function uploadingNow(online: Person[]): Person[] {
 
 /**
  * `size` rows of the ranking with yours in the middle, or as close to it as
- * the ends allow. The coordinator sends the first 50 and your own row, so
- * further down the rows above yours are the last ones it sent. Without a row
+ * the ends allow. Older coordinators send the first 50 and your own row, so
+ * further down the rows above yours are the last ones they sent. Without a row
  * of your own, the places right after the podium.
  */
 export function aroundYou(ranking: Rank[], size: number): Rank[] {

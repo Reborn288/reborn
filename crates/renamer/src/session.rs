@@ -673,6 +673,25 @@ impl Session {
         self.remote.clear();
     }
 
+    /// Paths of this computer the files of the list are read from: for those
+    /// inside archives or extracted from them, the folder that holds them.
+    pub fn sources(&self) -> Vec<PathBuf> {
+        self.items
+            .iter()
+            .flat_map(|item| {
+                let parts = item.parts.iter().map(|p| &p.path);
+                parts.chain(item.subs.iter().map(|s| &s.path))
+            })
+            .filter_map(|path| match self.remote.get(path) {
+                None => Some(path.clone()),
+                Some(remote) => match &remote.origin {
+                    RemoteOrigin::Disk { root } => Some(root.clone()),
+                    _ => None,
+                },
+            })
+            .collect()
+    }
+
     /// Adds what is under `paths` (files or folders). Files already in the
     /// list are skipped. Reads MediaInfo for every new video (blocking).
     pub fn scan(&mut self, paths: &[PathBuf], mode: ScanMode) -> usize {
@@ -2846,6 +2865,7 @@ mod tests {
             locked: 0,
             skipped: Vec::new(),
             incomplete: Vec::new(),
+            hold: None,
             archives: 2,
         };
         let mut s = Session::for_upload();
@@ -2942,6 +2962,7 @@ mod tests {
             locked: 0,
             skipped: Vec::new(),
             incomplete: Vec::new(),
+            hold: None,
             archives: 0,
         };
 
@@ -3005,6 +3026,7 @@ mod tests {
             locked: 0,
             skipped: Vec::new(),
             incomplete: Vec::new(),
+            hold: None,
             archives: 0,
         };
         let mut s = Session::for_upload();
