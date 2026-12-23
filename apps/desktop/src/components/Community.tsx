@@ -1,10 +1,10 @@
 // «La red Reborn»: what everyone does together, the champions with your place
 // between the ones above and below, and who is uploading fastest right now.
 import { ArrowUp, CheckCircle2, Clock, Crown, Package, Radio, TrendingUp, Trophy, Upload, Users } from "lucide-react";
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { aroundYou, uploadingNow, type Person, type Rank } from "../lib/community";
-import { formatBytes, formatSpeed, ipc, type CommunityOverview } from "../lib/ipc";
+import { formatBytes, formatSpeed, type CommunityOverview } from "../lib/ipc";
 import Modal from "./Modal";
 import { Button, Card } from "./ui";
 
@@ -19,20 +19,9 @@ function Face({ name, size = "h-8 w-8 text-sm" }: { name: string; size?: string 
   return <span className={`flex shrink-0 items-center justify-center rounded-full font-bold uppercase text-slate-900 ${size} ${FACES[sum % FACES.length]}`}>{name.slice(0, 1)}</span>;
 }
 
-export default function Community() {
+export default function Community({ c }: { c: CommunityOverview | null | undefined }) {
   const { t, i18n } = useTranslation();
-  const [c, setC] = useState<CommunityOverview | null>(null);
   const [modal, setModal] = useState<"rank" | "online" | null>(null);
-  useEffect(() => {
-    let alive = true;
-    const load = () => ipc.community().then((v) => alive && setC(v)).catch(() => {});
-    load();
-    const i = setInterval(load, 15000);
-    return () => {
-      alive = false;
-      clearInterval(i);
-    };
-  }, []);
   if (!c?.enabled) return null;
 
   const name = (p: { nick: string | null }) => p.nick ?? t("dash.anon");

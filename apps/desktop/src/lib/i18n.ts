@@ -59,7 +59,6 @@ const es = {
       uploading: "Subiendo", recovering: "Reanudando la subida", waiting: "Buscando trabajo", paused: "En pausa", resting: "Descansando", stopped: "Detenido", problem: "Hay un problema", capped: "Tope de subida alcanzado",
     },
     stateText: {
-      uploading: "Todo va bien. Puedes cerrar la ventana: seguirá funcionando en segundo plano.",
       recovering: "Se está descargando otra vez lo que ya habías subido, para comprobarlo. No se vuelve a subir: la subida sigue al terminar.",
       waiting: "Conectado. En cuanto haya algo en la cola empezará solo.",
       paused: "No se descarga ni se sube nada hasta que reanudes.",
@@ -80,9 +79,11 @@ const es = {
     pause: "Pausar", resume: "Reanudar", start: "Empezar", retry: "Reintentar",
     up: "Subida", upByAccount: "Subida por cuenta", down: "Descarga",
     left: {
-      title: "Tiempo restante", working: "Calculando…", workingHint: "En unos segundos sabremos cuánto queda.", ending: "Terminando…", soon: "< 1 min",
-      minutes: "{{m}} min", hours: "{{h}} h {{m}} m", days: "{{d}} días", missing: "Faltan {{size}}", idle: "Aquí verás cuánto le queda a la subida en marcha.",
-      endsAt: "Acaba a las {{time}}", pauseAt: "Pausa: {{time}}", poweroffAt: "Apagado: {{time}}",
+      working: "Calculando cuánto queda…", ending: "Terminando…", minutes: "Quedan {{m}} min", hours: "Quedan {{h}} h {{m}} min", days: "Quedan {{d}} días",
+      endsAt: "acaba a las {{time}}", pauseAt: "se pausará a las {{time}}", poweroffAt: "el PC se apagará a las {{time}}",
+    },
+    given: {
+      title: "Tu aportación", completed: "completadas", last24h: "Últimas 24 h", total: "Total", in24h: "en 24 h", none: "Termina tu primera subida y empezará a contar.",
     },
     conns: "Conexiones", connsOf: "de {{max}}",
     current: "Subiendo ahora", resuming: "Reanudando", of: "{{done}} de {{total}}", recovered: "Comprobado {{done}} de {{total}} ya subidos",
@@ -755,7 +756,6 @@ const en: typeof es = {
       uploading: "Uploading", recovering: "Resuming the upload", waiting: "Looking for work", paused: "Paused", resting: "Resting", stopped: "Stopped", problem: "Something needs attention", capped: "Upload cap reached",
     },
     stateText: {
-      uploading: "All good. You can close the window: it keeps working in the background.",
       recovering: "Downloading again what you had already uploaded, to check it. It is not uploaded twice: the upload goes on when this finishes.",
       waiting: "Connected. It will start on its own as soon as there is work.",
       paused: "Nothing is downloaded or uploaded until you resume.",
@@ -776,9 +776,11 @@ const en: typeof es = {
     pause: "Pause", resume: "Resume", start: "Start", retry: "Retry",
     up: "Upload", upByAccount: "Upload per account", down: "Download",
     left: {
-      title: "Time left", working: "Working it out…", workingHint: "In a few seconds we will know how long is left.", ending: "Finishing…", soon: "< 1 min",
-      minutes: "{{m}} min", hours: "{{h}} h {{m}} m", days: "{{d}} days", missing: "{{size}} to go", idle: "How long the current upload still needs shows here.",
-      endsAt: "Ends at {{time}}", pauseAt: "Pause: {{time}}", poweroffAt: "Shutdown: {{time}}",
+      working: "Working out how long is left…", ending: "Finishing…", minutes: "{{m}} min left", hours: "{{h}} h {{m}} min left", days: "{{d}} days left",
+      endsAt: "ends at {{time}}", pauseAt: "will pause at {{time}}", poweroffAt: "the computer will shut down at {{time}}",
+    },
+    given: {
+      title: "Your contribution", completed: "completed", last24h: "Last 24 h", total: "Total", in24h: "in 24 h", none: "Finish your first upload and it will start counting.",
     },
     conns: "Connections", connsOf: "of {{max}}",
     current: "Uploading now", resuming: "Resuming", of: "{{done}} of {{total}}", recovered: "Checked {{done}} of {{total}} already uploaded",

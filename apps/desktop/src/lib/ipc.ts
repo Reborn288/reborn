@@ -213,6 +213,8 @@ export interface Overview {
   worker_job: Progress | null;
   current_file: string | null;
   availability: Availability;
+  /** Uploaded from this computer in the last 24 hours. */
+  uploaded_24h?: number;
   usage: { downloaded_today: number; uploaded_today: number; active_secs_today: number; break_until: string | null; manual_pause: boolean; uploaded_since_reset?: number };
   language: string;
   setup_complete: boolean;

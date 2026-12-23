@@ -122,6 +122,7 @@ export function installMocks() {
           worker_job: active ? { total_bytes: total, total_segments: 6556, bytes_downloaded: 0, bytes_uploaded: 0, bytes_confirmed: Math.min(total, 1.9e9 + el * pace), segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: resumed ? 0 : postingConnections, ...(resumed ? { recheck_total_bytes: 2.1e9, rechecked_bytes: Math.min(2.1e9, el * 76e6) } : {}) } : null,
           current_file: active ? "Sintel.2010.2160p.mkv" : null,
           availability: availability(),
+          uploaded_24h: 84.2e9 + up,
           usage: { downloaded_today: 31.2e9, uploaded_today: 32.9e9 + up, active_secs_today: 3600, break_until: null, manual_pause: paused, uploaded_since_reset: sinceReset + up },
           language: cfg.language, setup_complete: joined && sourceOk && destination,
           bytes_down_total: down, bytes_up_total: up,

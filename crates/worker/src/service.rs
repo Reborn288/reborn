@@ -965,7 +965,13 @@ impl LocalService {
         let ctx = self.ctx.read().await.clone();
         let ready = self.readiness(&ctx)?;
         let avail = ctx.availability().await;
-        let usage = serde_json::to_value(&ctx.scheduler.lock().await.counters).map_err(err)?;
+        let (usage, uploaded_24h) = {
+            let s = ctx.scheduler.lock().await;
+            (
+                serde_json::to_value(&s.counters).map_err(err)?,
+                s.counters.uploaded_24h(jiff::Timestamp::now()),
+            )
+        };
         let running = self.operations.lock().await.running();
         let observer = self.worker_observer.lock().await.clone();
         let job = observer.as_ref().map(|o| o.totals());
@@ -1023,6 +1029,7 @@ impl LocalService {
             current_file,
             availability: serde_json::to_value(&avail).map_err(err)?,
             usage,
+            uploaded_24h,
             language: ctx.config.language.clone(),
             setup_complete: ready.complete(),
             bytes_down_total: ctx.limits.download.total(),
@@ -1438,6 +1445,8 @@ pub struct Overview {
     current_file: Option<String>,
     availability: serde_json::Value,
     usage: serde_json::Value,
+    /// Uploaded from this computer in the last 24 hours.
+    uploaded_24h: u64,
     language: String,
     setup_complete: bool,
     /// Bytes ever moved by this process (the UI derives speeds from deltas).
