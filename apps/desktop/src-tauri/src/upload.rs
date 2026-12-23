@@ -65,7 +65,7 @@ pub fn up_cancel_direct_download(
 pub async fn up_add_addon_stream(
     app: State<'_, Arc<LocalService>>,
     st: State<'_, RenamerState>,
-    addon: State<'_, crate::upload_addons::AddonState>,
+    addon: State<'_, reborn_renamer::addons::AddonState>,
     stream_id: u32,
     mode: ScanMode,
 ) -> Res<AddReport> {

@@ -15,7 +15,6 @@ mod catalog;
 mod media_renamer;
 mod preview;
 mod requests;
-mod saved_addons;
 mod telegram;
 mod turbo;
 mod upload;
@@ -281,8 +280,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(Arc::clone(&state))
         .manage(upload::DirectDownload::default())
-        .manage(upload_addons::AddonState::default())
-        .manage(Arc::new(saved_addons::SavedAddons::default()))
+        .manage(reborn_renamer::addons::AddonState::default())
         .manage(reborn_renamer::preview::PreviewServer::default())
         .manage(media_renamer::commands::RenamerState::new(
             state.secrets(),

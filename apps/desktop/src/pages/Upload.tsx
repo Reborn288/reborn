@@ -696,13 +696,11 @@ export default function Upload({ ov, onSettings, onChanged, settingsVersion = 0,
           <Source tint="bg-purple-500/25 text-purple-300" icon={<Newspaper size={18} />} title={t("upload.remote.addNzb")} hint={t("upload.sources.nzb")} loading={busy === "nzb"} disabled={!!busy} onClick={addNzbFiles} />
         )}
         <Source tint="bg-sky-500/25 text-sky-300" icon={<Send size={18} />} title={t("telegram.search.button")} hint={t("upload.sources.telegram")} loading={busy === "telegram"} disabled={!!busy} onClick={() => setTelegramOpen(true)} />
-        {!webUi() && (
-          <Source tint="bg-amber-500/25 text-amber-300" icon={<Puzzle size={18} />} title={t("upload.addons.button")} hint={t("upload.sources.addons")} disabled={!!busy} expanded={addonsOpen} onClick={() => {
-            setAddonsOpen(!addonsOpen);
-            setLinkOpen(false);
-            setDirectDownload(null);
-          }} />
-        )}
+        <Source tint="bg-amber-500/25 text-amber-300" icon={<Puzzle size={18} />} title={t("upload.addons.button")} hint={t("upload.sources.addons")} disabled={!!busy} expanded={addonsOpen} onClick={() => {
+          setAddonsOpen(!addonsOpen);
+          setLinkOpen(false);
+          setDirectDownload(null);
+        }} />
       </div>
 
       <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-card p-3 shadow-card">

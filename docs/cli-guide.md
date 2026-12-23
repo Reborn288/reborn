@@ -284,6 +284,14 @@ pensados para un servidor:
   separan con `:`, o `;` en Windows). Sin carpetas de subida este botón dice
   cómo configurarlas, y el resto de orígenes funcionan igual.
 
+**Addons** funciona como en la app: pega la URL del manifiesto de un addon de
+Stremio, elige el título y la fuente, y el servidor la sube directamente, sin
+pasar por el equipo o el móvil desde el que abres la web. Los addons quedan
+guardados en el llavero o, si no hay (Docker, NAS), en un archivo privado de
+la carpeta de datos. Usa un solo dispositivo a la vez: el addon conectado es
+común a todas las pestañas abiertas. Sin llavero, si `reborn web` se reinicia a mitad de
+una subida desde Addons o desde un enlace directo, hay que volver a añadirla.
+
 Si prefieres que suba el servidor con tu equipo apagado, copia antes los
 archivos a una carpeta de subida (`-P` permite reanudar la copia):
 

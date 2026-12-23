@@ -1192,9 +1192,12 @@ real en la app Mac.
 
 ## Addons de Stremio en «Subir»
 
-**Implementado en escritorio.** «Addons» guarda las URLs de manifiesto en el almacén de
-credenciales del sistema. Permite consultar catálogos con portadas, seleccionar episodios
+**Implementado en escritorio y en la interfaz web.** «Addons» guarda las URLs de manifiesto
+en el almacén de credenciales del sistema; la web sin llavero (Docker, NAS) las guarda en
+`saved-addons.secrets.json`, en la carpeta de datos y con permisos `0600`. Permite consultar catálogos con portadas, seleccionar episodios
 y preparar fuentes de archivos HTTPS en la lista de revisión de «Subir».
 
 **Validado con Stremtir:** manifiesto, catálogos, episodios, portadas y respuesta parcial
-HTTP de las fuentes directas. **Simulado:** importación y flujo de publicación.
+HTTP de las fuentes directas. **Simulado:** importación y flujo de publicación, y toda la
+parte web (API con un addon local y pantalla en tamaño móvil con `VITE_MOCK=1`).
+**Pendiente:** probar la web con un addon real y en un Docker real.

@@ -27,6 +27,11 @@ guarda la credencial emitida en `coordinator.token` junto a `worker.json`,
 con permisos `0600` en Unix. Su lectura requiere configurar
 `REBORN_COORDINATOR_TOKEN_FILE` con la ruta del archivo.
 
+Las URLs de los addons de Stremio pueden llevar claves. Van al llavero; sin
+llavero, la app de escritorio no las guarda y `reborn web` las escribe sin
+cifrar en `saved-addons.secrets.json`, en la carpeta de datos, con permisos
+`0600` (solo en Unix). La interfaz nunca las recibe de vuelta.
+
 Nombres: `alldebrid.api_key`, `usenet.<perfil>.password`, `coordinator.token`.
 
 ## Interfaz web del worker
