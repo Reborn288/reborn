@@ -6,7 +6,7 @@
 
 use reborn_worker::requests::{
     BulkOutcome, CatalogResults, NewReport, ReportOutcome, ReportPage, ReportQuery, RequestPage,
-    SeasonEpisode, SeasonEpisodes, RequestQuery, RequestsMe, TitleDetail, TitlePage, TitleQuery,
+    RequestQuery, RequestsMe, SeasonEpisode, SeasonEpisodes, TitleDetail, TitlePage, TitleQuery,
 };
 use reborn_worker::service::{LocalService, Res};
 use std::sync::Arc;

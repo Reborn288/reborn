@@ -491,13 +491,88 @@ impl WorkerContext {
         if self.account_suspended() {
             return (false, false);
         }
-        let nzb = self.config.accepts_nzb_links() && self.config.source_profile().is_some();
+        let nzb = self.takes_nzb_jobs();
         let hoster = self.config.accepts_hoster_links()
             && matches!(self.secrets.get(names::ALLDEBRID_API_KEY), Ok(Some(_)))
             && !self
                 .source_account()
-                .is_some_and(|a| self.hoster_ban.is_banned(&a));
+                .is_some_and(|a| self.hoster_ban.is_banned(&a))
+            && !self.account_not_premium();
         (nzb, hoster)
+    }
+
+    /// NZB jobs need a Usenet account to download from, not AllDebrid.
+    pub fn takes_nzb_jobs(&self) -> bool {
+        self.config.accepts_nzb_links() && self.config.source_profile().is_some()
+    }
+
+    /// The configured AllDebrid account cannot download: it is not premium.
+    pub fn account_not_premium(&self) -> bool {
+        self.config.accepts_hoster_links()
+            && self.hoster_ban.any_not_premium()
+            && self
+                .source_account()
+                .is_some_and(|a| self.hoster_ban.is_not_premium(&a))
+    }
+
+    /// Asks AllDebrid whether the account is premium when it is time to. No
+    /// answer changes nothing: a network problem never stops the work.
+    pub async fn refresh_premium(&self) {
+        if !self.config.accepts_hoster_links() {
+            return;
+        }
+        let Some(account) = self.source_account() else {
+            return;
+        };
+        if !self.hoster_ban.premium_check_due(&account) {
+            return;
+        }
+        let Ok(provider) = self.alldebrid() else {
+            return;
+        };
+        match provider.client().account().await {
+            Ok(info) => self.record_premium(&account, &info),
+            Err(SourceError::Auth(m)) if reborn_provider_alldebrid::is_suspension(&m) => {
+                self.hoster_ban.suspend(&account);
+            }
+            Err(e) => {
+                tracing::info!(error = %e, "could not check whether the AllDebrid account is premium");
+                self.hoster_ban.premium_unknown(&account);
+            }
+        }
+    }
+
+    fn record_premium(&self, account: &str, info: &reborn_provider_alldebrid::AccountInfo) {
+        self.status.set_premium(info.is_premium, info.premium_until);
+        if !self.hoster_ban.set_premium(account, info) {
+            return;
+        }
+        if info.is_premium {
+            tracing::info!("the AllDebrid account is premium again");
+            self.status.clear_error();
+        } else {
+            self.warn_not_premium();
+        }
+    }
+
+    fn warn_not_premium(&self) {
+        let message = crate::hoster_ban::NOT_PREMIUM_MESSAGE;
+        tracing::warn!("{message}");
+        self.status
+            .record_error(crate::status::ErrorKind::Account, message, false);
+    }
+
+    /// Whether `e` is AllDebrid refusing a job for not being premium; if so,
+    /// no more hoster jobs are taken.
+    pub(crate) fn refused_for_premium(&self, e: &WorkerError) -> bool {
+        if !e.is_account_problem() || !reborn_provider_alldebrid::needs_premium(&e.to_string()) {
+            return false;
+        }
+        if let Some(account) = self.source_account() {
+            self.hoster_ban.refused_premium(&account);
+        }
+        self.warn_not_premium();
+        true
     }
 
     /// Whether the configured AllDebrid key belongs to a suspended account.
@@ -1372,7 +1447,7 @@ pub(crate) async fn server_size(
 }
 
 /// Validates the AllDebrid key without starting any transfer, and whether the
-/// account is suspended.
+/// account is suspended or premium.
 pub async fn check_alldebrid(
     ctx: &WorkerContext,
 ) -> Result<reborn_provider_alldebrid::AccountInfo, WorkerError> {
@@ -1397,7 +1472,12 @@ pub async fn check_alldebrid(
     };
     match provider.client().check_account(ACCOUNT_CHECK_MAGNET).await {
         AccountCheck::Suspended(_) => Err(suspend()),
-        _ => Ok(info),
+        _ => {
+            if let Some(a) = &account {
+                ctx.record_premium(a, &info);
+            }
+            Ok(info)
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 // Typed wrappers over the Tauri commands (see src-tauri/src/lib.rs).
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { SPEED_LABEL, speedUnit } from "./units";
 
 declare global {
   interface Window { __TAURI_INTERNALS__?: unknown }
@@ -167,10 +168,34 @@ export interface SchedulePolicy {
   allowed_days?: Day[];
   timezone?: string | null;
 }
+export type AfterAction = "pause" | "poweroff";
+export type AfterScope = "current" | "queue";
+export interface AfterPlan {
+  action: AfterAction;
+  scope: AfterScope;
+}
+export type ScheduledStopMode =
+  | { kind: "finish_current" }
+  | { kind: "exact" }
+  | { kind: "window"; deadline_at: number };
+export interface ScheduledStop {
+  action: AfterAction;
+  /** Unix timestamp (seconds) when the stop triggers. */
+  at: number;
+  mode: ScheduledStopMode;
+}
+export type AfterNotice =
+  | { kind: "missed"; at: number; action: AfterAction }
+  | { kind: "poweroff_failed"; error: string }
+  | { kind: "no_permission"; error: string };
 export interface Overview {
   alldebrid_configured: boolean;
   /** The stored AllDebrid key's account is suspended: the worker takes no work. */
   account_suspended?: boolean;
+  /** The AllDebrid account is not premium: no hoster jobs until it is. */
+  account_not_premium?: boolean;
+  /** NZB jobs can be taken: they do not need AllDebrid. */
+  nzb_jobs?: boolean;
   proxy_passwords_configured?: { alldebrid: boolean; direct: boolean };
   /** «Subir» can take an AllDebrid link (the account is configured). */
   upload_from_link?: boolean;
@@ -204,6 +229,20 @@ export interface Overview {
   usenet_accounts?: AccountView[];
   /** Effective checker account, including legacy configurations. */
   checker_profile?: string | null;
+  /** Whether host poweroff is allowed in this client. */
+  can_poweroff?: boolean;
+  /** Scheduled action once the current coordinated upload finishes. */
+  after_current?: AfterAction | null;
+  /** Scheduled action once local «Subir» uploads finish. */
+  upload_after?: AfterPlan | null;
+  /** One-shot time-based stop/poweroff plan. */
+  scheduled_stop?: ScheduledStop | null;
+  /** The time to stop has come: waiting for what is being uploaded. */
+  stopping?: AfterAction | null;
+  /** Unix timestamp (seconds) when a pending host poweroff will fire. */
+  poweroff_at?: number | null;
+  /** What went wrong with a stop, until dismissed. */
+  after_notice?: AfterNotice | null;
 }
 export type UsenetRole = "download" | "upload" | "both" | "checker";
 export type UpdateState =
@@ -325,6 +364,12 @@ export const ipc = {
   checkAlldebrid: () => call<{ username: string; premium: boolean; premium_until: number | null }>("check_alldebrid"),
   checkUsenet: (role: "source" | "destination", profile?: string) => call<UsenetCheck>("check_usenet", { role, profile }),
   setManualPause: (paused: boolean) => call<void>("set_manual_pause", { paused }),
+  setAfterCurrent: (action: AfterAction | null) => call<void>("set_after_current", { action }),
+  setUploadAfter: (plan: AfterPlan | null) => call<void>("set_upload_after", { plan }),
+  setScheduledStop: (stop: ScheduledStop | null) => call<void>("set_scheduled_stop", { stop }),
+  cancelPoweroff: () => call<void>("cancel_poweroff"),
+  poweroffNow: () => call<void>("poweroff_now"),
+  dismissAfterNotice: () => call<void>("dismiss_after_notice"),
   resetUploadCap: () => call<void>("reset_upload_cap"),
   join: (url: string, token: string, name: string, consent: boolean) => call<string>("coordinator_join", { url, token, name, consent }),
   setCoordinatorUrl: (url: string) => call<void>("coordinator_set_url", { url }),
@@ -366,13 +411,14 @@ export function formatBytes(n: number): string {
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${u[i]}`;
 }
 
-/** Speeds are shown in bits, as connections are sold (amounts stay in bytes). */
+/** Speeds are shown in the unit chosen in the left menu (amounts stay in bytes). */
 export function formatSpeed(bytesPerSec: number): string {
-  const bits = bytesPerSec * 8;
-  if (!bits || bits < 1) return "0 Mbps";
-  const u = ["bps", "Kbps", "Mbps", "Gbps", "Tbps"];
-  const i = Math.min(u.length - 1, Math.floor(Math.log10(bits) / 3));
-  const v = bits / 10 ** (i * 3);
+  const unit = speedUnit();
+  const n = unit === "bits" ? bytesPerSec * 8 : bytesPerSec;
+  if (!n || n < 1) return `0 ${SPEED_LABEL[unit]}`;
+  const u = unit === "bits" ? ["bps", "Kbps", "Mbps", "Gbps", "Tbps"] : ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"];
+  const i = Math.min(u.length - 1, Math.floor(Math.log10(n) / 3));
+  const v = n / 10 ** (i * 3);
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${u[i]}`;
 }
 

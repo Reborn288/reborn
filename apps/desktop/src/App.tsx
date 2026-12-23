@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Card, Field, Logo, PasswordInput } from "./components/ui";
 import Sidebar, { type Page } from "./components/Sidebar";
+import { StopBanner } from "./components/StopControls";
 import type { FixTarget } from "./lib/errors";
 import { ipc, isWeb, onAuthenticationRequired, webLogin, webLogout, webSession, webUi, type Overview } from "./lib/ipc";
 import ServerPicker from "./components/ServerPicker";
@@ -12,8 +13,10 @@ import Requests from "./pages/Requests";
 import SettingsPage, { type LeaveGuard } from "./pages/SettingsPage";
 import Upload from "./pages/Upload";
 import Setup from "./pages/Setup";
+import { useSpeedUnit } from "./lib/units";
 
 export default function App() {
+  useSpeedUnit(); // every speed on screen follows the chosen unit
   const { i18n, t } = useTranslation();
   const [page, setPage] = useState<Page>("collaborate");
   const [ov, setOv] = useState<Overview | null>(null);
@@ -151,7 +154,7 @@ export default function App() {
   let body;
   if (page === "settings") body = <SettingsPage ov={ov} focus={focus} onRecheck={refresh} leaveGuard={leaveGuard} />;
   else if (page === "renamer" && !isWeb()) body = <MediaRenamer onSettings={openSettings} settingsVersion={settingsVersion} />;
-  else if (page === "upload") body = <Upload ov={ov} onSettings={openSettings} settingsVersion={settingsVersion} onRenamer={webUi() ? undefined : () => go("renamer")} />;
+  else if (page === "upload") body = <Upload ov={ov} onSettings={openSettings} onChanged={refresh} settingsVersion={settingsVersion} onRenamer={webUi() ? undefined : () => go("renamer")} />;
   else if (page === "catalog") body = <Catalog ov={ov} />;
   else if (page === "requests") body = <Requests />;
   else if (setup)
@@ -165,11 +168,14 @@ export default function App() {
         }}
       />
     );
-  else body = <Dashboard ov={ov} onSettings={(target) => openSettings(target ?? null)} />;
+  else body = <Dashboard ov={ov} onSettings={(target) => openSettings(target ?? null)} onChanged={refresh} />;
   return (
     <div className="flex h-screen overflow-hidden">
       <Sidebar page={page} onPage={go} ov={ov} nick={nick} onRecheck={refresh} onLogout={isWeb() && passwordRequired ? logOut : null} />
-      <main className="min-w-0 flex-1 overflow-y-auto">{body}</main>
+      <main className="min-w-0 flex-1 overflow-y-auto">
+        <StopBanner ov={ov} onChanged={refresh} />
+        {body}
+      </main>
       {webUi() && <ServerPicker />}
     </div>
   );

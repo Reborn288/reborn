@@ -5,6 +5,7 @@
 //! * [`schedule`]: breaks, daily quotas, allowed hours (persisted counters).
 //! * [`runner`]: standalone transfers (link → NZB + private manifest).
 
+mod after;
 pub mod browser_source;
 pub mod config;
 pub mod coordinated;
@@ -15,6 +16,7 @@ pub mod local_remote;
 pub mod local_upload;
 mod nzb_repair;
 pub mod nzb_source;
+pub mod power;
 pub mod replica;
 pub mod requests;
 pub mod retention;
@@ -27,7 +29,9 @@ pub mod status;
 pub mod stremio;
 pub mod telegram;
 
+pub use after::AfterNotice;
 pub use config::{
     NetworkSettings, Paths, ProviderProxy, ProxyProvider, UsenetProfile, WorkerConfig,
 };
+pub use power::{AfterAction, AfterPlan, AfterScope, ScheduledStop, ScheduledStopMode};
 pub use runner::{ProxyCheck, WorkerContext, WorkerError};

@@ -32,6 +32,7 @@ pub async fn serve(
     password_file: Option<&FilePath>,
     allowed_host: &[String],
     secure_cookie: bool,
+    allow_poweroff: bool,
 ) -> Result<(), String> {
     let password = password_file.map(read_password).transpose()?;
     let require_password = !listen.ip().is_loopback();
@@ -57,7 +58,9 @@ pub async fn serve(
     }
     let auth = AuthState::new(password.as_ref(), require_password, secure_cookie, hosts)?;
     drop(password);
-    let service = Arc::new(LocalService::web().map_err(|e| reborn_core::redact(&e))?);
+    let service = Arc::new(
+        LocalService::web_with_poweroff(allow_poweroff).map_err(|e| reborn_core::redact(&e))?,
+    );
     if let Err(error) = service.auto_start().await {
         eprintln!("worker could not start: {}", reborn_core::redact(&error));
     }
@@ -290,6 +293,20 @@ async fn command(
         "set_manual_pause" => {
             call::<Pause, _, _, _>(args, |a| service.set_manual_pause(a.paused)).await
         }
+        "set_after_current" => {
+            call::<SetAfterCurrent, _, _, _>(args, |a| service.set_after_current(a.action)).await
+        }
+        "set_upload_after" => {
+            call::<SetUploadAfter, _, _, _>(args, |a| service.set_upload_after(a.plan)).await
+        }
+        "set_scheduled_stop" => {
+            call::<SetScheduledStop, _, _, _>(args, |a| service.set_scheduled_stop(a.stop)).await
+        }
+        "cancel_poweroff" => call::<Empty, _, _, _>(args, |_| service.cancel_poweroff()).await,
+        "poweroff_now" => call::<Empty, _, _, _>(args, |_| service.poweroff_now()).await,
+        "dismiss_after_notice" => {
+            call::<Empty, _, _, _>(args, |_| service.dismiss_after_notice()).await
+        }
         "reset_upload_cap" => call::<Empty, _, _, _>(args, |_| service.reset_upload_cap()).await,
         "coordinator_join" => {
             call::<Join, _, _, _>(args, |a| {
@@ -339,6 +356,18 @@ struct Role {
 #[derive(serde::Deserialize)]
 struct Pause {
     paused: bool,
+}
+#[derive(serde::Deserialize)]
+struct SetAfterCurrent {
+    action: Option<reborn_worker::AfterAction>,
+}
+#[derive(serde::Deserialize)]
+struct SetUploadAfter {
+    plan: Option<reborn_worker::AfterPlan>,
+}
+#[derive(serde::Deserialize)]
+struct SetScheduledStop {
+    stop: Option<reborn_worker::ScheduledStop>,
 }
 #[derive(serde::Deserialize)]
 struct Join {
@@ -435,8 +464,10 @@ async fn static_asset(request: Request<Body>) -> Response {
     response
 }
 
+/// The image hosts must match the desktop app's (`csp` in `tauri.conf.json`):
+/// the posters of «Peticiones» and «Catálogo» come from TMDB.
 fn apply_security_headers(h: &mut axum::http::HeaderMap) {
-    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: https://image.tmdb.org; connect-src 'self'"));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),

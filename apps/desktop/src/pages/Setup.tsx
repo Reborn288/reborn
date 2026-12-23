@@ -70,7 +70,8 @@ export default function Setup({ ov, onDone, onRecheck }: { ov: Overview; onDone:
       if (source === "alldebrid") {
         await ipc.saveConfig(next);
         if (apiKey.trim()) await saveSecret("alldebrid", apiKey);
-        await ipc.checkAlldebrid();
+        // without premium it cannot download: no point in going on
+        if (!(await ipc.checkAlldebrid()).premium) throw "MUST_BE_PREMIUM";
       } else {
         const previous = cfg!.usenet_profiles.find((p) => p.name === PROFILE.source);
         const profile = profileFrom(PROFILE.source, src, previous);

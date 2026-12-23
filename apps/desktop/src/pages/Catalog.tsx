@@ -504,7 +504,9 @@ function TitleCard({ title, filters, action, onPlay, onDownload }: {
   useEffect(() => { setExtra([]); setMore("idle"); }, [title]);
   const versions = [...title.versions, ...extra];
   const hasMore = versions.length < title.version_count;
-  const img = poster(title.poster_path);
+  const [failed, setFailed] = useState<string | null>(null);
+  const src = poster(title.poster_path);
+  const img = src !== failed ? src : null;
   const qualities = [...new Set(title.versions.map((v) => [v.resolution, v.hdr].filter(Boolean).join(" ")).filter(Boolean))].slice(0, 4);
   const seasons = title.kind === "tv" ? [...new Set(versions.map((v) => v.season).filter((s): s is number => s !== null))].sort(bySeason) : [];
   // a series by season (like «Peticiones»); a film as it comes
@@ -542,7 +544,7 @@ function TitleCard({ title, filters, action, onPlay, onDownload }: {
     <li className="rounded-2xl border border-line bg-card">
       <button type="button" className="flex w-full items-start gap-3 p-3 text-left" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         {img
-          ? <img src={img} alt="" referrerPolicy="no-referrer" loading="lazy" className="h-[72px] w-12 shrink-0 rounded-md bg-field object-cover" />
+          ? <img src={img} alt="" onError={() => setFailed(img)} referrerPolicy="no-referrer" loading="lazy" className="h-[72px] w-12 shrink-0 rounded-md bg-field object-cover" />
           : <span className="flex h-[72px] w-12 shrink-0 items-center justify-center rounded-md bg-field text-muted">{title.kind === "tv" ? <Tv size={18} /> : <Film size={18} />}</span>}
         <span className="min-w-0 flex-1">
           <span className="block truncate font-medium text-ink">

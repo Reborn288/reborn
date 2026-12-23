@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged by Tauri into the app's Info.plist. Without this text macOS refuses
+     the shutdown request instead of asking the user. -->
+<plist version="1.0">
+<dict>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Reborn solo lo usa para apagar el equipo cuando tú lo programas. / Reborn only uses this to shut down the computer when you schedule it.</string>
+</dict>
+</plist>

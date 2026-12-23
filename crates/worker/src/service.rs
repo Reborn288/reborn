@@ -1,8 +1,10 @@
 //! Local worker controls shared by the desktop and browser interfaces.
 
+use crate::after::{AfterNotice, AfterStop};
 use crate::config::{Paths, SourceKind, UsenetProfile};
 use crate::local_remote::RemoteListing;
 use crate::local_upload::{LocalJob, LocalPublicationStatus, LocalUploadView, LocalUploads};
+use crate::power::{AfterAction, AfterPlan, ScheduledStop};
 use crate::requests::{
     BulkOutcome, CatalogResults, NewReport, ReportOutcome, ReportPage, ReportQuery, RequestPage,
     RequestQuery, RequestsClient, RequestsMe, SeasonEpisode, SeasonEpisodes, TitleDetail,
@@ -16,6 +18,7 @@ use reborn_transfer::ProgressSnapshot;
 use serde::Serialize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -28,7 +31,7 @@ pub struct LocalService {
     paths: Paths,
     secrets: Arc<LayeredStore>,
     web: bool,
-    ctx: RwLock<Arc<WorkerContext>>,
+    ctx: Arc<RwLock<Arc<WorkerContext>>>,
     operations: Mutex<Lifecycle>,
     worker_observer: Arc<Mutex<Option<Arc<RunObserver>>>>,
     worker_error: Arc<Mutex<Option<String>>>,
@@ -37,6 +40,7 @@ pub struct LocalService {
     updater: Arc<reborn_updater::Updater>,
     updater_stop: CancellationToken,
     local_uploads: Arc<LocalUploads>,
+    after: Arc<AfterStop>,
 }
 
 #[derive(Default)]
@@ -76,23 +80,33 @@ fn err(e: impl std::fmt::Display) -> String {
 
 impl LocalService {
     pub fn new() -> Res<Self> {
-        Self::open(false)
+        Self::open(false, true)
     }
 
     pub fn web() -> Res<Self> {
-        Self::open(true)
+        Self::open(true, false)
+    }
+
+    pub fn web_with_poweroff(allow_poweroff: bool) -> Res<Self> {
+        Self::open(true, allow_poweroff)
     }
 
     /// `reborn upload` and `reborn telegram`: like the web interface, with a
     /// queue file of its own (a web interface may be running at the same time).
     pub fn cli() -> Res<Self> {
         let (ctx, secrets) = Self::context(true)?;
-        Self::from_context_with_queue(ctx, secrets, true, "local_uploads-cli.json")
+        Self::from_context_with_queue_and_poweroff(
+            ctx,
+            secrets,
+            true,
+            "local_uploads-cli.json",
+            false,
+        )
     }
 
-    fn open(web: bool) -> Res<Self> {
+    fn open(web: bool, can_poweroff: bool) -> Res<Self> {
         let (ctx, secrets) = Self::context(web)?;
-        Self::from_context(ctx, secrets, web)
+        Self::from_context_with_poweroff(ctx, secrets, web, can_poweroff)
     }
 
     fn context(web: bool) -> Res<(WorkerContext, Arc<LayeredStore>)> {
@@ -109,6 +123,16 @@ impl LocalService {
 
     /// Constructs the service with an existing context, including its provider overrides.
     pub fn from_context(ctx: WorkerContext, secrets: Arc<LayeredStore>, web: bool) -> Res<Self> {
+        Self::from_context_with_poweroff(ctx, secrets, web, !web)
+    }
+
+    /// Constructs the service with an explicit `can_poweroff` policy.
+    pub fn from_context_with_poweroff(
+        ctx: WorkerContext,
+        secrets: Arc<LayeredStore>,
+        web: bool,
+        can_poweroff: bool,
+    ) -> Res<Self> {
         // The web interface keeps its own queue file: the desktop app may
         // share the data folder on the same computer.
         let queue = if web {
@@ -116,7 +140,7 @@ impl LocalService {
         } else {
             "local_uploads.json"
         };
-        Self::from_context_with_queue(ctx, secrets, web, queue)
+        Self::from_context_with_queue_and_poweroff(ctx, secrets, web, queue, can_poweroff)
     }
 
     /// As [`Self::from_context`], keeping the «Subir» queue in `queue` (a
@@ -126,6 +150,16 @@ impl LocalService {
         secrets: Arc<LayeredStore>,
         web: bool,
         queue: &str,
+    ) -> Res<Self> {
+        Self::from_context_with_queue_and_poweroff(ctx, secrets, web, queue, !web)
+    }
+
+    fn from_context_with_queue_and_poweroff(
+        ctx: WorkerContext,
+        secrets: Arc<LayeredStore>,
+        web: bool,
+        queue: &str,
+        can_poweroff: bool,
     ) -> Res<Self> {
         if web && let Some(url) = &ctx.config.coordinator.url {
             coordinator_url(url)?;
@@ -144,21 +178,48 @@ impl LocalService {
             ))
             .map_err(err)?,
         );
-        let local_uploads = LocalUploads::open(ctx.paths.data_dir.join(queue)).map_err(err)?;
+        let local_uploads =
+            Arc::new(LocalUploads::open(ctx.paths.data_dir.join(queue)).map_err(err)?);
+        let paths = ctx.paths.clone();
+        let ctx_lock = Arc::new(RwLock::new(Arc::new(ctx)));
+        let worker_observer: Arc<Mutex<Option<Arc<RunObserver>>>> = Arc::default();
+        let worker_loop_running = Arc::new(AtomicBool::new(false));
+        // Next to the queue, and like it one per kind of client.
+        let stop_file = |name: &str| paths.data_dir.join(queue.replace("local_uploads", name));
+        let after = AfterStop::new(
+            can_poweroff,
+            Arc::clone(&ctx_lock),
+            Arc::clone(&worker_observer),
+            Arc::clone(&worker_loop_running),
+            Arc::clone(&local_uploads),
+            stop_file("scheduled_stop"),
+            stop_file("paused_by_poweroff"),
+        );
+
         Ok(Self {
-            paths: ctx.paths.clone(),
+            paths,
             secrets,
             web,
-            ctx: RwLock::new(Arc::new(ctx)),
+            ctx: ctx_lock,
             operations: Mutex::default(),
-            worker_observer: Arc::default(),
+            worker_observer,
             worker_error: Arc::default(),
-            worker_loop_running: Arc::new(AtomicBool::new(false)),
+            worker_loop_running,
             worker_parked: Arc::new(AtomicBool::new(false)),
             updater,
             updater_stop: CancellationToken::new(),
-            local_uploads: Arc::new(local_uploads),
+            local_uploads,
+            after,
         })
+    }
+
+    /// Overrides the host poweroff command and countdown delay (for tests).
+    pub fn set_poweroff_hook(
+        &self,
+        delay: Duration,
+        hook: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+    ) {
+        self.after.set_hook(delay, Arc::new(hook));
     }
 
     pub fn secrets(&self) -> Arc<LayeredStore> {
@@ -179,16 +240,20 @@ impl LocalService {
             let loop_running = Arc::clone(&self.worker_loop_running);
             let parked = Arc::clone(&self.worker_parked);
             let local_uploads = Arc::clone(&self.local_uploads);
+            let after = Arc::clone(&self.after);
             // Restart only when neither the coordinator jobs nor the uploads
-            // of «Subir» have work in progress, so nobody loses progress.
+            // of «Subir» have work in progress, so nobody loses progress, nor
+            // a stop about to happen.
             self.updater.spawn_auto_loop(
                 move || {
                     (!loop_running.load(Ordering::Acquire) || parked.load(Ordering::Acquire))
                         && local_uploads.is_idle()
+                        && !after.blocks_restart()
                 },
                 self.updater_stop.clone(),
             );
         }
+        self.after.restore().await;
         let ctx = self.ctx.read().await.clone();
         // Local uploads do not depend on coordinator readiness or its pull loop.
         self.local_uploads.resume_pending(ctx.clone());
@@ -201,6 +266,7 @@ impl LocalService {
     pub async fn shutdown(&self) {
         let mut lifecycle = self.operations.lock().await;
         lifecycle.closed = true;
+        self.after.close();
         self.local_uploads.preserve_for_restart();
         let _ = self
             .local_uploads
@@ -217,6 +283,7 @@ impl LocalService {
         if lifecycle.closed {
             return Err("worker service is shutting down".into());
         }
+        self.after.new_work().await;
         let ctx = self.ctx.read().await.clone();
         // Joined uploads are shared with the coordinator: never anonymously.
         let settings = &ctx.config.coordinator;
@@ -709,7 +776,10 @@ impl LocalService {
         self.local_uploads.nzb(id)
     }
 
-    pub fn local_upload_pause(&self, id: &str, paused: bool) -> bool {
+    pub async fn local_upload_pause(&self, id: &str, paused: bool) -> bool {
+        if !paused {
+            self.after.new_work().await;
+        }
         self.local_uploads.set_paused(id, paused)
     }
 
@@ -761,10 +831,21 @@ impl LocalService {
         let loop_running = Arc::clone(&self.worker_loop_running);
         let parked = Arc::clone(&self.worker_parked);
         let task_stop = stop.clone();
+        let after = Arc::clone(&self.after);
+        let on_drained = Arc::new(move || {
+            let after = Arc::clone(&after);
+            Box::pin(async move { after.collaborate_drained().await })
+                as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        });
+        let after = Arc::clone(&self.after);
+        let ended_stop = stop.clone();
         let updates = coordinated::UpdateHooks {
             ready: Some(self.updater.update_ready_flag()),
             parked: Some(Arc::clone(&parked)),
             wake: Some(self.updater.wake_handle()),
+            drain: Some(Arc::clone(&self.after.drain)),
+            on_drained: Some(on_drained),
+            max_jobs: None,
         };
         loop_running.store(true, Ordering::Release);
         let loop_client = Arc::clone(&client);
@@ -789,6 +870,12 @@ impl LocalService {
             *obs.lock().await = None;
             if let Err(e) = result {
                 *werr.lock().await = Some(err(e));
+                // Nothing more will be uploaded: the stop chosen for the end
+                // of this upload still has to happen.
+                if !ended_stop.is_cancelled() {
+                    drop(_guard);
+                    after.collaborate_drained().await;
+                }
             }
         });
         lifecycle.worker = Some(RunningWorker { stop, task, client });
@@ -897,16 +984,15 @@ impl LocalService {
             let c = Arc::clone(&ctx);
             tokio::spawn(async move {
                 // only the expiry: no account check here
-                if let Ok(ad) = c.alldebrid()
-                    && let Ok(a) = ad.client().account().await
-                {
-                    c.status.set_premium(a.is_premium, a.premium_until);
-                }
+                c.refresh_premium().await;
             });
         }
+        let after = self.after.view();
         Ok(Overview {
             alldebrid_configured: ready.alldebrid,
             account_suspended: ctx.account_suspended(),
+            account_not_premium: ctx.account_not_premium(),
+            nzb_jobs: ctx.takes_nzb_jobs(),
             proxy_passwords_configured: ProxyPasswordsView {
                 alldebrid: matches!(
                     ctx.secrets.get(&names::proxy_password("alldebrid")),
@@ -980,6 +1066,13 @@ impl LocalService {
             update_status: self.updater.status(),
             status,
             app_version: crate::status::APP_VERSION,
+            can_poweroff: self.after.can_poweroff,
+            after_current: after.after_current,
+            upload_after: after.upload_after,
+            scheduled_stop: after.scheduled_stop,
+            stopping: after.stopping,
+            poweroff_at: after.poweroff_at,
+            after_notice: after.notice,
         })
     }
 
@@ -1095,6 +1188,12 @@ impl LocalService {
         self.ctx.read().await.account_suspended()
     }
 
+    /// The same when it is not premium and that stops all the work.
+    pub async fn stopped_without_premium(&self) -> bool {
+        let ctx = self.ctx.read().await.clone();
+        ctx.account_not_premium() && !ctx.takes_nzb_jobs()
+    }
+
     pub async fn check_alldebrid(&self) -> Res<serde_json::Value> {
         let ctx = self.ctx.read().await.clone();
         let a = runner::check_alldebrid(&ctx).await.map_err(err)?;
@@ -1127,6 +1226,7 @@ impl LocalService {
     }
 
     pub async fn set_manual_pause(&self, paused: bool) -> Res<()> {
+        self.after.user_paused_or_resumed();
         let ctx = self.ctx.read().await.clone();
         let mut s = ctx.scheduler.lock().await;
         s.set_manual_pause(paused);
@@ -1134,6 +1234,46 @@ impl LocalService {
             s.skip_break();
         }
         s.save(&ctx.paths.counters_file()).map_err(err)
+    }
+
+    /// A job of «Colaborar» is in progress.
+    pub async fn uploading_for_coordinator(&self) -> bool {
+        self.worker_observer.lock().await.is_some()
+    }
+
+    /// Pauses or powers off once the upload of «Colaborar» in progress ends.
+    pub async fn set_after_current(&self, action: Option<AfterAction>) -> Res<()> {
+        self.after.set_after_current(action).await
+    }
+
+    /// The same for the uploads of «Subir».
+    pub async fn set_upload_after(&self, plan: Option<AfterPlan>) -> Res<()> {
+        self.after.set_upload_after(plan).await
+    }
+
+    /// Pauses or powers off at a given time (saved: it survives a restart).
+    pub async fn set_scheduled_stop(&self, stop: Option<ScheduledStop>) -> Res<()> {
+        self.after.set_scheduled_stop(stop).await
+    }
+
+    /// Cancels the stop under way and resumes what it had paused.
+    pub async fn cancel_poweroff(&self) -> Res<()> {
+        self.after.cancel_stop().await;
+        Ok(())
+    }
+
+    /// When the computer powers off, while the countdown runs.
+    pub fn poweroff_at(&self) -> Option<i64> {
+        self.after.view().poweroff_at
+    }
+
+    pub async fn poweroff_now(&self) -> Res<()> {
+        self.after.poweroff_now().await
+    }
+
+    pub async fn dismiss_after_notice(&self) -> Res<()> {
+        self.after.dismiss_notice();
+        Ok(())
     }
 
     /// Restarts the total upload cap (`stop_after_upload`) from zero.
@@ -1274,6 +1414,10 @@ pub struct Overview {
     alldebrid_configured: bool,
     /// The stored key's account is suspended: the worker takes no work.
     account_suspended: bool,
+    /// The AllDebrid account is not premium: no hoster jobs until it is.
+    account_not_premium: bool,
+    /// NZB jobs can be taken (they do not need AllDebrid).
+    nzb_jobs: bool,
     proxy_passwords_configured: ProxyPasswordsView,
     /// «Subir» can take an AllDebrid link (the account is configured).
     upload_from_link: bool,
@@ -1308,6 +1452,14 @@ pub struct Overview {
     update_status: reborn_updater::UpdateStatus,
     /// Usenet accounts with what each is used for.
     usenet_accounts: Vec<AccountView>,
+    can_poweroff: bool,
+    after_current: Option<AfterAction>,
+    upload_after: Option<AfterPlan>,
+    scheduled_stop: Option<ScheduledStop>,
+    /// The time to stop has come: waiting for what is being uploaded.
+    stopping: Option<AfterAction>,
+    poweroff_at: Option<i64>,
+    after_notice: Option<AfterNotice>,
 }
 
 #[derive(Serialize)]

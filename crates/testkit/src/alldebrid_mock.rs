@@ -66,6 +66,8 @@ pub struct AdState {
     /// Error code `magnet/upload` returns for every magnet (an account
     /// AllDebrid soft-banned: links say `LINK_DOWN`, magnets are refused).
     pub magnet_error: Mutex<Option<String>>,
+    /// The account is a free one: `user` says so.
+    pub not_premium: AtomicBool,
     /// Ids passed to `magnet/delete`.
     pub deleted_magnets: Mutex<Vec<u64>>,
 }
@@ -260,8 +262,9 @@ async fn user(State(st): State<Arc<AdState>>, RawQuery(q): RawQuery) -> Response
     if let Some(r) = guard_query(&st, &query(&q)) {
         return r;
     }
+    let premium = !st.not_premium.load(Ordering::SeqCst);
     ok(json!({"user": {
-        "username": "mockuser", "email": "user@example.invalid", "isPremium": true, "isSubscribed": false,
+        "username": "mockuser", "email": "user@example.invalid", "isPremium": premium, "isSubscribed": false,
         "isTrial": false, "premiumUntil": "1999999999", "lang": "en", "preferedDomain": "com",
         "fidelityPoints": 0, "limitedHostersQuotas": {}, "notifications": []
     }}))

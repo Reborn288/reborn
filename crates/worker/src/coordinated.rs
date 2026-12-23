@@ -725,12 +725,27 @@ impl Default for LoopTiming {
     }
 }
 
+/// [`sleep_or_stop`] while there is nothing to do; ends early when asked to
+/// drain.
+async fn idle_sleep(d: Duration, stop: &CancellationToken, updates: &UpdateHooks) {
+    let until = tokio::time::Instant::now() + d;
+    while !updates.is_draining() {
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() || sleep_or_stop(left.min(Duration::from_millis(500)), stop).await {
+            return;
+        }
+    }
+}
+
 async fn sleep_or_stop(d: Duration, stop: &CancellationToken) -> bool {
     tokio::select! {
         _ = tokio::time::sleep(d) => false,
         _ = stop.cancelled() => true,
     }
 }
+
+type OnDrainedHook =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
 /// Coordination hooks between the worker pull loop and the background
 /// auto-updater:
@@ -746,6 +761,13 @@ pub struct UpdateHooks {
     pub ready: Option<Arc<AtomicBool>>,
     pub parked: Option<Arc<AtomicBool>>,
     pub wake: Option<Arc<tokio::sync::Notify>>,
+    /// When true, the loop finishes the current job (no prefetch, no overlap),
+    /// delivers pending results, and awaits `on_drained` before continuing.
+    pub drain: Option<Arc<AtomicBool>>,
+    /// Async callback awaited once after the loop has cleanly drained a job.
+    pub on_drained: Option<OnDrainedHook>,
+    /// Stop cleanly after running this many jobs (used by CLI `--max-jobs`).
+    pub max_jobs: Option<u64>,
 }
 
 impl UpdateHooks {
@@ -753,6 +775,21 @@ impl UpdateHooks {
         self.ready
             .as_ref()
             .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+
+    /// Asked to drain, with someone to tell when done.
+    fn is_draining(&self) -> bool {
+        self.on_drained.is_some()
+            && self
+                .drain
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
+    }
+
+    async fn notify_drained(&self) {
+        if let Some(cb) = &self.on_drained {
+            cb().await;
+        }
     }
 }
 
@@ -853,6 +890,8 @@ struct Prefetched {
 /// One job that has handed off the foreground and still owns its assignment.
 struct Tail {
     task: tokio::task::JoinHandle<Result<bool, WorkerError>>,
+    /// The upload ended; only its result is still being delivered.
+    uploaded: CancellationToken,
     finished: CancellationToken,
     observer: Arc<RunObserver>,
 }
@@ -864,15 +903,20 @@ impl Tail {
     ) -> Self {
         let finished = CancellationToken::new();
         let signal_done = finished.clone().drop_guard();
+        let uploaded = CancellationToken::new();
+        let signal_uploaded = uploaded.clone().drop_guard();
         let task = tokio::spawn(async move {
             let _signal_done = signal_done;
-            Ok(match run.await? {
+            let outcome = run.await;
+            drop(signal_uploaded);
+            Ok(match outcome? {
                 Some(delivered) => delivered.await.is_ok(),
                 None => false,
             })
         });
         Self {
             task,
+            uploaded,
             finished,
             observer: Arc::clone(observer),
         }
@@ -889,6 +933,34 @@ async fn drain_tail(tail: &mut Option<Tail>) -> Result<bool, WorkerError> {
     result.map_err(|e| WorkerError::Other(format!("job tail failed: {e}")))?
 }
 
+/// Waits for everything in progress to end and be delivered. An unreachable
+/// coordinator holds this back only for [`DELIVERY_LIMIT`]: the user is
+/// waiting for the pause or the power-off.
+async fn drain_all(
+    client: &Arc<CoordinatorClient>,
+    prefetched: &mut Option<Prefetched>,
+    tail: &mut Option<Tail>,
+    completions: &Completions,
+    current: &Option<Arc<tokio::sync::Mutex<Option<Arc<RunObserver>>>>>,
+) -> Result<bool, WorkerError> {
+    release_prefetched(client, prefetched).await;
+    if let Some(t) = tail.as_ref() {
+        // Still uploading: it counts as the job in progress until it ends.
+        if let Some(c) = current {
+            *c.lock().await = Some(Arc::clone(&t.observer));
+        }
+        t.uploaded.cancelled().await;
+        if let Some(c) = current {
+            *c.lock().await = None;
+        }
+    }
+    let result = tokio::time::timeout(DELIVERY_LIMIT, drain_tail(tail))
+        .await
+        .unwrap_or(Ok(false));
+    completions.wait_idle(Some(DELIVERY_LIMIT)).await;
+    result
+}
+
 /// Hands a prepared-but-unstarted assignment back to the queue (the worker
 /// is stopping, parking or paused) so it does not sit leased until expiry.
 async fn release_prefetched(client: &CoordinatorClient, prefetched: &mut Option<Prefetched>) {
@@ -903,17 +975,24 @@ async fn release_prefetched(client: &CoordinatorClient, prefetched: &mut Option<
 async fn release_assignment(client: &CoordinatorClient, a: &proto::Assignment) {
     tracing::info!(job = %a.job_id, "releasing prepared assignment");
     let _ = client
-        .fail(&proto::FailRequest {
-            assignment_id: a.assignment_id.clone(),
-            lease_token: a.lease_token.clone(),
-            error: "released before start: worker not available".into(),
-            retryable: true,
-            retry_after_secs: None,
-            source_account: None,
-            release: true,
-            source_banned: false,
-        })
+        .fail(&release_request(
+            a,
+            "released before start: worker not available",
+        ))
         .await;
+}
+
+fn release_request(a: &proto::Assignment, why: &str) -> proto::FailRequest {
+    proto::FailRequest {
+        assignment_id: a.assignment_id.clone(),
+        lease_token: a.lease_token.clone(),
+        error: why.into(),
+        retryable: true,
+        retry_after_secs: None,
+        source_account: None,
+        release: true,
+        source_banned: false,
+    }
 }
 
 /// The coordinator's view of a failed run: whether it may be retried and,
@@ -968,6 +1047,11 @@ async fn checked_fail_request(
         return req;
     }
     if let Some(reason) = ctx.link_down_is_ban().await {
+        if ctx.account_not_premium() && !ctx.account_suspended() {
+            // Not a ban (it ends by paying): the job goes back untouched.
+            tracing::warn!(job = %a.job_id, %reason, "{}", crate::hoster_ban::NOT_PREMIUM_MESSAGE);
+            return release_request(a, crate::hoster_ban::NOT_PREMIUM_MESSAGE);
+        }
         let message = if ctx.account_suspended() {
             crate::hoster_ban::SUSPENDED_MESSAGE.to_string()
         } else {
@@ -989,6 +1073,9 @@ async fn checked_fail_request(
     req
 }
 
+/// How long a requested pause or power-off waits for the coordinator to take a
+/// finished upload's result.
+const DELIVERY_LIMIT: Duration = Duration::from_secs(2 * 60);
 /// How long a resolved link may sit unused before it must be resolved again
 /// (AllDebrid unlocks expire).
 const MAX_PREFETCH_AGE: Duration = Duration::from_secs(10 * 60);
@@ -1008,6 +1095,7 @@ async fn run_inner(
     let to_err = |e: CoordError| WorkerError::Other(e.to_string());
     let can_upload = ctx.config.active_profile().is_some();
     let mut prev_tail = None;
+    let mut jobs_run = 0u64;
     loop {
         if stop.is_cancelled() {
             release_prefetched(&client, prefetched).await;
@@ -1019,6 +1107,15 @@ async fn run_inner(
                 .status(proto::WorkerStatus::Paused, Some("worker stopped".into()))
                 .await;
             return Ok(LoopExit::Stopped);
+        }
+        if updates.is_draining() {
+            // Asked to stop with nothing in progress: do not claim another.
+            let result =
+                drain_all(&client, prefetched, &mut prev_tail, &completions, &current).await;
+            ctx.nntp_pool.close_all().await;
+            updates.notify_drained().await;
+            result?;
+            continue;
         }
         if updates.is_ready() {
             // A verified update is staged: park safely without claiming
@@ -1052,7 +1149,7 @@ async fn run_inner(
                 )
                 .await;
             let _parked = ParkGuard::enter(&updates.parked);
-            sleep_or_stop(timing.idle_poll, &stop).await;
+            idle_sleep(timing.idle_poll, &stop, &updates).await;
             continue;
         }
         if !can_upload {
@@ -1064,7 +1161,7 @@ async fn run_inner(
                 )
                 .await;
             let _parked = ParkGuard::enter(&updates.parked);
-            sleep_or_stop(timing.idle_poll, &stop).await;
+            idle_sleep(timing.idle_poll, &stop, &updates).await;
             continue;
         }
         let avail = ctx.availability().await;
@@ -1081,7 +1178,26 @@ async fn run_inner(
             tail_result?;
             let _ = client.status(status_of(&avail), None).await;
             let _parked = ParkGuard::enter(&updates.parked);
-            sleep_or_stop(timing.idle_poll, &stop).await;
+            idle_sleep(timing.idle_poll, &stop, &updates).await;
+            continue;
+        }
+        // An account that is not premium cannot download: noticed before
+        // taking a job. NZB jobs do not need it and go on.
+        ctx.refresh_premium().await;
+        if ctx.account_not_premium() && !ctx.takes_nzb_jobs() {
+            release_prefetched(&client, prefetched).await;
+            let tail_result = drain_tail(&mut prev_tail).await;
+            completions.wait_idle(None).await;
+            ctx.nntp_pool.close_all().await;
+            tail_result?;
+            let _ = client
+                .status(
+                    proto::WorkerStatus::Paused,
+                    Some("AllDebrid account is not premium".into()),
+                )
+                .await;
+            let _parked = ParkGuard::enter(&updates.parked);
+            idle_sleep(timing.idle_poll, &stop, &updates).await;
             continue;
         }
         // A prefetched assignment (claimed with `prefetch: true` and already
@@ -1126,6 +1242,21 @@ async fn run_inner(
                 &mut prev_tail,
             )
             .await?;
+            jobs_run += 1;
+            if maybe_drain_after_job(
+                &ctx,
+                &client,
+                prefetched,
+                &mut prev_tail,
+                &completions,
+                &updates,
+                &current,
+                jobs_run,
+            )
+            .await?
+            {
+                return Ok(LoopExit::Stopped);
+            }
             continue;
         }
         // A plain claim while the previous result is still being submitted
@@ -1170,7 +1301,7 @@ async fn run_inner(
                     true,
                 );
                 let _parked = ParkGuard::enter(&updates.parked);
-                sleep_or_stop(timing.idle_poll, &stop).await;
+                idle_sleep(timing.idle_poll, &stop, &updates).await;
                 continue;
             }
         };
@@ -1202,7 +1333,7 @@ async fn run_inner(
             let wait = Duration::from_secs(claim.retry_after_secs)
                 .clamp(timing.idle_poll, timing.max_idle_poll);
             let _parked = ParkGuard::enter(&updates.parked);
-            sleep_or_stop(wait, &stop).await;
+            idle_sleep(wait, &stop, &updates).await;
             continue;
         };
         tracing::info!(job = %a.job_id, attempt = a.attempt, "assignment received");
@@ -1224,7 +1355,55 @@ async fn run_inner(
             &mut prev_tail,
         )
         .await?;
+        jobs_run += 1;
+        if maybe_drain_after_job(
+            &ctx,
+            &client,
+            prefetched,
+            &mut prev_tail,
+            &completions,
+            &updates,
+            &current,
+            jobs_run,
+        )
+        .await?
+        {
+            return Ok(LoopExit::Stopped);
+        }
     }
+}
+
+/// Drains pending tail/completions after a job when `--max-jobs` or a user
+/// drain request is active. Returns `true` when the loop should exit cleanly.
+#[allow(clippy::too_many_arguments)]
+async fn maybe_drain_after_job(
+    ctx: &Arc<WorkerContext>,
+    client: &Arc<CoordinatorClient>,
+    prefetched: &mut Option<Prefetched>,
+    prev_tail: &mut Option<Tail>,
+    completions: &Arc<Completions>,
+    updates: &UpdateHooks,
+    current: &Option<Arc<tokio::sync::Mutex<Option<Arc<RunObserver>>>>>,
+    jobs_run: u64,
+) -> Result<bool, WorkerError> {
+    let hit_max = updates.max_jobs.is_some_and(|limit| jobs_run >= limit);
+    let draining = updates.is_draining();
+    if !hit_max && !draining {
+        return Ok(false);
+    }
+    let result = drain_all(client, prefetched, prev_tail, completions, current).await;
+    ctx.nntp_pool.close_all().await;
+    if draining {
+        updates.notify_drained().await;
+    }
+    result?;
+    if hit_max {
+        let _ = client
+            .status(proto::WorkerStatus::Paused, Some("max jobs reached".into()))
+            .await;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Runs one foreground assignment, handing it off only after its last read
@@ -1406,6 +1585,7 @@ async fn run_one(
             && !control.is_paused()
             && !stop.is_cancelled()
             && !updates.is_ready()
+            && !updates.is_draining()
         {
             debug_assert!(prev_tail.is_none());
             *prev_tail = Some(Tail::spawn(&observer, run));
@@ -1530,6 +1710,12 @@ async fn finish_assignment(
             // worker is stopping is a consequence of the stop (the transfer,
             // the download or the link resolution was cancelled).
             let stopped_by_shutdown = reason.is_none() && stop.is_cancelled();
+            if reason.is_none() && !stopped_by_shutdown && ctx.refused_for_premium(&e) {
+                // The job did nothing wrong: it goes back untouched, and the
+                // loop waits until the account is premium.
+                release_assignment(client, a).await;
+                return Ok(None);
+            }
             if reason.is_none() && !stopped_by_shutdown {
                 let _ = client.fail(&checked_fail_request(ctx, a, &e).await).await;
             }
@@ -1565,11 +1751,15 @@ async fn prefetch_next(
         if !ctx.availability().await.is_available()
             || stop.is_cancelled()
             || updates.is_ready()
+            || updates.is_draining()
             || ctx.account_suspended()
         {
             return None;
         }
         let (nzb, hoster) = ctx.source_capabilities();
+        if ctx.account_not_premium() && !nzb {
+            return None;
+        }
         let claim_sent = std::time::Instant::now();
         // Unreachable, busy or older coordinator (answers Empty): no
         // prefetch this time.
@@ -1620,6 +1810,7 @@ async fn prefetch_next(
             Err(e) if e.is_account_problem() => {
                 // Our AllDebrid account is the problem, not the link: give the
                 // job back untouched and let the inline run surface the error.
+                ctx.refused_for_premium(&e);
                 drop(heartbeats);
                 release_assignment(client, &a).await;
                 return None;
@@ -2596,6 +2787,7 @@ mod tests {
                 ready: Some(Arc::clone(&ready)),
                 parked: Some(Arc::clone(&parked)),
                 wake: None,
+                ..Default::default()
             },
         ));
         until(async || {
@@ -2785,9 +2977,44 @@ mod tests {
         CancellationToken,
         tokio::task::JoinHandle<Result<LoopExit, WorkerError>>,
     ) {
+        let (coordinator, ad, ctx, stop) = dead_links_ctx(magnet_error).await;
+        let ctx = Arc::new(ctx);
+        let task = spawn_loop(&coordinator, &ctx, &stop);
+        (coordinator, ad, ctx, stop, task)
+    }
+
+    fn spawn_loop(
+        coordinator: &CoordinatorMock,
+        ctx: &Arc<WorkerContext>,
+        stop: &CancellationToken,
+    ) -> tokio::task::JoinHandle<Result<LoopExit, WorkerError>> {
+        let (_, token) = coordinator.register_worker("ban-test");
+        let client =
+            Arc::new(CoordinatorClient::new(&coordinator.url, Secret::new(token)).unwrap());
+        let timing = LoopTiming {
+            idle_poll: Duration::from_millis(20),
+            max_idle_poll: Duration::from_millis(40),
+            ..LoopTiming::default()
+        };
+        tokio::spawn(run_loop(
+            Arc::clone(ctx),
+            client,
+            stop.clone(),
+            timing,
+            None,
+        ))
+    }
+
+    async fn dead_links_ctx(
+        magnet_error: Option<&str>,
+    ) -> (
+        CoordinatorMock,
+        AllDebridMock,
+        WorkerContext,
+        CancellationToken,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let coordinator = CoordinatorMock::start().await;
-        let (_, token) = coordinator.register_worker("ban-test");
         let ad = AllDebridMock::start().await;
         *ad.state.magnet_error.lock().unwrap() = magnet_error.map(str::to_owned);
         let nntp = MockNntp::start(MockNntpConfig::default()).await;
@@ -2836,24 +3063,8 @@ mod tests {
             retry_base: Duration::from_millis(1),
             ..Default::default()
         };
-        let ctx = Arc::new(ctx);
-        let client =
-            Arc::new(CoordinatorClient::new(&coordinator.url, Secret::new(token)).unwrap());
-        let stop = CancellationToken::new();
-        let timing = LoopTiming {
-            idle_poll: Duration::from_millis(20),
-            max_idle_poll: Duration::from_millis(40),
-            ..LoopTiming::default()
-        };
-        let task = tokio::spawn(run_loop(
-            Arc::clone(&ctx),
-            client,
-            stop.clone(),
-            timing,
-            None,
-        ));
         std::mem::forget(nntp);
-        (coordinator, ad, ctx, stop, task)
+        (coordinator, ad, ctx, CancellationToken::new())
     }
 
     #[tokio::test]
@@ -2933,6 +3144,107 @@ mod tests {
             .unwrap();
         assert!(!ctx.account_suspended());
         until(async || coordinator.claims().len() > claims).await;
+        stop.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap();
+    }
+
+    /// Runs a worker whose account AllDebrid describes as `free`, with links
+    /// failing as `error`.
+    async fn without_premium(
+        free: bool,
+        error: &str,
+        nzb: bool,
+    ) -> (
+        CoordinatorMock,
+        AllDebridMock,
+        Arc<WorkerContext>,
+        CancellationToken,
+        tokio::task::JoinHandle<Result<LoopExit, WorkerError>>,
+    ) {
+        let (coordinator, ad, mut ctx, stop) = dead_links_ctx(None).await;
+        ad.state
+            .not_premium
+            .store(free, std::sync::atomic::Ordering::SeqCst);
+        for link in [
+            "https://hoster.example/dead-1",
+            "https://hoster.example/dead-2",
+        ] {
+            ad.state.links.lock().unwrap().get_mut(link).unwrap().error = Some(error.into());
+        }
+        if nzb {
+            ctx.config.usenet_profiles[0].role = Some(crate::config::UsenetRole::Both);
+            assert!(ctx.takes_nzb_jobs());
+        }
+        let ctx = Arc::new(ctx);
+        let task = spawn_loop(&coordinator, &ctx, &stop);
+        (coordinator, ad, ctx, stop, task)
+    }
+
+    #[tokio::test]
+    async fn an_account_without_premium_takes_no_jobs_until_it_is() {
+        let (coordinator, ad, ctx, stop, task) = without_premium(true, "LINK_DOWN", false).await;
+        until(async || ctx.account_not_premium()).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(coordinator.claims().is_empty(), "nothing is even claimed");
+        assert!(coordinator.failed().is_empty());
+        assert_eq!(ctx.source_capabilities(), (false, false));
+        assert!(!ctx.account_suspended());
+        let error = ctx.status.snapshot().last_error.unwrap();
+        assert_eq!(error.kind, crate::status::ErrorKind::Account);
+        assert!(error.message.contains("not premium"), "{}", error.message);
+
+        // It pays, and «Volver a comprobar» notices: work goes on by itself.
+        ad.state
+            .not_premium
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            crate::runner::check_alldebrid(&ctx)
+                .await
+                .unwrap()
+                .is_premium
+        );
+        until(async || !coordinator.claims().is_empty()).await;
+        assert!(!ctx.account_not_premium());
+        stop.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn without_premium_the_nzb_jobs_go_on() {
+        let (coordinator, _ad, ctx, stop, task) = without_premium(true, "LINK_DOWN", true).await;
+        until(async || coordinator.claims().len() > 2).await;
+        assert!(
+            coordinator
+                .claims()
+                .iter()
+                .all(|&(nzb, hoster)| nzb && !hoster)
+        );
+        assert!(ctx.account_not_premium());
+        stop.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_job_refused_for_premium_goes_back_untouched() {
+        // The account says premium (a used-up trial), but the link is refused.
+        let (coordinator, _ad, ctx, stop, task) =
+            without_premium(false, "MUST_BE_PREMIUM", false).await;
+        until(async || !coordinator.failed().is_empty()).await;
+        let claims = coordinator.claims().len();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(coordinator.claims().len(), claims, "no more jobs");
+        let failed = coordinator.failed();
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].release, "without spending an attempt");
+        assert!(!failed[0].source_banned, "never a ban");
+        assert!(ctx.account_not_premium());
+        assert!(!task.is_finished(), "it waits instead of stopping");
         stop.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(10), task)
             .await

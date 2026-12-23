@@ -11,9 +11,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useTranslation } from "react-i18next";
 import { Button, Notice, ProgressBar, Section } from "../components/ui";
 import type { FixTarget } from "../lib/errors";
-import { answersRequest, formatBytes, formatSpeed, ipc, onFileDrop, pickPaths, requests, webUi, roleUploads, uploadRenamer as api, uploads, type LocalUpload, type LocalUploadState, type Overview, type ArchiveKind, type DirectDownloadProgress, type RemoteAddReport, type RemoteOrigin, type RenameItem, type RenamerState, type RequestItem, type ScanMode, type StremioKind, type TgFileRef, type UsenetProfile } from "../lib/ipc";
+import { answersRequest, formatBytes, formatSpeed, ipc, isWeb, onFileDrop, pickPaths, requests, webUi, roleUploads, uploadRenamer as api, uploads, type AfterPlan, type LocalUpload, type LocalUploadState, type Overview, type ArchiveKind, type DirectDownloadProgress, type RemoteAddReport, type RemoteOrigin, type RenameItem, type RenamerState, type RequestItem, type ScanMode, type StremioKind, type TgFileRef, type UsenetProfile } from "../lib/ipc";
 import { cx, errorText, ItemSheet, matchLine, StatusBadge, techLine, useProblem } from "./MediaRenamer";
 import UploadAddons from "./UploadAddons";
+import { AfterUploads } from "../components/StopControls";
 import TelegramSearch from "../components/TelegramSearch";
 import { connect as connectBrowser, holdFiles } from "../lib/browserSource";
 import { CatalogDetails, HistoryReviewLabel, catalogKey, catalogResult, fetchCatalog, useCatalog, usePublicationReviews, type CatalogCheck } from "./UploadCatalog";
@@ -93,7 +94,7 @@ interface UploadConfirmation {
 }
 
 /** Accounts, coordinator and metadata keys live in the global settings. */
-export default function Upload({ ov, onSettings, settingsVersion = 0, onRenamer }: { ov: Overview; onSettings: (focus: FixTarget) => void; settingsVersion?: number; onRenamer?: () => void }) {
+export default function Upload({ ov, onSettings, onChanged, settingsVersion = 0, onRenamer }: { ov: Overview; onSettings: (focus: FixTarget) => void; onChanged?: () => unknown; settingsVersion?: number; onRenamer?: () => void }) {
   const { t } = useTranslation();
   const problem = useProblem();
   const [st, setSt] = useState<RenamerState | null>(null);
@@ -981,7 +982,15 @@ export default function Upload({ ov, onSettings, settingsVersion = 0, onRenamer 
         </div>
       )}
 
-      <Uploads list={list} onChange={refreshList} coordinatorScope={coordinatorScope} collaborating={ov.worker_running && !ov.usage.manual_pause} />
+      <Uploads
+        list={list}
+        onChange={refreshList}
+        coordinatorScope={coordinatorScope}
+        collaborating={ov.worker_running && !ov.usage.manual_pause}
+        canPoweroff={ov.can_poweroff ?? !isWeb()}
+        afterPlan={ov.upload_after ?? null}
+        onAfterChanged={onChanged}
+      />
 
       <TelegramSearch
         open={telegramOpen}
@@ -1099,7 +1108,23 @@ function useUploadSpeeds(list: LocalUpload[]): Record<string, number> {
   return speeds;
 }
 
-function Uploads({ list, onChange, coordinatorScope, collaborating }: { list: LocalUpload[]; onChange: () => Promise<void>; coordinatorScope: string; collaborating: boolean }) {
+function Uploads({
+  list,
+  onChange,
+  coordinatorScope,
+  collaborating,
+  canPoweroff,
+  afterPlan,
+  onAfterChanged,
+}: {
+  list: LocalUpload[];
+  onChange: () => Promise<void>;
+  coordinatorScope: string;
+  collaborating: boolean;
+  canPoweroff: boolean;
+  afterPlan: AfterPlan | null;
+  onAfterChanged?: () => unknown;
+}) {
   const { t } = useTranslation();
   const speeds = useUploadSpeeds(list);
   const reviews = usePublicationReviews(list, coordinatorScope);
@@ -1161,8 +1186,10 @@ function Uploads({ list, onChange, coordinatorScope, collaborating }: { list: Lo
     }
   }
   if (!list.length) return null;
+  const activeCount = list.filter((u) => (u.state === "queued" || u.state === "running") && !u.paused).length;
   return (
     <Section title={t("upload.list.title")} icon={<UploadCloud size={16} />}>
+      <AfterUploads plan={afterPlan} active={activeCount} canPoweroff={canPoweroff} onChanged={onAfterChanged} />
       <ul className="divide-y divide-line">
         {list.map((u) => {
           const live = u.state === "queued" || u.state === "running";

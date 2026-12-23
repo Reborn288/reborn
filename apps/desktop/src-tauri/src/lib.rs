@@ -21,8 +21,8 @@ mod turbo;
 mod upload;
 mod upload_addons;
 
-use reborn_worker::WorkerConfig;
 use reborn_worker::service::{LocalService, Overview, Res};
+use reborn_worker::{AfterAction, AfterPlan, ScheduledStop, WorkerConfig};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -101,6 +101,42 @@ async fn set_manual_pause(app: State<'_, Arc<LocalService>>, paused: bool) -> Re
 }
 
 #[tauri::command]
+async fn set_after_current(
+    app: State<'_, Arc<LocalService>>,
+    action: Option<AfterAction>,
+) -> Res<()> {
+    app.set_after_current(action).await
+}
+
+#[tauri::command]
+async fn set_upload_after(app: State<'_, Arc<LocalService>>, plan: Option<AfterPlan>) -> Res<()> {
+    app.set_upload_after(plan).await
+}
+
+#[tauri::command]
+async fn set_scheduled_stop(
+    app: State<'_, Arc<LocalService>>,
+    stop: Option<ScheduledStop>,
+) -> Res<()> {
+    app.set_scheduled_stop(stop).await
+}
+
+#[tauri::command]
+async fn cancel_poweroff(app: State<'_, Arc<LocalService>>) -> Res<()> {
+    app.cancel_poweroff().await
+}
+
+#[tauri::command]
+async fn poweroff_now(app: State<'_, Arc<LocalService>>) -> Res<()> {
+    app.poweroff_now().await
+}
+
+#[tauri::command]
+async fn dismiss_after_notice(app: State<'_, Arc<LocalService>>) -> Res<()> {
+    app.dismiss_after_notice().await
+}
+
+#[tauri::command]
 async fn reset_upload_cap(app: State<'_, Arc<LocalService>>) -> Res<()> {
     app.reset_upload_cap().await
 }
@@ -152,30 +188,65 @@ async fn update_apply(app: State<'_, Arc<LocalService>>) -> Res<reborn_updater::
     app.update_apply().await
 }
 
-/// System notification when the AllDebrid account turns out to be suspended:
-/// the window is usually closed, with the worker running in the tray.
-async fn notify_suspension(app: tauri::AppHandle, service: Arc<LocalService>, english: bool) {
-    let mut was_suspended = false;
+/// System notification when the AllDebrid account turns out to be suspended or
+/// without premium: the window is usually closed, with the worker running in
+/// the tray.
+async fn notify_account(app: tauri::AppHandle, service: Arc<LocalService>, english: bool) {
+    let mut told = None;
     loop {
-        let suspended = service.account_suspended().await;
-        if suspended && !was_suspended {
-            let (title, body) = if english {
-                (
-                    "Reborn has stopped",
-                    "AllDebrid account suspended. Open the app and change the key.",
-                )
+        let problem = if service.account_suspended().await {
+            Some(if english {
+                "AllDebrid account suspended. Open the app and change the key."
             } else {
-                (
-                    "Reborn se ha detenido",
-                    "Cuenta de AllDebrid suspendida. Abre la app y cambia la clave.",
-                )
+                "Cuenta de AllDebrid suspendida. Abre la app y cambia la clave."
+            })
+        } else if service.stopped_without_premium().await {
+            Some(if english {
+                "Your AllDebrid account is not premium. Open the app to fix it."
+            } else {
+                "Tu cuenta de AllDebrid no es premium. Abre la app para solucionarlo."
+            })
+        } else {
+            None
+        };
+        if let Some(body) = problem
+            && told != problem
+        {
+            let title = if english {
+                "Reborn has stopped"
+            } else {
+                "Reborn se ha detenido"
             };
             if let Err(e) = app.notification().builder().title(title).body(body).show() {
                 tracing::warn!(error = %e, "could not show the notification");
             }
         }
-        was_suspended = suspended;
+        told = problem;
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+}
+
+/// The countdown to power off must be seen even with the window closed.
+async fn announce_poweroff(app: AppHandle, state: Arc<LocalService>, english: bool) {
+    let mut announced = false;
+    loop {
+        let counting = state.poweroff_at().is_some();
+        if counting && !announced {
+            show_window(&app);
+            let (title, body) = if english {
+                (
+                    "The computer is about to shut down",
+                    "Open Reborn to cancel it.",
+                )
+            } else {
+                ("El PC se va a apagar", "Abre Reborn para cancelarlo.")
+            };
+            if let Err(e) = app.notification().builder().title(title).body(body).show() {
+                tracing::warn!(error = %e, "could not show the notification");
+            }
+        }
+        announced = counting;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 }
 
@@ -240,8 +311,25 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
+            let after_pause = MenuItem::with_id(
+                app,
+                "after_pause",
+                label("Pausar al terminar", "Pause after upload"),
+                true,
+                None::<&str>,
+            )?;
+            let after_poweroff = MenuItem::with_id(
+                app,
+                "after_poweroff",
+                label("Apagar al terminar", "Shut down after upload"),
+                true,
+                None::<&str>,
+            )?;
             let quit = MenuItem::with_id(app, "quit", label("Salir", "Quit"), true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &pause, &resume, &quit])?;
+            let menu = Menu::with_items(
+                app,
+                &[&show, &pause, &after_pause, &after_poweroff, &resume, &quit],
+            )?;
             let tray_state = Arc::clone(&state);
             let mut tray = TrayIconBuilder::new()
                 .menu(&menu)
@@ -255,6 +343,22 @@ pub fn run() {
                             let _ = s.set_manual_pause(paused).await;
                         });
                     }
+                    "after_pause" | "after_poweroff" => {
+                        let action = if e.id.as_ref() == "after_poweroff" {
+                            AfterAction::Poweroff
+                        } else {
+                            AfterAction::Pause
+                        };
+                        // The window shows what was chosen, how to cancel it
+                        // and, with nothing in progress, that it did nothing.
+                        let (s, app) = (Arc::clone(&tray_state), app.clone());
+                        tauri::async_runtime::spawn(async move {
+                            if s.uploading_for_coordinator().await {
+                                let _ = s.set_after_current(Some(action)).await;
+                            }
+                            show_window(&app);
+                        });
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 });
@@ -262,7 +366,12 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
-            tauri::async_runtime::spawn(notify_suspension(
+            tauri::async_runtime::spawn(notify_account(
+                app.handle().clone(),
+                Arc::clone(&state),
+                english,
+            ));
+            tauri::async_runtime::spawn(announce_poweroff(
                 app.handle().clone(),
                 Arc::clone(&state),
                 english,
@@ -293,6 +402,12 @@ pub fn run() {
             check_alldebrid,
             check_usenet,
             set_manual_pause,
+            set_after_current,
+            set_upload_after,
+            set_scheduled_stop,
+            cancel_poweroff,
+            poweroff_now,
+            dismiss_after_notice,
             reset_upload_cap,
             coordinator_join,
             coordinator_set_url,

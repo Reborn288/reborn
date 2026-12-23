@@ -149,8 +149,15 @@ enum Cmd {
         #[command(subcommand)]
         what: CoordCmd,
     },
-    /// Run as a coordinated worker: pull jobs until Ctrl-C.
-    Worker,
+    /// Run as a coordinated worker: pull jobs until Ctrl-C (or SIGUSR1 to drain).
+    Worker {
+        /// Stop cleanly after completing this many jobs.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        max_jobs: Option<u64>,
+        /// Power off the host once the worker finishes cleanly (with --max-jobs or SIGUSR1).
+        #[arg(long)]
+        poweroff: bool,
+    },
     /// Serve the desktop interface in a browser and run the worker locally.
     Web {
         /// Local address to listen on. Non-loopback requires a web password.
@@ -165,6 +172,9 @@ enum Cmd {
         /// Require HTTPS for the session cookie when behind a TLS proxy.
         #[arg(long)]
         secure_cookie: bool,
+        /// Allow powering off the host from the web UI after an upload finishes.
+        #[arg(long, env = "REBORN_WEB_ALLOW_POWEROFF")]
+        allow_poweroff: bool,
     },
     /// Change resource limits.
     Limits {
@@ -465,7 +475,7 @@ async fn run_upload(args: upload::UploadArgs) -> Result<(), String> {
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
-    if !matches!(cli.cmd, Cmd::Worker | Cmd::Web { .. }) {
+    if !matches!(cli.cmd, Cmd::Worker { .. } | Cmd::Web { .. }) {
         reborn_updater::cleanup_old_binary();
     }
     if let Cmd::Update { check, action } = &cli.cmd {
@@ -487,6 +497,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         password_file,
         allowed_host,
         secure_cookie,
+        allow_poweroff,
     } = &cli.cmd
     {
         #[cfg(feature = "web")]
@@ -496,12 +507,19 @@ async fn run(cli: Cli) -> Result<(), String> {
                 password_file.as_deref(),
                 allowed_host,
                 *secure_cookie,
+                *allow_poweroff,
             )
             .await;
         }
         #[cfg(not(feature = "web"))]
         {
-            let _ = (listen, password_file, allowed_host, secure_cookie);
+            let _ = (
+                listen,
+                password_file,
+                allowed_host,
+                secure_cookie,
+                allow_poweroff,
+            );
             return Err("web support is not included in this binary; rebuild with `cargo build -p reborn-cli --features web`".into());
         }
     }
@@ -791,7 +809,11 @@ async fn run(cli: Cli) -> Result<(), String> {
                 None => println!("✓ No nick: you appear as anonymous."),
             }
         }
-        Cmd::Worker => {
+        Cmd::Worker { max_jobs, poweroff } => {
+            // Only Unix has a signal to finish cleanly without a job limit.
+            if cfg!(not(unix)) && poweroff && max_jobs.is_none() {
+                return Err("--poweroff needs --max-jobs on this system".into());
+            }
             use std::sync::atomic::{AtomicBool, Ordering};
             // No anonymous collaborators: the coordinator must know who uploads.
             if config.nick.is_none() {
@@ -807,7 +829,44 @@ async fn run(cli: Cli) -> Result<(), String> {
             let current_obs: Arc<tokio::sync::Mutex<Option<Arc<runner::RunObserver>>>> =
                 Arc::default();
             let parked = Arc::new(AtomicBool::new(false));
-            let updates = if let Ok(updater) =
+            let drain = Arc::new(AtomicBool::new(false));
+            let drained_cleanly = Arc::new(AtomicBool::new(false));
+            #[cfg(unix)]
+            {
+                let drain_sig = Arc::clone(&drain);
+                let drained_sig = Arc::clone(&drained_cleanly);
+                let obs_sig = Arc::clone(&current_obs);
+                let stop_sig = stop.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut sig) = tokio::signal::unix::signal(
+                        tokio::signal::unix::SignalKind::user_defined1(),
+                    ) {
+                        sig.recv().await;
+                        if obs_sig.lock().await.is_none() {
+                            eprintln!("SIGUSR1 received while idle; stopping cleanly.");
+                            drained_sig.store(true, Ordering::Release);
+                            stop_sig.cancel();
+                        } else {
+                            eprintln!(
+                                "SIGUSR1 received; will stop after the current upload finishes."
+                            );
+                            drain_sig.store(true, Ordering::Release);
+                        }
+                    }
+                });
+            }
+            let stop_after_drain = stop.clone();
+            let drained_cb = Arc::clone(&drained_cleanly);
+            let on_drained = Arc::new(move || {
+                let stop_after_drain = stop_after_drain.clone();
+                let drained_cb = Arc::clone(&drained_cb);
+                Box::pin(async move {
+                    drained_cb.store(true, Ordering::Release);
+                    stop_after_drain.cancel();
+                })
+                    as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+            });
+            let mut updates = if let Ok(updater) =
                 reborn_updater::Updater::new(reborn_updater::UpdaterConfig::for_component(
                     reborn_updater::Component::Cli,
                     env!("CARGO_PKG_VERSION"),
@@ -819,23 +878,32 @@ async fn run(cli: Cli) -> Result<(), String> {
                     ready: Some(updater.update_ready_flag()),
                     wake: Some(updater.wake_handle()),
                     parked: Some(Arc::clone(&parked)),
+                    ..Default::default()
                 };
                 updater.spawn_auto_loop(move || is_parked.load(Ordering::Acquire), stop.clone());
                 hooks
             } else {
                 Default::default()
             };
+            updates.drain = Some(drain);
+            updates.on_drained = Some(on_drained);
+            updates.max_jobs = max_jobs;
             println!("Worker running. Press Ctrl-C to stop (progress is saved).");
             reborn_worker::coordinated::run_loop_with_updates(
                 ctx,
                 client,
-                stop,
+                stop.clone(),
                 Default::default(),
                 Some(current_obs),
                 updates,
             )
             .await
             .map_err(e2s)?;
+            let finished_cleanly = drained_cleanly.load(Ordering::Acquire)
+                || (max_jobs.is_some() && !stop.is_cancelled());
+            if poweroff && finished_cleanly {
+                reborn_worker::power::poweroff_host()?;
+            }
         }
         Cmd::Web { .. } => unreachable!("web is handled before CLI setup"),
         Cmd::Update { .. } => unreachable!("update is handled before CLI setup"),

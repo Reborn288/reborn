@@ -162,7 +162,7 @@ export function Notice({ tone = "info", children, action }: { tone?: "info" | "w
   };
   return (
     <div className={cx("fade-in flex items-start justify-between gap-3 rounded-xl border px-3.5 py-3 text-[13px]", tones[tone])}>
-      <div className="min-w-0">{children}</div>
+      <div className="min-w-0 flex-1">{children}</div>
       {action}
     </div>
   );

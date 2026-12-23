@@ -3,11 +3,13 @@
 //
 // URL flags: `?setup` starts in the setup; `?state=paused|problem|waiting|
 // resting|stopped|outside|quota|cap` forces a dashboard state; `?fail=destination`
-// makes the destination check fail with a login error; `?rank=low` puts you
-// below the top 50 of the ranking. `?catalog=unsupported|offline|indexing`
+// makes the destination check fail with a login error; `?rank=low|new|N` puts you
+// below the top 50 of the ranking, out of it or in place N; `?uploading=N`
+// leaves N people uploading. `?catalog=unsupported|offline|indexing`
 // changes the «Catálogo» tab; `?turbo=win10|cancel|fail` the Turbo card.
+// `?stop=countdown|waiting|missed|failed|permission` shows a stop under way or its problem.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { roleDownloads, roleUploads, type CatalogBrowseRequest, type CatalogBrowseVersion, type CatalogFacetValue, type CatalogIdentity, type CatalogTitle, type CatalogVersion, type DirectDownloadProgress, type PublicationReview, type RenameItem, type StremioSavedAddon, type WorkerConfig } from "./ipc";
+import { roleDownloads, roleUploads, type AfterAction, type AfterNotice, type AfterPlan, type CatalogBrowseRequest, type CatalogBrowseVersion, type CatalogFacetValue, type CatalogIdentity, type CatalogTitle, type CatalogVersion, type DirectDownloadProgress, type PublicationReview, type RenameItem, type ScheduledStop, type StremioSavedAddon, type WorkerConfig } from "./ipc";
 
 export function installMocks() {
   mockWindows("main");
@@ -18,6 +20,19 @@ export function installMocks() {
   let sourceOk = joined && !q.has("direct");
   let destOk = joined;
   let paused = forced === "paused";
+  // `?nopremium` (all the work stops) or `?nopremium=nzb`; paid at the second check.
+  let noPremium = q.has("nopremium");
+  let premiumChecks = 0;
+  let afterCurrent: AfterAction | null = null;
+  let uploadAfter: AfterPlan | null = null;
+  let scheduledStop: ScheduledStop | null = null;
+  // `?stop=countdown|waiting|missed|failed|permission`: a stop under way or its problem.
+  const stop = q.get("stop");
+  let stopping: AfterAction | null = stop === "waiting" ? "poweroff" : null;
+  let notice: AfterNotice | null = stop === "missed" ? { kind: "missed", at: Math.floor(Date.now() / 1000) - 5 * 3600, action: "poweroff" }
+    : stop === "failed" ? { kind: "poweroff_failed", error: "systemctl: Interactive authentication required." }
+    : stop === "permission" ? { kind: "no_permission", error: "osascript: Not authorized to send Apple events to System Events. (-1743)" } : null;
+  let poweroffAt: number | null = stop === "countdown" ? Math.floor(Date.now() / 1000) + 28 : null;
   let running = forced !== "stopped" && forced !== "problem";
   let up = 0;
   let turbo = false;
@@ -25,11 +40,13 @@ export function installMocks() {
   let down = 0;
   let sinceReset = forced === "cap" ? 500e9 : 120e9;
   const nicks = ["marta_ul", "kiko88", null, "n0va", "lince", "pixel", "otto", null, "rayo", "bea_up"];
+  // `?rank=low` (63rd), `new` (not ranked yet) or your place in the ranking.
+  const place = q.get("rank") === "low" ? 63 : q.get("rank") === "new" ? 0 : Number(q.get("rank")) || 2;
   const ranking = Array.from({ length: 50 }, (_, i) => ({
-    position: i + 1, nick: i === 1 && q.get("rank") !== "low" ? "zeta" : (nicks[i % nicks.length] && `${nicks[i % nicks.length]}${i >= 10 ? i : ""}`),
-    you: i === 1 && q.get("rank") !== "low", bytes_uploaded: Math.round(42e12 / (i + 1)), jobs_completed: Math.max(1, 270 - i * 5),
+    position: i + 1, nick: i === place - 1 ? "zeta" : (nicks[i % nicks.length] && `${nicks[i % nicks.length]}${i >= 10 ? i : ""}`),
+    you: i === place - 1, bytes_uploaded: Math.round(42e12 / (i + 1)), jobs_completed: Math.max(1, 270 - i * 5),
   }));
-  if (q.get("rank") === "low") ranking.push({ position: 63, nick: "zeta", you: true, bytes_uploaded: 0.4e12, jobs_completed: 4 });
+  if (place > 50) ranking.push({ position: place, nick: "zeta", you: true, bytes_uploaded: 0.4e12, jobs_completed: 4 });
   const inHours = (h: number) => new Date(Date.now() + h * 3600e3).toISOString();
   const availability = () =>
     forced === "resting" ? { state: "resting", until: inHours(0.5) }
@@ -93,7 +110,8 @@ export function installMocks() {
         }
         const total = 4.7e9;
         return {
-          account_suspended: new URLSearchParams(location.search).has("suspended"),
+          account_suspended: q.has("suspended"),
+          account_not_premium: noPremium, nzb_jobs: q.get("nopremium") === "nzb",
           alldebrid_configured: sourceOk, proxy_passwords_configured: { alldebrid: false, direct: false }, source: cfg.source, source_configured: sourceOk, destination_configured: destination, coordinator_joined: joined,
           upload_from_link: sourceOk, upload_from_nzb: destination,
           keyring_available: true, coordinator_url: joined ? coordUrl : null, default_coordinator_url: "https://coord.example",
@@ -105,8 +123,15 @@ export function installMocks() {
           language: cfg.language, setup_complete: joined && sourceOk && destination,
           bytes_down_total: down, bytes_up_total: up,
           connections_open: active && !resumed ? postingConnections : 0, connections_max: postingConnections,
-          app_version: "0.1.42", update_available: null, update_required_version: null,
+          app_version: "0.1.54", update_available: null, update_required_version: null,
           checker_profile: checkerProfile?.name ?? null,
+          can_poweroff: !q.has("web"),
+          after_current: afterCurrent,
+          upload_after: uploadAfter,
+          scheduled_stop: scheduledStop,
+          stopping,
+          poweroff_at: poweroffAt,
+          after_notice: notice,
           usenet_accounts: profiles.map((p) => ({
             name: p.name, host: p.host, role: p.role ?? null, enabled: p.enabled !== false, connections: conns(p), ready: true,
             bytes_up_total: Math.round(upBy[p.name] ?? 0),
@@ -126,10 +151,14 @@ export function installMocks() {
       case "network_community":
         return joined
           ? {
-              enabled: true, generated_at: now, upload_bytes_per_sec: 155e6 + Math.round(Math.sin(el / 5) * 4e6),
-              total_bytes_uploaded: 151.5e12, total_jobs_completed: 1284, catalog: { done: 1284, active: 10, pending: 402 }, online_count: 6, online: ["marta_ul", "kiko88", "lince", "pixel", "otto", "zeta"].map((nick, i) => ({
-                nick, you: nick === "zeta", status: "available", upload_bytes_per_sec: nick === "zeta" ? 6e6 : (52 - i * 9) * 1e6,
-                uploads: [{ title: ["Dune (2021) 2160p", "Dark T1 E3", "Arrival 1080p", "Cosmos T1 E7", "Heat (1995)", "Sintel 2160p"][i], bytes_total: 4e9, bytes_confirmed: 4e9 * (0.8 - i * 0.12) }],
+              enabled: true, generated_at: now, upload_bytes_per_sec: 663e6 + Math.round(Math.sin(el / 5) * 4e6),
+              total_bytes_uploaded: 151.5e12, total_jobs_completed: 1284, catalog: { done: 1284, active: 10, pending: 402 }, online_count: 14,
+              // `?uploading=N`: how many are uploading; the rest are only
+              // connected, or have a job but send nothing.
+              online: ["marta_ul", "kiko88", "lince", "pixel", "otto", "rayo", "bea_up", "n0va", null, "zeta", "tomi", "sara", "luna", "gus"].map((nick, i) => ({
+                nick, you: nick === "zeta", status: "available",
+                upload_bytes_per_sec: i >= Number(q.get("uploading") ?? 10) ? 0 : nick === "zeta" ? 6e6 : (117 - i * 11) * 1e6,
+                uploads: i === 7 || i > 11 ? [] : [{ title: ["Dune (2021) 2160p", "Dark T1 E3", "Arrival 1080p", "Cosmos T1 E7", "Heat (1995)", "Alien (1979)", "Tears of Steel 2160p", "", "Big Buck Bunny", "Sintel 2160p", "Spring 1080p", "Charge 1080p"][i], bytes_total: 4e9, bytes_confirmed: 4e9 * [0.24, 0.31, 1, 0.22, 0.07, 0.63, 0.5, 0, 0.88, 0.91, 0, 0][i] }],
               })),
               ranking,
               recent: [],
@@ -147,7 +176,7 @@ export function installMocks() {
           ? { provider, via_proxy: true, proxy_url: p?.url ?? null, public_ip: "185.213.154.68", mullvad_exit_ip: true, country: "Spain", city: "Madrid", latency_ms: 38 }
           : { provider, via_proxy: false, proxy_url: null, public_ip: "203.0.113.42", mullvad_exit_ip: false, country: "Spain", city: "Madrid", latency_ms: 19 };
       }
-      case "check_alldebrid": sourceOk = true; return { username: "demo", premium: true, premium_until: now + 86400 * 40 };
+      case "check_alldebrid": sourceOk = true; if (noPremium && ++premiumChecks > 1) noPremium = false; return { username: "demo", premium: !noPremium, premium_until: now + 86400 * 40 };
       case "check_usenet": {
         const role = (args as { role?: string }).role;
         if (role === "destination" && q.get("fail") === "destination") throw "usenet: authentication failed (481): Authentication failed";
@@ -155,7 +184,13 @@ export function installMocks() {
         else destOk = true;
         return { connected: true, authenticated: true, posting_allowed: true };
       }
-      case "set_manual_pause": paused = (args as { paused: boolean }).paused; return null;
+      case "set_manual_pause": paused = (args as { paused: boolean }).paused; afterCurrent = null; stopping = null; poweroffAt = null; return null;
+      case "set_after_current": afterCurrent = (args as { action: AfterAction | null }).action ?? null; return null;
+      case "set_upload_after": uploadAfter = (args as { plan: AfterPlan | null }).plan ?? null; return null;
+      case "set_scheduled_stop": scheduledStop = (args as { stop: ScheduledStop | null }).stop ?? null; return null;
+      case "cancel_poweroff": poweroffAt = null; stopping = null; return null;
+      case "dismiss_after_notice": notice = null; return null;
+      case "poweroff_now": poweroffAt = null; paused = true; return null;
       case "reset_upload_cap": sinceReset = 0; up = 0; return null;
       case "coordinator_join": joined = true; running = true; return "w1";
       case "coordinator_set_url": {

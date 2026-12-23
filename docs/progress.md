@@ -1,9 +1,36 @@
 # Estado del proyecto
 
-Última actualización: 2026-12-21.
+Última actualización: 2026-12-23.
 
 Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real**
 (probado con servicios reales) · **Pendiente** · **Bloqueado**.
+
+> **Pausar o apagar más tarde (2026-12-23)** — **Implementado y simulado; pendiente de
+> validar un apagado real en Windows, Linux y macOS**. «Cuando termine esta subida»
+> (Inicio) y su equivalente en «Subir» (la actual o toda la cola), y «Programar la
+> parada» con día y hora, dejando terminar o no lo que esté en marcha. Todo pasa por
+> `crates/worker/src/after.rs`: espera a lo que se está subiendo (y a que el coordinador
+> reciba el resultado, 5 min como mucho), pausa el resto y, para apagar, cuenta atrás de
+> 30 s cancelable. La hora programada se guarda (`scheduled_stop*.json`) y sobrevive a
+> cerrar o actualizar la app; si pasó hace más de 10 min se avisa en vez de apagar. Lo que
+> pausó un apagado sigue solo al volver a encender (`paused_by_poweroff*.json`). Una subida
+> fallida también cuenta como terminada; una cancelada por el usuario, no. Apagado:
+> `shutdown` en Windows, `systemctl`/`loginctl` en Linux y System Events en macOS, que pide
+> permiso al elegirlo. La interfaz web solo lo ofrece con `--allow-poweroff`; la CLI tiene
+> `reborn worker --max-jobs N --poweroff`.
+
+> **Cuentas de AllDebrid sin premium (2026-12-23)** — **Implementado y simulado; pendiente
+> de validar con una cuenta gratuita real**. Antes de pedir trabajo se mira si la cuenta es
+> premium (cada hora; cada 5 min si no lo es). Si no lo es, no se cogen trabajos de AllDebrid
+> y Inicio lo dice, con «Volver a comprobar»; los de Usenet siguen. Se reanuda solo al ser
+> premium. Un trabajo rechazado por eso vuelve a la cola sin gastar intento y no se comunica
+> como cuenta vetada. Si AllDebrid no contesta, no se para nada.
+
+> **La red Reborn (2026-12-23)** — **Implementado y simulado**: datos por hora, 24 h y 7
+> días al ritmo actual, solo quien está subiendo, barra con el progreso de cada archivo, y
+> cinco puestos del ranking con el tuyo en medio (el coordinador manda los 50 primeros y el
+> propio). Velocidades en bits o bytes desde el menú (`lib/units.ts`). Las carátulas de TMDB
+> ya cargan en la interfaz web (faltaba `image.tmdb.org` en su CSP).
 
 > **Varias conexiones por descarga de AllDebrid (2026-12-21)** — **Implementado y
 > simulado; pendiente de medir con AllDebrid real**. Cada archivo se pide en trozos

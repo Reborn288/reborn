@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, Clock3, KeyRound, Pause, Play, Plug, RotateCw, Shie
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Community from "../components/Community";
+import { AfterCurrent, ScheduleStop } from "../components/StopControls";
 import TurboCard from "../components/TurboCard";
 import { Button, Card, Notice } from "../components/ui";
 import { explainStatus, type FixTarget } from "../lib/errors";
@@ -121,7 +122,7 @@ function useWhy(ov: Overview) {
   }
 }
 
-export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings: (focus?: FixTarget) => void }) {
+export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview; onSettings: (focus?: FixTarget) => void; onChanged?: () => unknown }) {
   const { t } = useTranslation();
   const speed = useSpeeds(ov);
   const perAccount = useAccountSpeeds(ov);
@@ -130,6 +131,7 @@ export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings
   const [updating, setUpdating] = useState(false);
   // «Subir» uploads in progress that must be paused before «Colaborar» works.
   const [otherActive, setOtherActive] = useState<string[] | null>(null);
+  const canPoweroff = ov.can_poweroff ?? !isWeb();
   const upHistory = useHistory(speed.up, ov.bytes_up_total);
   const downHistory = useHistory(speed.down, ov.bytes_down_total);
   const why = useWhy(ov);
@@ -184,7 +186,8 @@ export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings
       : null;
   // The red card says it all while suspended; once the key changes, the old
   // message about the previous one is no longer true.
-  const problem = ov.account_suspended || latest?.key === "alldebridSuspended" ? null : latest;
+  const withoutPremium = !!ov.account_not_premium && !ov.nzb_jobs;
+  const problem = ov.account_suspended || latest?.key === "alldebridSuspended" || (ov.account_not_premium && latest?.key === "alldebridPremium") ? null : latest;
 
   const resting = state === "resting" && (ov.availability.state === "outside_schedule" || ov.availability.state === "quota_reached");
   const stateName = resting ? t(`dash.title.${ov.availability.state as "outside_schedule"}`) : t(`dash.states.${state}`);
@@ -272,34 +275,26 @@ export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings
       )}
 
       {ov.account_suspended ? (
-        <div role="alert" className="overflow-hidden rounded-2xl border border-red-300 bg-card shadow-card dark:border-red-900/70">
-          <div className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center">
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
-              <UserX size={28} strokeWidth={2.2} />
-            </div>
-            <div className="min-w-0 flex-1">
-              <h1 className="text-2xl font-semibold tracking-tight">{t("dash.suspended.title")}</h1>
-              <p className="mt-0.5 text-sm text-muted">{t("dash.suspended.text")}</p>
-            </div>
-            <Button onClick={() => onSettings("alldebrid")} icon={<KeyRound size={16} />} className="h-11 min-w-32 px-5">
-              {t("dash.suspended.change")}
-            </Button>
-          </div>
-          <p className="border-t border-line bg-field/50 px-6 py-2.5 text-xs text-muted">{t("dash.suspended.footer")}</p>
-        </div>
+        <AccountCard title={t("dash.suspended.title")} text={t("dash.suspended.text")} footer={t("dash.suspended.footer")}>
+          <Button onClick={() => onSettings("alldebrid")} icon={<KeyRound size={16} />} className="h-11 min-w-32 px-5">
+            {t("dash.suspended.change")}
+          </Button>
+        </AccountCard>
+      ) : withoutPremium ? (
+        <WithoutPremium onSettings={() => onSettings("alldebrid")} onChanged={onChanged} />
       ) : (
       <Card className="overflow-hidden p-0!">
         <div className="px-6 py-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0 flex-1">
+            <div className="min-w-48 flex-1">
               <span className={"inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider " + (LIVE.includes(state) ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300" : "bg-field text-muted")}>
                 <span className={`h-2 w-2 rounded-full ${DOT[state]} ${LIVE.includes(state) ? "pulse-dot" : ""}`} />
                 {stateName}
               </span>
               <h1 className="mt-2 truncate text-2xl font-bold tracking-tight">{showJob ? ov.current_file ?? "…" : stateName}</h1>
             </div>
-            <div className="flex items-center gap-5">
-              {showJob && <div className="text-4xl font-bold tracking-tight tabular-nums">{Math.floor(jobFraction * 100)}<span className="text-xl text-muted"> %</span></div>}
+            <div className="flex flex-wrap items-center gap-3">
+              {showJob && <div className="mr-2 text-4xl font-bold tracking-tight tabular-nums">{Math.floor(jobFraction * 100)}<span className="text-xl text-muted"> %</span></div>}
               <Button onClick={() => primary()} loading={busy} icon={primaryIcon} variant={LIVE.includes(state) || state === "resting" ? "secondary" : "primary"} className="h-11 min-w-32 px-5">
                 {primaryLabel}
               </Button>
@@ -315,6 +310,11 @@ export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings
             <span>{(state === "resting" || state === "capped") && why ? why : t(`dash.stateText.${state}`)}</span>
           </div>
         </div>
+
+        {(ov.after_current || (showJob && ["available", "resting"].includes(ov.availability.state))) && (
+          <AfterCurrent ov={ov} canPoweroff={canPoweroff} onChanged={onChanged} />
+        )}
+        <ScheduleStop plan={ov.scheduled_stop ?? null} canPoweroff={canPoweroff} onChanged={onChanged} />
 
         {otherActive && (
           <div className="border-t border-line px-6 py-4">
@@ -336,6 +336,12 @@ export default function Dashboard({ ov, onSettings }: { ov: Overview; onSettings
           </div>
         )}
       </Card>
+      )}
+
+      {ov.account_not_premium && !ov.account_suspended && !withoutPremium && (
+        <Notice tone="warn" action={<Button variant="secondary" className="h-8 shrink-0 px-3 text-xs" onClick={() => onSettings("alldebrid")}>{t("dash.fix.alldebrid")}</Button>}>
+          {t("dash.noPremium.nzbOnly")}
+        </Notice>
       )}
 
       {problem && (
@@ -411,6 +417,52 @@ function Stat({ icon, tint, label, value, sub, children }: { icon: React.ReactNo
       </div>
       {children}
     </Card>
+  );
+}
+
+/** The account stops all the work: said in place of the upload card. */
+function AccountCard({ title, text, footer, children }: { title: string; text: string; footer: string; children: React.ReactNode }) {
+  return (
+    <div role="alert" className="overflow-hidden rounded-2xl border border-red-300 bg-card shadow-card dark:border-red-900/70">
+      <div className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center">
+        <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
+          <UserX size={28} strokeWidth={2.2} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+          <p className="mt-0.5 text-sm text-muted">{text}</p>
+        </div>
+        {children}
+      </div>
+      <p className="border-t border-line bg-field/50 px-6 py-2.5 text-xs text-muted">{footer}</p>
+    </div>
+  );
+}
+
+function WithoutPremium({ onSettings, onChanged }: { onSettings: () => void; onChanged?: () => unknown }) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<"still" | "failed" | null>(null);
+  async function recheck() {
+    setBusy(true);
+    setResult(null);
+    try {
+      if (!(await ipc.checkAlldebrid()).premium) setResult("still");
+      await onChanged?.();
+    } catch {
+      setResult("failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <AccountCard title={t("dash.noPremium.title")} text={t("dash.noPremium.text")} footer={t("dash.noPremium.footer")}>
+      <div className="flex shrink-0 flex-col gap-2">
+        <Button onClick={() => void recheck()} loading={busy} icon={<RotateCw size={16} />} className="h-11 px-5">{t("dash.noPremium.recheck")}</Button>
+        <Button variant="secondary" onClick={onSettings} icon={<KeyRound size={16} />} className="h-11 px-5">{t("dash.suspended.change")}</Button>
+        <span aria-live="polite" className="text-center text-xs text-red-700 empty:hidden dark:text-red-300">{result && t(`dash.noPremium.${result}`)}</span>
+      </div>
+    </AccountCard>
   );
 }
 

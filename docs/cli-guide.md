@@ -194,6 +194,19 @@ journalctl -u reborn-worker -f
 
 Con Docker, ver «Worker sin escritorio» en [despliegue](deployment.md).
 
+### Parar o apagar al terminar
+
+```bash
+reborn worker --max-jobs 3              # tres subidas y termina
+reborn worker --max-jobs 3 --poweroff   # y después apaga el equipo
+```
+
+En Linux y macOS también se puede pedir en marcha: `kill -USR1 <pid>` termina la subida
+en curso y sale (y apaga el equipo si se inició con `--poweroff`). Apagar necesita que
+el usuario tenga permiso para hacerlo: en un servidor, normalmente root o una regla de
+polkit. La interfaz web solo ofrece apagar el equipo donde corre si se inicia con
+`--allow-poweroff` (o `REBORN_WEB_ALLOW_POWEROFF=true`); dentro de Docker no funciona.
+
 ### Interfaz web
 
 ```sh

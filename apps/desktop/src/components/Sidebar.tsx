@@ -1,10 +1,11 @@
 // The left menu: the pages, the update button, the settings and who you are.
 // On a narrow window only the icons show.
-import { LayoutGrid, House, LogOut, MessageSquare, Settings2, Upload as UploadIcon } from "lucide-react";
+import { Gauge, LayoutGrid, House, LogOut, MessageSquare, Settings2, Upload as UploadIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import logo from "../assets/logo.png";
 import type { Overview } from "../lib/ipc";
+import { SPEED_LABEL, setSpeedUnit, useSpeedUnit, type SpeedUnit } from "../lib/units";
 import UpdateButton from "./UpdateButton";
 
 export type Page = "collaborate" | "upload" | "catalog" | "requests" | "renamer" | "settings";
@@ -35,7 +36,7 @@ export default function Sidebar({ page, onPage, ov, nick, onRecheck, onLogout }:
     </button>
   );
   return (
-    <aside className="flex h-screen w-16 shrink-0 flex-col gap-1.5 border-r border-line bg-side px-2 py-4 md:w-52 md:px-3">
+    <aside className="flex h-screen w-16 shrink-0 flex-col overflow-y-auto gap-1.5 border-r border-line bg-side px-2 py-4 md:w-52 md:px-3">
       <div className="mb-4 flex items-center justify-center gap-2.5 md:justify-start md:px-2">
         <img src={logo} width={36} height={36} alt="" className="rounded-[28%] bg-white object-cover" />
         <span className="text-lg font-bold tracking-tight max-md:sr-only">Reborn</span>
@@ -51,6 +52,7 @@ export default function Sidebar({ page, onPage, ov, nick, onRecheck, onLogout }:
         <div className="flex justify-center md:justify-start md:px-2 max-md:[&_button]:gap-1 max-md:[&_button]:px-1 max-md:[&_button]:text-[10px] max-md:[&_svg]:hidden">
           <UpdateButton status={ov.update_status} version={ov.app_version} onUpdated={onRecheck} />
         </div>
+        <UnitSwitch />
         {item("settings", <Settings2 size={18} />, t("settings.title"))}
         {onLogout && (
           <button type="button" title={t("web.logout")} onClick={onLogout} className="flex h-10 w-full items-center justify-center gap-3 rounded-xl px-3 text-sm font-medium text-muted hover:bg-field hover:text-ink md:justify-start">
@@ -66,5 +68,43 @@ export default function Sidebar({ page, onPage, ov, nick, onRecheck, onLogout }:
         )}
       </div>
     </aside>
+  );
+}
+
+/** Mbps or MB/s, for every speed in the app. One button on a narrow window. */
+function UnitSwitch() {
+  const { t } = useTranslation();
+  const unit = useSpeedUnit();
+  const title = t("units.title", { unit: t(`units.${unit}`) });
+  return (
+    <>
+      <div role="group" aria-label={title} className="px-2 py-1 max-md:hidden">
+        <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted"><Gauge size={14} />{title}</div>
+        <div className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-field p-1">
+          {(["bits", "bytes"] as SpeedUnit[]).map((u) => (
+            <button
+              key={u}
+              type="button"
+              aria-pressed={unit === u}
+              title={t(`units.${u}Hint`)}
+              onClick={() => setSpeedUnit(u)}
+              className={"h-7 rounded-lg text-xs font-bold transition-colors " + (unit === u ? "bg-violet-500/25 text-ink" : "text-muted hover:text-ink")}
+            >
+              {SPEED_LABEL[u]}
+            </button>
+          ))}
+        </div>
+      </div>
+      <button
+        type="button"
+        title={title}
+        aria-label={title}
+        onClick={() => setSpeedUnit(unit === "bits" ? "bytes" : "bits")}
+        className="flex w-full flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10px] font-bold text-muted hover:bg-field hover:text-ink md:hidden"
+      >
+        <Gauge size={18} />
+        {SPEED_LABEL[unit]}
+      </button>
+    </>
   );
 }
