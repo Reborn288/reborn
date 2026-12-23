@@ -197,6 +197,39 @@ pub struct UsageCounters {
     pub manual_pause: bool,
     /// Uploaded since the total cap was last reset (never reset at midnight).
     pub uploaded_since_reset: u64,
+    /// Uploads of the last 24 hours: (start of the 10 minutes, bytes).
+    #[serde(default)]
+    pub recent_uploads: Vec<(i64, u64)>,
+}
+
+/// Length of each entry of `recent_uploads`, in seconds.
+const RECENT_SLOT: i64 = 600;
+const DAY_SECS: i64 = 24 * 60 * 60;
+
+impl UsageCounters {
+    fn add_recent_upload(&mut self, now: Timestamp, bytes: u64) {
+        let slot = now.as_second().div_euclid(RECENT_SLOT) * RECENT_SLOT;
+        let recent = &mut self.recent_uploads;
+        // the second bound is for a clock that was set back
+        recent.retain(|(at, _)| *at > slot - DAY_SECS && *at <= slot);
+        if bytes == 0 {
+            return;
+        }
+        match recent.last_mut() {
+            Some((at, total)) if *at == slot => *total += bytes,
+            _ => recent.push((slot, bytes)),
+        }
+    }
+
+    /// Uploaded in the last 24 hours (to within ten minutes).
+    pub fn uploaded_24h(&self, now: Timestamp) -> u64 {
+        let now = now.as_second();
+        self.recent_uploads
+            .iter()
+            .filter(|(at, _)| *at > now - DAY_SECS && *at <= now)
+            .map(|(_, bytes)| bytes)
+            .sum()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,6 +395,7 @@ impl Scheduler {
         active_secs: u64,
     ) {
         self.roll_day(now);
+        self.counters.add_recent_upload(now, uploaded);
         let c = &mut self.counters;
         c.downloaded_today += downloaded;
         c.uploaded_today += uploaded;
@@ -460,6 +494,34 @@ mod tests {
         assert_eq!(s.counters.bytes_since_break, 0);
         s.skip_break();
         assert!(s.availability(at("2026-11-29T12:12:00Z")).is_available());
+    }
+
+    #[test]
+    fn the_last_24_hours_forget_only_what_is_older() {
+        let mut s = Scheduler::new(SchedulePolicy::default(), UsageCounters::default());
+        let up = |s: &mut Scheduler, t: &str, n: u64| s.record_activity(at(t), 0, n, 1);
+        up(&mut s, "2026-11-29T21:05:00Z", 10);
+        up(&mut s, "2026-11-29T21:08:00Z", 5);
+        assert_eq!(s.counters.recent_uploads.len(), 1, "the same ten minutes");
+        up(&mut s, "2026-11-30T09:00:00Z", 100);
+        // midnight does not matter, and nothing has to be uploaded to forget
+        let sum = |s: &Scheduler, t: &str| s.counters.uploaded_24h(at(t));
+        assert_eq!(sum(&s, "2026-11-30T09:00:00Z"), 115);
+        assert_eq!(sum(&s, "2026-11-30T20:59:00Z"), 115);
+        assert_eq!(sum(&s, "2026-11-30T21:11:00Z"), 100);
+        assert_eq!(sum(&s, "2026-12-02T00:00:00Z"), 0);
+        // saved and read back, also from a file without them
+        let json = serde_json::to_string(&s.counters).unwrap();
+        let back: UsageCounters = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.uploaded_24h(at("2026-11-30T09:00:00Z")), 115);
+        // it never grows beyond a day of entries
+        for h in 0..72 {
+            for m in 0..6 {
+                let t = at("2026-12-03T00:00:00Z") + SignedDuration::from_mins(h * 60 + m * 10);
+                s.record_activity(t, 0, 1, 1);
+            }
+        }
+        assert_eq!(s.counters.recent_uploads.len(), 144);
     }
 
     #[test]

@@ -29,7 +29,9 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > **La red Reborn (2026-12-23)** — **Implementado y simulado**: datos por hora, 24 h y 7
 > días al ritmo actual, solo quien está subiendo, barra con el progreso de cada archivo, y
 > cinco puestos del ranking con el tuyo en medio (el coordinador manda los 50 primeros y el
-> propio). Velocidades en bits o bytes desde el menú (`lib/units.ts`). Las carátulas de TMDB
+> propio). Inicio dice cuánto le queda a la subida en marcha y a qué hora acaba, y «Tu
+> aportación» sustituye a «Subido hoy»: completadas y total (del coordinador) y últimas 24 h
+> (de este equipo, en `usage.json`, en tramos de 10 min). Velocidades en bits o bytes desde el menú (`lib/units.ts`). Las carátulas de TMDB
 > ya cargan en la interfaz web (faltaba `image.tmdb.org` en su CSP).
 
 > **Varias conexiones por descarga de AllDebrid (2026-12-21)** — **Implementado y

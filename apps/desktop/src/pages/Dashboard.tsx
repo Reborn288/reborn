@@ -1,5 +1,5 @@
 // The one screen: what the app is doing, one main button, and the network.
-import { ArrowDown, ArrowUp, Clock3, KeyRound, Pause, Play, Plug, RotateCw, ShieldCheck, UserX } from "lucide-react";
+import { ArrowDown, ArrowUp, KeyRound, PackageCheck, Pause, Play, Plug, Power, RotateCw, ShieldCheck, Timer, UserX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Community from "../components/Community";
@@ -7,7 +7,9 @@ import { AfterCurrent, ScheduleStop } from "../components/StopControls";
 import TurboCard from "../components/TurboCard";
 import { Button, Card, Notice } from "../components/ui";
 import { explainStatus, type FixTarget } from "../lib/errors";
-import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, uploads, type Overview } from "../lib/ipc";
+import { formatBytes, formatSpeed, ipc, isWeb, openExternal, roleUploads, uploads, type AfterAction, type CommunityOverview, type Overview } from "../lib/ipc";
+import { useCommunity } from "../lib/community";
+import { useSecondsLeft } from "../lib/remaining";
 
 type State = "uploading" | "recovering" | "waiting" | "paused" | "resting" | "capped" | "stopped" | "problem";
 
@@ -192,6 +194,9 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
   const resting = state === "resting" && (ov.availability.state === "outside_schedule" || ov.availability.state === "quota_reached");
   const stateName = resting ? t(`dash.title.${ov.availability.state as "outside_schedule"}`) : t(`dash.states.${state}`);
   const showJob = !!job && job.total_bytes > 0;
+  const community = useCommunity();
+  // while recovering, what is measured is the check, not the upload
+  const secondsLeft = useSecondsLeft(showJob && state === "uploading" && !recheck ? `${ov.current_file}:${jobTotal}` : null, jobDone, jobTotal, ov);
   const notReady = (ov.usenet_accounts ?? []).filter((a) => a.enabled !== false && a.role != null && a.role !== "checker" && !a.ready);
 
   return (
@@ -302,13 +307,20 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
           </div>
           {showJob && (
             <div className="mt-4 h-3 overflow-hidden rounded-full bg-field">
-              <div className="h-full rounded-full bg-gradient-to-r from-orange-500 to-violet-500 transition-[width] duration-700" style={{ width: `${Math.min(100, jobFraction * 100)}%` }} />
+              <div className={"h-full rounded-full bg-emerald-500 transition-[width,opacity] duration-700 " + (state === "uploading" || state === "recovering" ? "progress-live" : "opacity-50")} style={{ width: `${Math.min(100, jobFraction * 100)}%` }} />
             </div>
           )}
-          <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted">
-            <span className="tabular-nums">{showJob && t(recheck ? "dash.recovered" : "dash.of", { done: formatBytes(jobDone), total: formatBytes(jobTotal) })}</span>
-            <span>{(state === "resting" || state === "capped") && why ? why : t(`dash.stateText.${state}`)}</span>
-          </div>
+          {showJob && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-sm tabular-nums">
+              <span className="text-muted">{t(recheck ? "dash.recovered" : "dash.of", { done: formatBytes(jobDone), total: formatBytes(jobTotal) })}</span>
+              {state === "uploading" && !recheck && <TimeLeft seconds={secondsLeft} missing={Math.max(0, jobTotal - jobDone)} then={ov.after_current ?? null} />}
+            </div>
+          )}
+          {state !== "uploading" && (
+            <p className={"text-xs text-muted " + (showJob ? "mt-1.5" : "mt-2.5")}>
+              {(state === "resting" || state === "capped") && why ? why : t(`dash.stateText.${state}`)}
+            </p>
+          )}
         </div>
 
         {(ov.after_current || (showJob && ["available", "resting"].includes(ov.availability.state))) && (
@@ -389,18 +401,65 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
         <Stat icon={<ArrowDown size={16} />} tint="bg-violet-500/25 text-violet-300" label={t("dash.down")} value={formatSpeed(speed.down)}>
           <Spark data={downHistory} className="text-violet-400" />
         </Stat>
-        <Stat icon={<Clock3 size={16} />} tint="bg-emerald-500/25 text-emerald-300" label={t("dash.today")} value={formatBytes(ov.usage.uploaded_today)}>
-        </Stat>
         <Stat icon={<Plug size={16} />} tint="bg-purple-500/25 text-purple-300" label={t("dash.conns")} value={`${ov.connections_open}`} sub={t("dash.connsOf", { max: ov.connections_max })}>
           <div className="mt-3 h-2 overflow-hidden rounded-full bg-field"><div className="h-full rounded-full bg-purple-400" style={{ width: `${ov.connections_max ? Math.min(100, (ov.connections_open / ov.connections_max) * 100) : 0}%` }} /></div>
         </Stat>
+        <Contribution community={community} last24h={ov.uploaded_24h ?? 0} />
       </div>
 
       {/* a suspended account stops the link checks too */}
       {!ov.account_suspended && <CheckerStatus ov={ov} onSettings={() => onSettings("checker")} />}
 
-      <Community />
+      <Community c={community} />
     </div>
+  );
+}
+
+/** When the upload in progress ends, and what happens then. */
+function TimeLeft({ seconds, missing, then }: { seconds: number | null; missing: number; then: AfterAction | null }) {
+  const { t, i18n } = useTranslation();
+  if (missing === 0) return <span className="text-muted">{t("dash.left.ending")}</span>;
+  if (seconds === null) return <span className="text-muted">{t("dash.left.working")}</span>;
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  const left = minutes < 60 ? t("dash.left.minutes", { m: minutes })
+    : minutes < 48 * 60 ? t("dash.left.hours", { h: Math.floor(minutes / 60), m: minutes % 60 })
+    : t("dash.left.days", { d: Math.round(minutes / (24 * 60)) });
+  const end = new Date(Date.now() + seconds * 1000);
+  const time = end.toLocaleTimeString(i18n.language, { hour: "2-digit", minute: "2-digit" })
+    + (end.toDateString() === new Date().toDateString() ? "" : ` (${end.toLocaleDateString(i18n.language, { weekday: "short" })})`);
+  const look = then === "poweroff" ? { tone: "text-red-700 dark:text-red-300", icon: Power, key: "dash.left.poweroffAt" as const }
+    : then === "pause" ? { tone: "text-amber-700 dark:text-amber-300", icon: Pause, key: "dash.left.pauseAt" as const }
+    : { tone: "text-emerald-700 dark:text-emerald-300", icon: Timer, key: "dash.left.endsAt" as const };
+  return (
+    <span className="flex items-center gap-2">
+      <look.icon size={15} className={"shrink-0 " + look.tone} />
+      <span><b className="text-ink">{left}</b><span className={look.tone}> · {t(look.key, { time })}</span></span>
+    </span>
+  );
+}
+
+/** What this collaborator has given: the totals come from the coordinator (all
+ * their computers), the last 24 hours from this one. */
+function Contribution({ community, last24h }: { community: CommunityOverview | null | undefined; last24h: number }) {
+  const { t, i18n } = useTranslation();
+  const me = community?.ranking.find((r) => r.you);
+  const known = !!community?.enabled;
+  return (
+    <Stat
+      icon={<PackageCheck size={16} />}
+      tint="bg-emerald-500/25 text-emerald-300"
+      label={t("dash.given.title")}
+      value={known ? (me?.jobs_completed ?? 0).toLocaleString(i18n.language) : community === undefined ? "…" : formatBytes(last24h)}
+      sub={t(known || community === undefined ? "dash.given.completed" : "dash.given.in24h")}
+    >
+      {known && !me && <p className="mt-2 text-[11px] leading-snug text-muted">{t("dash.given.none")}</p>}
+      {me && (
+        <dl className="mt-2.5 divide-y divide-line border-t border-line text-[11px] whitespace-nowrap sm:text-xs [&>div]:flex [&>div]:items-baseline [&>div]:justify-between [&>div]:gap-1 [&>div]:py-1.5 [&_dd]:font-semibold [&_dd]:tabular-nums [&_dt]:text-muted">
+          <div><dt>{t("dash.given.last24h")}</dt><dd>{formatBytes(last24h)}</dd></div>
+          <div className="pb-0!"><dt>{t("dash.given.total")}</dt><dd>{formatBytes(me.bytes_uploaded)}</dd></div>
+        </dl>
+      )}
+    </Stat>
   );
 }
 

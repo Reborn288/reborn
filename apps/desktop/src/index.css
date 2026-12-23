@@ -110,3 +110,24 @@ input[type="range"] {
 @media (prefers-reduced-motion: reduce) {
   .turbo-beat { animation: none; }
 }
+
+/* The upload in progress: a soft light runs along the bar while it moves. Only
+   `transform` changes, so it costs next to nothing with the window open. */
+@keyframes reborn-shine {
+  from { transform: translateX(-100%); }
+  60%, to { transform: translateX(100%); }
+}
+.progress-live {
+  position: relative;
+  overflow: hidden;
+}
+.progress-live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.45), transparent);
+  animation: reborn-shine 2.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress-live::after { animation: none; opacity: 0; }
+}

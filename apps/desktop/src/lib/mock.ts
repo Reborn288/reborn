@@ -7,6 +7,7 @@
 // below the top 50 of the ranking, out of it or in place N; `?uploading=N`
 // leaves N people uploading. `?catalog=unsupported|offline|indexing`
 // changes the «Catálogo» tab; `?turbo=win10|cancel|fail` the Turbo card.
+// `?left=SECONDS` sets what the upload in progress still needs.
 // `?stop=countdown|waiting|missed|failed|permission` shows a stop under way or its problem.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { roleDownloads, roleUploads, type AfterAction, type AfterNotice, type AfterPlan, type CatalogBrowseRequest, type CatalogBrowseVersion, type CatalogFacetValue, type CatalogIdentity, type CatalogTitle, type CatalogVersion, type DirectDownloadProgress, type PublicationReview, type RenameItem, type ScheduledStop, type StremioSavedAddon, type WorkerConfig } from "./ipc";
@@ -20,6 +21,8 @@ export function installMocks() {
   let sourceOk = joined && !q.has("direct");
   let destOk = joined;
   let paused = forced === "paused";
+  // `?left=SECONDS`: what the upload in progress still needs.
+  const pace = q.has("left") ? 2.8e9 / Number(q.get("left")) : 76e6;
   // `?nopremium` (all the work stops) or `?nopremium=nzb`; paid at the second check.
   let noPremium = q.has("nopremium");
   let premiumChecks = 0;
@@ -116,9 +119,10 @@ export function installMocks() {
           upload_from_link: sourceOk, upload_from_nzb: destination,
           keyring_available: true, coordinator_url: joined ? coordUrl : null, default_coordinator_url: "https://coord.example",
           worker_running: running && destination, worker_error: forced === "problem" ? "worker: usenet: authentication failed (481): Authentication failed" : null,
-          worker_job: active ? { total_bytes: total, total_segments: 6556, bytes_downloaded: 0, bytes_uploaded: 0, bytes_confirmed: Math.min(total, 1.9e9 + el * 76e6), segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: resumed ? 0 : postingConnections, ...(resumed ? { recheck_total_bytes: 2.1e9, rechecked_bytes: Math.min(2.1e9, el * 76e6) } : {}) } : null,
+          worker_job: active ? { total_bytes: total, total_segments: 6556, bytes_downloaded: 0, bytes_uploaded: 0, bytes_confirmed: Math.min(total, 1.9e9 + el * pace), segments_confirmed: 0, segments_skipped: 0, post_retries: 0, connections_open: resumed ? 0 : postingConnections, ...(resumed ? { recheck_total_bytes: 2.1e9, rechecked_bytes: Math.min(2.1e9, el * 76e6) } : {}) } : null,
           current_file: active ? "Sintel.2010.2160p.mkv" : null,
           availability: availability(),
+          uploaded_24h: 84.2e9 + up,
           usage: { downloaded_today: 31.2e9, uploaded_today: 32.9e9 + up, active_secs_today: 3600, break_until: null, manual_pause: paused, uploaded_since_reset: sinceReset + up },
           language: cfg.language, setup_complete: joined && sourceOk && destination,
           bytes_down_total: down, bytes_up_total: up,
