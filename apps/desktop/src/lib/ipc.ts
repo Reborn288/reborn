@@ -1,5 +1,6 @@
 // Typed wrappers over the Tauri commands (see src-tauri/src/lib.rs).
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { SPEED_LABEL, speedUnit } from "./units";
 
 declare global {
   interface Window { __TAURI_INTERNALS__?: unknown }
@@ -397,13 +398,14 @@ export function formatBytes(n: number): string {
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${u[i]}`;
 }
 
-/** Speeds are shown in bits, as connections are sold (amounts stay in bytes). */
+/** Speeds are shown in the unit chosen in the left menu (amounts stay in bytes). */
 export function formatSpeed(bytesPerSec: number): string {
-  const bits = bytesPerSec * 8;
-  if (!bits || bits < 1) return "0 Mbps";
-  const u = ["bps", "Kbps", "Mbps", "Gbps", "Tbps"];
-  const i = Math.min(u.length - 1, Math.floor(Math.log10(bits) / 3));
-  const v = bits / 10 ** (i * 3);
+  const unit = speedUnit();
+  const n = unit === "bits" ? bytesPerSec * 8 : bytesPerSec;
+  if (!n || n < 1) return `0 ${SPEED_LABEL[unit]}`;
+  const u = unit === "bits" ? ["bps", "Kbps", "Mbps", "Gbps", "Tbps"] : ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"];
+  const i = Math.min(u.length - 1, Math.floor(Math.log10(n) / 3));
+  const v = n / 10 ** (i * 3);
   return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${u[i]}`;
 }
 

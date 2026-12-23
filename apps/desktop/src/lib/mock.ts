@@ -3,8 +3,9 @@
 //
 // URL flags: `?setup` starts in the setup; `?state=paused|problem|waiting|
 // resting|stopped|outside|quota|cap` forces a dashboard state; `?fail=destination`
-// makes the destination check fail with a login error; `?rank=low` puts you
-// below the top 50 of the ranking. `?catalog=unsupported|offline|indexing`
+// makes the destination check fail with a login error; `?rank=low|new|N` puts you
+// below the top 50 of the ranking, out of it or in place N; `?uploading=N`
+// leaves N people uploading. `?catalog=unsupported|offline|indexing`
 // changes the «Catálogo» tab; `?turbo=win10|cancel|fail` the Turbo card.
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { roleDownloads, roleUploads, type AfterAction, type AfterPlan, type CatalogBrowseRequest, type CatalogBrowseVersion, type CatalogFacetValue, type CatalogIdentity, type CatalogTitle, type CatalogVersion, type DirectDownloadProgress, type PublicationReview, type RenameItem, type ScheduledStop, type StremioSavedAddon, type WorkerConfig } from "./ipc";
@@ -29,11 +30,13 @@ export function installMocks() {
   let down = 0;
   let sinceReset = forced === "cap" ? 500e9 : 120e9;
   const nicks = ["marta_ul", "kiko88", null, "n0va", "lince", "pixel", "otto", null, "rayo", "bea_up"];
+  // `?rank=low` (63rd), `new` (not ranked yet) or your place in the ranking.
+  const place = q.get("rank") === "low" ? 63 : q.get("rank") === "new" ? 0 : Number(q.get("rank")) || 2;
   const ranking = Array.from({ length: 50 }, (_, i) => ({
-    position: i + 1, nick: i === 1 && q.get("rank") !== "low" ? "zeta" : (nicks[i % nicks.length] && `${nicks[i % nicks.length]}${i >= 10 ? i : ""}`),
-    you: i === 1 && q.get("rank") !== "low", bytes_uploaded: Math.round(42e12 / (i + 1)), jobs_completed: Math.max(1, 270 - i * 5),
+    position: i + 1, nick: i === place - 1 ? "zeta" : (nicks[i % nicks.length] && `${nicks[i % nicks.length]}${i >= 10 ? i : ""}`),
+    you: i === place - 1, bytes_uploaded: Math.round(42e12 / (i + 1)), jobs_completed: Math.max(1, 270 - i * 5),
   }));
-  if (q.get("rank") === "low") ranking.push({ position: 63, nick: "zeta", you: true, bytes_uploaded: 0.4e12, jobs_completed: 4 });
+  if (place > 50) ranking.push({ position: place, nick: "zeta", you: true, bytes_uploaded: 0.4e12, jobs_completed: 4 });
   const inHours = (h: number) => new Date(Date.now() + h * 3600e3).toISOString();
   const availability = () =>
     forced === "resting" ? { state: "resting", until: inHours(0.5) }
@@ -135,10 +138,14 @@ export function installMocks() {
       case "network_community":
         return joined
           ? {
-              enabled: true, generated_at: now, upload_bytes_per_sec: 155e6 + Math.round(Math.sin(el / 5) * 4e6),
-              total_bytes_uploaded: 151.5e12, total_jobs_completed: 1284, catalog: { done: 1284, active: 10, pending: 402 }, online_count: 6, online: ["marta_ul", "kiko88", "lince", "pixel", "otto", "zeta"].map((nick, i) => ({
-                nick, you: nick === "zeta", status: "available", upload_bytes_per_sec: nick === "zeta" ? 6e6 : (52 - i * 9) * 1e6,
-                uploads: [{ title: ["Dune (2021) 2160p", "Dark T1 E3", "Arrival 1080p", "Cosmos T1 E7", "Heat (1995)", "Sintel 2160p"][i], bytes_total: 4e9, bytes_confirmed: 4e9 * (0.8 - i * 0.12) }],
+              enabled: true, generated_at: now, upload_bytes_per_sec: 663e6 + Math.round(Math.sin(el / 5) * 4e6),
+              total_bytes_uploaded: 151.5e12, total_jobs_completed: 1284, catalog: { done: 1284, active: 10, pending: 402 }, online_count: 14,
+              // `?uploading=N`: how many are uploading; the rest are only
+              // connected, or have a job but send nothing.
+              online: ["marta_ul", "kiko88", "lince", "pixel", "otto", "rayo", "bea_up", "n0va", null, "zeta", "tomi", "sara", "luna", "gus"].map((nick, i) => ({
+                nick, you: nick === "zeta", status: "available",
+                upload_bytes_per_sec: i >= Number(q.get("uploading") ?? 10) ? 0 : nick === "zeta" ? 6e6 : (117 - i * 11) * 1e6,
+                uploads: i === 7 || i > 11 ? [] : [{ title: ["Dune (2021) 2160p", "Dark T1 E3", "Arrival 1080p", "Cosmos T1 E7", "Heat (1995)", "Alien (1979)", "Tears of Steel 2160p", "", "Big Buck Bunny", "Sintel 2160p", "Spring 1080p", "Charge 1080p"][i], bytes_total: 4e9, bytes_confirmed: 4e9 * [0.24, 0.31, 1, 0.22, 0.07, 0.63, 0.5, 0, 0.88, 0.91, 0, 0][i] }],
               })),
               ranking,
               recent: [],

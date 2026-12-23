@@ -13,6 +13,7 @@ import Requests from "./pages/Requests";
 import SettingsPage, { type LeaveGuard } from "./pages/SettingsPage";
 import Upload from "./pages/Upload";
 import Setup from "./pages/Setup";
+import { useSpeedUnit } from "./lib/units";
 
 /** Global poweroff countdown shown across all tabs so it can never be missed. */
 function PoweroffBanner({ poweroffAt, onChanged }: { poweroffAt: number | null | undefined; onChanged: () => void }) {
@@ -65,6 +66,7 @@ function PoweroffBanner({ poweroffAt, onChanged }: { poweroffAt: number | null |
 }
 
 export default function App() {
+  useSpeedUnit(); // every speed on screen follows the chosen unit
   const { i18n, t } = useTranslation();
   const [page, setPage] = useState<Page>("collaborate");
   const [ov, setOv] = useState<Overview | null>(null);

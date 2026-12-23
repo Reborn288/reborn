@@ -15,6 +15,7 @@ import AccountChoice from "../components/AccountChoice";
 import TurboCard from "../components/TurboCard";
 import { Button, Field, Input, More, Notice, PasswordInput, Section } from "../components/ui";
 import { setTheme, theme, type Theme } from "../lib/theme";
+import { SPEED_LABEL, useSpeedUnit } from "../lib/units";
 import TelegramSettings from "../components/TelegramSettings";
 import { explain, type FixTarget } from "../lib/errors";
 import { ipc, isWeb, normalizeNick, roleDownloads, roleUploads, type Overview, type ProxyCheck, type ProxyProvider, type WorkerConfig } from "../lib/ipc";
@@ -51,6 +52,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
   const [apiKey, setApiKey] = useState("");
   const [accounts, setAccounts] = useState<AccountDraft[]>([]);
   const [nick, setNick] = useState("");
+  const unit = useSpeedUnit();
   const [upMbps, setUpMbps] = useState(0);
   const [connections, setConnections] = useState(3);
   const [schedule, setSchedule] = useState<ScheduleDraft>(scheduleDraft(null));
@@ -557,8 +559,11 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
           <div hidden={section !== "speed"} className="space-y-4">
         <TurboCard />
         <Section title={t("settings.speed")} icon={<Gauge size={16} />}>
-          <Field label={t("settings.uploadLimit")} hint={t("settings.uploadLimitHint")}>
-            <Input type="number" min={0} step={1} value={upMbps} onChange={(e) => setUpMbps(Number(e.target.value))} />
+          <Field label={t("settings.uploadLimit")} hint={t("settings.uploadLimitHint", { unit: SPEED_LABEL[unit] })}>
+            {/* kept in Mbps; with bytes, one decimal of MB/s fits it exactly */}
+            {unit === "bits"
+              ? <Input type="number" min={0} step={1} value={upMbps} onChange={(e) => setUpMbps(Number(e.target.value))} />
+              : <Input type="number" min={0} step={0.1} value={Math.round((upMbps / 8) * 100) / 100} onChange={(e) => setUpMbps(Math.round(Number(e.target.value) * 10) * 8 / 10)} />}
           </Field>
           <Field label={t("settings.downloadConnections")} hint={t("settings.downloadConnectionsHint")}>
             <div className="flex items-center gap-3">
