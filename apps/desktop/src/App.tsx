@@ -12,8 +12,10 @@ import Requests from "./pages/Requests";
 import SettingsPage, { type LeaveGuard } from "./pages/SettingsPage";
 import Upload from "./pages/Upload";
 import Setup from "./pages/Setup";
+import { useSpeedUnit } from "./lib/units";
 
 export default function App() {
+  useSpeedUnit(); // every speed on screen follows the chosen unit
   const { i18n, t } = useTranslation();
   const [page, setPage] = useState<Page>("collaborate");
   const [ov, setOv] = useState<Overview | null>(null);
