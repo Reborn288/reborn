@@ -68,9 +68,10 @@ export default function Community() {
         </div>
         {c.upload_bytes_per_sec > 0 && (
           <div className="flex flex-wrap items-center gap-x-8 gap-y-2 border-t border-line bg-field/50 px-5 py-3 text-sm text-muted">
-            <span className="flex items-center gap-2 sm:mr-auto"><TrendingUp size={16} className="shrink-0 text-orange-400" />{t("dash.pace")}</span>
+            <span className="flex w-full items-center gap-2 lg:mr-auto lg:w-auto"><TrendingUp size={16} className="shrink-0 text-orange-400" />{t("dash.pace")}</span>
             <span><b className="mr-1.5 text-base tabular-nums text-ink">{formatBytes(c.upload_bytes_per_sec * 3600)}</b>{t("dash.perHour")}</span>
             <span><b className="mr-1.5 text-base tabular-nums text-ink">{formatBytes(c.upload_bytes_per_sec * 86400)}</b>{t("dash.perDay")}</span>
+            <span><b className="mr-1.5 text-base tabular-nums text-ink">{formatBytes(c.upload_bytes_per_sec * 7 * 86400)}</b>{t("dash.perWeek")}</span>
           </div>
         )}
       </Card>

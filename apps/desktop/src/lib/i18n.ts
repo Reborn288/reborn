@@ -35,7 +35,7 @@ const es = {
   },
   dash: {
     network: "La red Reborn", networkHint: "lo que hacemos entre todos", now: "toda la red", queued: "en cola", uploaded: "subidos", uploading: "subiendo", completed: "completados",
-    pace: "A este ritmo subimos", perHour: "cada hora", perDay: "cada 24 horas",
+    pace: "A este ritmo subimos", perHour: "cada hora", perDay: "cada 24 horas", perWeek: "cada 7 días",
     champions: "Campeones", yourPlace: "Tu puesto", nextPlaces: "Siguen de cerca", notRanked: "Termina tu primera subida y aparecerás aquí.", skipped: "{{n}} puestos más", ahead: "te saca {{size}}", behind: "le sacas {{size}}", goal: "Te faltan {{size}} para el {{n}}º", first: "Vas en cabeza", seeRanking: "Ver ranking",
     whoNow: "Quién sube más ahora", seeAll: "Ver todos ({{n}})", gap: "a {{speed}} del {{n}}º", between: "Preparando la siguiente subida", nobody: "Nadie está subiendo ahora mismo.",
     noPassword: "{{host}}: falta la contraseña. Esa cuenta no funciona hasta que la pongas.", setPassword: "Poner contraseña",
@@ -700,7 +700,7 @@ const en: typeof es = {
   },
   dash: {
     network: "The Reborn network", networkHint: "what we do together", now: "whole network", queued: "in the queue", uploaded: "uploaded", uploading: "uploading", completed: "completed",
-    pace: "At this pace we upload", perHour: "every hour", perDay: "every 24 hours",
+    pace: "At this pace we upload", perHour: "every hour", perDay: "every 24 hours", perWeek: "every 7 days",
     champions: "Champions", yourPlace: "Your place", nextPlaces: "Close behind", notRanked: "Finish your first upload to appear here.", skipped: "{{n}} more places", ahead: "{{size}} ahead of you", behind: "you are {{size}} ahead", goal: "{{size}} to reach #{{n}}", first: "You are in the lead", seeRanking: "See ranking",
     whoNow: "Fastest uploads right now", seeAll: "See all ({{n}})", gap: "{{speed}} behind #{{n}}", between: "Getting the next upload ready", nobody: "Nobody is uploading right now.",
     noPassword: "{{host}}: the password is missing. That account does not work until you set it.", setPassword: "Set password",
