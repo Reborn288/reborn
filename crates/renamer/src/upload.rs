@@ -214,8 +214,9 @@ impl Drop for ActiveDownload<'_> {
     }
 }
 
-/// What to add from a direct or AllDebrid link.
+/// What to add from a direct or AllDebrid link, named as the page sends it.
 #[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct LinkRequest {
     pub link: String,
     pub mode: ScanMode,
