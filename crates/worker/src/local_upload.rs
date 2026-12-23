@@ -21,6 +21,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod live;
 mod publication;
 use publication::{publication_request, send_publication};
 
@@ -655,7 +656,9 @@ async fn run_queued(
         }
     };
     let (share_allowed, publication_path) = sharing;
-    let client = share_allowed.then(|| client_for(ctx)).transpose();
+    let client = share_allowed
+        .then(|| client_for(ctx).map(Arc::new))
+        .transpose();
     let mut recheck_before_publishing = false;
     if let Ok(Some(client)) = &client {
         // A fresh re-upload was asked for explicitly: republish even if the
@@ -688,6 +691,16 @@ async fn run_queued(
     } else if client.is_err() {
         completion.warnings.push("duplicate_check_failed".into());
     }
+    let live = client.as_ref().ok().and_then(Option::as_ref).map(|client| {
+        live::report_while_running(
+            Arc::clone(client),
+            expected_id,
+            &job.title,
+            Arc::clone(observer),
+            control.clone(),
+            live::LiveTiming::default(),
+        )
+    });
     completion.result = ctx
         .run_local_inner(
             job,
@@ -698,6 +711,7 @@ async fn run_queued(
             Some(own_pause),
         )
         .await;
+    drop(live);
     match &completion.result {
         Ok(_) => ctx.status.clear_error(),
         Err(error) if !control.is_cancelled() => ctx.status.record_worker_error(error, false),

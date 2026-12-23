@@ -330,6 +330,29 @@ impl CoordinatorClient {
         }
     }
 
+    /// Progress of a manual upload. `false`: an older coordinator, which does
+    /// not show them.
+    pub(crate) async fn live_upload(
+        &self,
+        req: &proto::LiveUploadRequest,
+    ) -> Result<bool, CoordError> {
+        let response = self
+            .http
+            .post(format!("{}/api/v1/worker/live-upload", self.base()))
+            .bearer_auth(self.token.expose())
+            .timeout(Duration::from_secs(15))
+            .json(req)
+            .send()
+            .await
+            .map_err(|e| CoordError::Http(reborn_core::redact(&e.without_url().to_string())))?;
+        match response.status().as_u16() {
+            204 => Ok(true),
+            404 => Ok(false),
+            401 | 403 => Err(CoordError::Unauthorized),
+            status => Err(CoordError::Http(format!("HTTP {status}"))),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) async fn uploader_query<B: serde::Serialize, R: serde::de::DeserializeOwned>(
         &self,
@@ -449,7 +472,7 @@ pub async fn join_to_token_file(
     Ok(resp.worker_id)
 }
 
-async fn register(
+pub(crate) async fn register(
     url: &str,
     enrollment: &Secret,
     worker_name: &str,

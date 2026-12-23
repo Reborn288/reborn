@@ -35,6 +35,9 @@ struct Inner {
     failed: Vec<proto::FailRequest>,
     local_publications: Vec<(String, proto::LocalPublicationRequest)>,
     accepts_local: bool,
+    live_uploads: Vec<proto::LiveUploadRequest>,
+    /// Reports received, also the ones answered with 404.
+    live_upload_requests: u32,
     local_publications_unavailable: bool,
     accepts_uploader_queries: bool,
     catalog_versions: Vec<(proto::CatalogIdentity, proto::CatalogVersion)>,
@@ -106,6 +109,7 @@ impl CoordinatorMock {
             .route("/complete", post(complete))
             .route("/fail", post(fail))
             .route("/check-duplicate", post(check_duplicate))
+            .route("/live-upload", post(live_upload))
             .route("/catalog-versions", post(catalog_versions))
             .route("/local-publication-status", post(local_publication_status))
             .route("/catalog-browse", post(catalog_browse))
@@ -237,6 +241,15 @@ impl CoordinatorMock {
             .push((size, hash));
     }
 
+    /// Accepted progress reports of manual uploads, in order.
+    pub fn live_uploads(&self) -> Vec<proto::LiveUploadRequest> {
+        self.state.lock().unwrap().live_uploads.clone()
+    }
+
+    pub fn live_upload_requests(&self) -> u32 {
+        self.state.lock().unwrap().live_upload_requests
+    }
+
     pub fn local_publications(&self) -> Vec<proto::LocalPublicationRequest> {
         self.state
             .lock()
@@ -309,6 +322,23 @@ async fn local_publication(
     {
         state.local_publications.push((worker, request));
     }
+    StatusCode::NO_CONTENT
+}
+
+async fn live_upload(
+    State(st): State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<proto::LiveUploadRequest>,
+) -> StatusCode {
+    let mut state = st.lock().unwrap();
+    state.live_upload_requests += 1;
+    if !state.accepts_local {
+        return StatusCode::NOT_FOUND;
+    }
+    if worker_of(&state, &headers).is_none() {
+        return StatusCode::UNAUTHORIZED;
+    }
+    state.live_uploads.push(request);
     StatusCode::NO_CONTENT
 }
 

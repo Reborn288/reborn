@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, KeyRound, PackageCheck, Pause, Play, Plug, Power, R
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Community from "../components/Community";
-import { AfterCurrent, ScheduleStop } from "../components/StopControls";
+import { StopLine } from "../components/StopControls";
 import TurboCard from "../components/TurboCard";
 import { Button, Card, Notice } from "../components/ui";
 import { explainStatus, type FixTarget } from "../lib/errors";
@@ -323,10 +323,7 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
           )}
         </div>
 
-        {(ov.after_current || (showJob && ["available", "resting"].includes(ov.availability.state))) && (
-          <AfterCurrent ov={ov} canPoweroff={canPoweroff} onChanged={onChanged} />
-        )}
-        <ScheduleStop plan={ov.scheduled_stop ?? null} canPoweroff={canPoweroff} onChanged={onChanged} />
+        <StopLine ov={ov} uploading={!!showJob && ["available", "resting"].includes(ov.availability.state)} canPoweroff={canPoweroff} onChanged={onChanged} />
 
         {otherActive && (
           <div className="border-t border-line px-6 py-4">

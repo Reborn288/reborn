@@ -84,7 +84,9 @@ Mientras colaboras, el **Inicio** muestra además lo que comparte el
 coordinador (si su administrador no lo ha desactivado): la velocidad de subida
 de todos juntos, lo subido en total, el progreso del catálogo y las últimas
 subidas, quién está conectado y qué sube, y el ranking por gigas subidos. Se
-actualiza cada 15 segundos mientras el Inicio está abierto.
+actualiza cada 15 segundos mientras el Inicio está abierto. Lo que subes desde
+**Subir** cuenta igual que los trabajos de «Colaborar»: los demás ven el título y
+tu velocidad mientras se sube, y suma a tu ranking al publicarse.
 
 ## Subir desde Telegram
 

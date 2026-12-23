@@ -5,6 +5,11 @@
 Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real**
 (probado con servicios reales) · **Pendiente** · **Bloqueado**.
 
+> **«Subir» en directo en la red (2026-12-23)** — **Implementado y simulado; necesita un
+> coordinador que tenga `POST /live-upload`**. Una subida manual cuenta en la velocidad de la
+> red y en quién está subiendo mientras dura (`crates/worker/src/local_upload/live.rs`,
+> cada 30 s). Con un coordinador anterior no cambia nada: sigue contando solo al publicarse.
+
 > **Pausar o apagar más tarde (2026-12-23)** — **Implementado y simulado; pendiente de
 > validar un apagado real en Windows, Linux y macOS**. «Cuando termine esta subida»
 > (Inicio) y su equivalente en «Subir» (la actual o toda la cola), y «Programar la
@@ -12,7 +17,8 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > `crates/worker/src/after.rs`: espera a lo que se está subiendo (y a que el coordinador
 > reciba el resultado, 5 min como mucho), pausa el resto y, para apagar, cuenta atrás de
 > 30 s cancelable. La hora programada se guarda (`scheduled_stop*.json`) y sobrevive a
-> cerrar o actualizar la app; si pasó hace más de 10 min se avisa en vez de apagar. Lo que
+> cerrar o actualizar la app; si pasó hace más de 10 min se avisa en vez de apagar. En Inicio las dos cosas van
+> en una sola línea bajo la subida (`StopLine`). Lo que
 > pausó un apagado sigue solo al volver a encender (`paused_by_poweroff*.json`). Una subida
 > fallida también cuenta como terminada; una cancelada por el usuario, no. Apagado:
 > `shutdown` en Windows, `systemctl`/`loginctl` en Linux y System Events en macOS, que pide

@@ -1,11 +1,11 @@
 // Pausing or shutting down later: once an upload ends («Inicio» and «Subir»)
 // or at a day and time. What is under way, and how to cancel it, shows on
 // every page.
-import { ArrowUp, CalendarClock, CircleCheck, Monitor, Pause, Power, TriangleAlert } from "lucide-react";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { ArrowUp, CalendarClock, Monitor, Pause, Power, TriangleAlert } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ipc, type AfterAction, type AfterPlan, type AfterScope, type Overview, type ScheduledStop } from "../lib/ipc";
-import { Button, Notice, Switch } from "./ui";
+import { ipc, type AfterAction, type AfterPlan, type AfterScope, type Overview } from "../lib/ipc";
+import { Button, Notice } from "./ui";
 
 type Refresh = () => unknown;
 
@@ -59,33 +59,7 @@ function Choices({ label, value, choices, onPick }: { label: string; value: Afte
   );
 }
 
-/** «Cuando termine esta subida», for the upload of «Colaborar». */
-export function AfterCurrent({ ov, canPoweroff, onChanged }: { ov: Overview; canPoweroff: boolean; onChanged?: Refresh }) {
-  const { t } = useTranslation();
-  const { run, error } = useAction(onChanged);
-  return (
-    <div className="space-y-3 border-t border-line px-6 py-4">
-      <p className="text-sm font-medium">{t("stop.whenThisEnds")}</p>
-      <Choices
-        label={t("stop.whenThisEnds")}
-        value={ov.after_current ?? null}
-        choices={[
-          { value: null, label: t("stop.keepGoing"), icon: ArrowUp, tone: "go" },
-          { value: "pause", label: t("stop.pause"), icon: Pause, tone: "pause" },
-          ...(canPoweroff ? [{ value: "poweroff", label: t("stop.poweroff"), icon: Power, tone: "poweroff" } as Choice] : []),
-        ]}
-        onPick={(action) => void run(async () => {
-          // the end of this upload and a time are two ways to say the same
-          if (action) await ipc.setScheduledStop(null);
-          await ipc.setAfterCurrent(action);
-        })}
-      />
-      <ErrorLine text={error} />
-    </div>
-  );
-}
-
-/** The same for «Subir»: `active` uploads are queued or running. */
+/** «Cuando termine…» in «Subir»: `active` uploads are queued or running. */
 export function AfterUploads({ plan, active, canPoweroff, onChanged }: { plan: AfterPlan | null; active: number; canPoweroff: boolean; onChanged?: Refresh }) {
   const { t } = useTranslation();
   const { run, error } = useAction(onChanged);
@@ -149,103 +123,132 @@ function momentOf({ day, time }: Draft): Date | null {
 const longDay = (d: Date, language: string) =>
   d.toLocaleDateString(language, { weekday: "long", day: "numeric", month: "long" }).replace(language.startsWith("es") ? "," : "", "");
 
-/** «Programar la parada»: applied as soon as anything changes. */
-export function ScheduleStop({ plan, canPoweroff, onChanged }: { plan: ScheduledStop | null; canPoweroff: boolean; onChanged?: Refresh }) {
+interface Segment { value: AfterAction | null; label: string; icon: typeof Power; tone: keyof typeof TONE }
+
+/** A small choice in one piece, like the speed unit in the menu. */
+function Segments({ label, value, options, onPick }: { label: string; value: AfterAction | null; options: Segment[]; onPick: (v: AfterAction | null) => void }) {
+  const on = { go: "bg-emerald-500/20 text-emerald-700 dark:text-emerald-300", pause: "bg-amber-500/20 text-amber-700 dark:text-amber-300", poweroff: "bg-red-500/20 text-red-700 dark:text-red-300" };
+  return (
+    <div role="radiogroup" aria-label={label} className="flex w-full gap-1 rounded-xl border border-line bg-field p-1 sm:w-auto">
+      {options.map((o) => (
+        <button
+          key={o.label}
+          type="button"
+          role="radio"
+          aria-checked={value === o.value}
+          onClick={() => value !== o.value && onPick(o.value)}
+          className={"flex h-8 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[13px] sm:px-3 font-medium transition-colors " + (value === o.value ? on[o.tone] : "text-muted hover:text-ink")}
+        >
+          <o.icon size={14} className="shrink-0 max-sm:hidden" />{o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Stopping later, always in one line: what happens when this upload ends, or
+ * the day and time chosen instead (the two exclude each other).
+ */
+export function StopLine({ ov, uploading, canPoweroff, onChanged }: { ov: Overview; uploading: boolean; canPoweroff: boolean; onChanged?: Refresh }) {
   const { t, i18n } = useTranslation();
   const { run, error } = useAction(onChanged);
-  const finishId = useId();
-  // What is being edited; without it, the row shows the plan in force.
   const [draft, setDraft] = useState<Draft | null>(null);
-  const edits = useRef(0);
+  const plan = ov.scheduled_stop ?? null;
   const at = plan && new Date(plan.at * 1000);
-  const shown: Draft | null = draft ?? (plan && at ? { day: dayKey(at), time: clock(at), action: plan.action, finish: plan.mode.kind !== "exact" } : null);
-  const moment = shown && momentOf(shown);
+  const moment = draft && momentOf(draft);
   const past = !!moment && moment.getTime() <= Date.now();
+  const near = (key: string) => (key === dayKey(dayFromToday(0)) ? t("stop.today") : key === dayKey(dayFromToday(1)) ? t("stop.tomorrow") : null);
+  function sentence(d: Date, action: AfterAction) {
+    const day = near(dayKey(d));
+    const values = { near: day?.toLowerCase() ?? "", day: longDay(d, i18n.language), time: clock(d) };
+    return action === "poweroff" ? t(day ? "stop.poweroffNear" : "stop.poweroffOn", values) : t(day ? "stop.pauseNear" : "stop.pauseOn", values);
+  }
+  const pause: Segment = { value: "pause", label: t("stop.pause"), icon: Pause, tone: "pause" };
+  const poweroff: Segment[] = canPoweroff ? [{ value: "poweroff", label: t("stop.poweroff"), icon: Power, tone: "poweroff" }] : [];
 
-  async function apply(next: Draft) {
-    const edit = ++edits.current;
-    setDraft(next);
-    const when = momentOf(next);
-    if (!when || when.getTime() <= Date.now()) {
-      await run(() => ipc.setScheduledStop(null));
-      return; // the draft stays, with its warning: nothing is scheduled
-    }
+  function edit() {
+    if (plan && at) return setDraft({ day: dayKey(at), time: clock(at), action: plan.action, finish: plan.mode.kind !== "exact" });
+    const d = new Date();
+    d.setHours(d.getHours() + 2, 0, 0, 0);
+    setDraft({ day: dayKey(d), time: clock(d), action: canPoweroff ? "poweroff" : "pause", finish: true });
+  }
+  async function save() {
+    if (!draft || !moment || past) return;
     await run(async () => {
       await ipc.setAfterCurrent(null);
-      if (edit !== edits.current) return;
-      await ipc.setScheduledStop({ action: next.action, at: Math.floor(when.getTime() / 1000), mode: { kind: next.finish ? "finish_current" : "exact" } });
+      await ipc.setScheduledStop({ action: draft.action, at: Math.floor(moment.getTime() / 1000), mode: { kind: draft.finish ? "finish_current" : "exact" } });
     });
-    if (edit === edits.current) setDraft(null);
-  }
-  function toggle(on: boolean) {
-    if (on) {
-      const d = new Date();
-      d.setHours(d.getHours() + 2, 0, 0, 0);
-      return apply({ day: dayKey(d), time: clock(d), action: "pause", finish: true });
-    }
-    edits.current++;
     setDraft(null);
-    return run(() => ipc.setScheduledStop(null));
   }
-  const near = (key: string) => (key === dayKey(dayFromToday(0)) ? t("stop.today") : key === dayKey(dayFromToday(1)) ? t("stop.tomorrow") : null);
-  const field = "h-11 w-full min-w-0 rounded-xl border border-line bg-field px-3 text-sm font-medium tabular-nums text-ink focus:border-violet-500 focus:outline-none";
-  const chip = (active: boolean, tone: keyof typeof TONE) => "inline-flex h-11 items-center justify-center gap-2 rounded-xl border px-3 text-sm font-medium transition-colors " + (active ? TONE[tone] : OFF);
-  function confirmation(d: Date, s: Draft) {
-    const nearDay = near(s.day);
-    const values = { near: nearDay?.toLowerCase() ?? "", day: longDay(d, i18n.language), time: s.time };
-    return s.action === "poweroff" ? t(nearDay ? "stop.poweroffNear" : "stop.poweroffOn", values) : t(nearDay ? "stop.pauseNear" : "stop.pauseOn", values);
-  }
-  return (
-    <div className="border-t border-line px-6 py-3.5">
-      <div className="flex items-center gap-3">
-        <CalendarClock size={16} className="shrink-0 text-muted" />
-        <span className="flex-1 text-sm font-medium">{t("stop.schedule")}</span>
-        <Switch label={t("stop.schedule")} hideLabel checked={!!shown} onChange={(v) => void toggle(v)} />
-      </div>
-      {shown && (
-        <div className="mt-3 space-y-3">
-          <div className={"grid grid-cols-2 gap-2.5 " + (canPoweroff ? "lg:grid-cols-4" : "sm:grid-cols-3")}>
-            <select aria-label={t("stop.day")} value={shown.day} onChange={(e) => void apply({ ...shown, day: e.target.value })} className={field}>
-              {Array.from({ length: DAYS_AHEAD }, (_, n) => {
-                const d = dayFromToday(n);
-                const key = dayKey(d);
-                return <option key={key} value={key}>{near(key) ?? d.toLocaleDateString(i18n.language, { weekday: "short", day: "numeric", month: "short" })}</option>;
-              })}
-            </select>
-            <input type="time" aria-label={t("stop.time")} value={shown.time} onChange={(e) => void apply({ ...shown, time: e.target.value })} className={field} />
-            <button type="button" aria-pressed={shown.action === "pause"} onClick={() => void apply({ ...shown, action: "pause" })} className={chip(shown.action === "pause", "pause")}>
-              <Pause size={16} className="shrink-0" />{t("stop.pause")}
-            </button>
-            {canPoweroff && (
-              <button type="button" aria-pressed={shown.action === "poweroff"} onClick={() => void apply({ ...shown, action: "poweroff" })} className={chip(shown.action === "poweroff", "poweroff")}>
-                <Power size={16} className="shrink-0" />{t("stop.poweroff")}
-              </button>
-            )}
-          </div>
-          <label htmlFor={finishId} className="flex w-fit cursor-pointer items-center gap-2.5 text-sm">
-            <input id={finishId} type="checkbox" checked={shown.finish} onChange={(e) => void apply({ ...shown, finish: e.target.checked })} className="h-4 w-4 shrink-0 accent-violet-600" />
-            {t("stop.letItFinish")}
-          </label>
-          <div aria-live="polite">
-            {error ? <ErrorLine text={error} /> : !moment ? (
-              <p className="flex items-center gap-2 text-sm text-amber-700 dark:text-amber-300"><TriangleAlert size={16} className="shrink-0" />{t("stop.incomplete")}</p>
-            ) : past ? (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-amber-700 dark:text-amber-300">
-                <span className="flex items-center gap-2"><TriangleAlert size={16} className="shrink-0" />{t("stop.past", { time: shown.time })}</span>
-                <Button variant="secondary" className="h-8 px-3 text-xs" onClick={() => void apply({ ...shown, day: dayKey(dayFromToday(1)) })}>{t("stop.useTomorrow", { time: shown.time })}</Button>
-              </div>
-            ) : (
-              <p className="flex items-start gap-2 text-sm">
-                <CircleCheck size={16} className="mt-0.5 shrink-0 text-emerald-500" />
-                <span>
-                  <b>{confirmation(moment, shown)}</b>
-                  {!shown.finish && <span className="text-muted"> {t("stop.cutsShort")}</span>}
-                </span>
-              </p>
-            )}
-          </div>
+  const field = "h-10 rounded-xl border border-line bg-field px-3 text-sm font-medium tabular-nums text-ink focus:border-violet-500 focus:outline-none";
+  const line = "flex min-h-[4.25rem] flex-wrap items-center gap-x-3 gap-y-2.5 border-t border-line px-6 py-3";
+
+  if (draft) return (
+    <div className="border-t border-line">
+      <form className={line.replace("border-t border-line ", "")} onSubmit={(e) => { e.preventDefault(); void save(); }}>
+        <CalendarClock size={17} className="shrink-0 text-muted" />
+        <select aria-label={t("stop.day")} value={draft.day} onChange={(e) => setDraft({ ...draft, day: e.target.value })} className={field}>
+          {Array.from({ length: DAYS_AHEAD }, (_, n) => {
+            const d = dayFromToday(n);
+            const key = dayKey(d);
+            return <option key={key} value={key}>{near(key) ?? d.toLocaleDateString(i18n.language, { weekday: "short", day: "numeric", month: "short" })}</option>;
+          })}
+        </select>
+        <input type="time" aria-label={t("stop.time")} value={draft.time} onChange={(e) => setDraft({ ...draft, time: e.target.value })} className={field} />
+        <Segments label={t("stop.schedule")} value={draft.action} options={[pause, ...poweroff]} onPick={(a) => a && setDraft({ ...draft, action: a })} />
+        <label className="flex cursor-pointer items-center gap-2 text-[13px] text-muted">
+          <input type="checkbox" checked={draft.finish} onChange={(e) => setDraft({ ...draft, finish: e.target.checked })} className="h-4 w-4 shrink-0 accent-violet-600" />
+          {t("stop.letItFinish")}
+        </label>
+        <span className="ml-auto flex gap-2 max-sm:w-full max-sm:*:flex-1">
+          <Button type="button" variant="ghost" className="h-9 px-3" onClick={() => setDraft(null)}>{t("common.cancel")}</Button>
+          <Button type="submit" className="h-10 px-4" disabled={!moment || past}>{t("stop.set")}</Button>
+        </span>
+      </form>
+      {(past || !moment) && (
+        <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 px-6 pb-3 text-[13px] text-amber-700 dark:text-amber-300">
+          <span className="flex items-center gap-2"><TriangleAlert size={14} className="shrink-0" />{past ? t("stop.past", { time: draft.time }) : t("stop.incomplete")}</span>
+          {past && <Button type="button" variant="secondary" className="h-8 px-3 text-xs" onClick={() => setDraft({ ...draft, day: dayKey(dayFromToday(1)) })}>{t("stop.useTomorrow")}</Button>}
         </div>
       )}
+    </div>
+  );
+
+  if (plan && at) {
+    const off = plan.action === "poweroff";
+    const Icon = off ? Power : Pause;
+    return (
+      <div className={line}>
+        <span className={"flex h-8 w-8 shrink-0 items-center justify-center rounded-lg " + (off ? "bg-red-500/20 text-red-700 dark:text-red-300" : "bg-amber-500/20 text-amber-700 dark:text-amber-300")}><Icon size={16} /></span>
+        <span className="min-w-0 flex-1 basis-40 text-sm sm:basis-60">
+          <b className="font-semibold">{sentence(at, plan.action)}</b>
+          <span className="text-muted"> · {t(plan.mode.kind === "exact" ? "stop.evenUploading" : "stop.onceFinished")}</span>
+        </span>
+        <span className="flex gap-2 max-sm:w-full max-sm:*:flex-1">
+          <Button variant="secondary" className="h-10 px-4" onClick={edit}>{t("stop.change")}</Button>
+          <Button variant="ghost" className="h-9 px-3" onClick={() => void run(() => ipc.setScheduledStop(null))}>{t("stop.remove")}</Button>
+        </span>
+        <ErrorLine text={error} />
+      </div>
+    );
+  }
+
+  return (
+    <div className={line}>
+      {uploading || ov.after_current ? (
+        <>
+          <span className="text-sm font-medium">{t("stop.afterThis")}</span>
+          <Segments
+            label={t("stop.afterThis")}
+            value={ov.after_current ?? null}
+            options={[{ value: null, label: t("stop.goOn"), icon: ArrowUp, tone: "go" }, pause, ...poweroff]}
+            onPick={(a) => void run(() => ipc.setAfterCurrent(a))}
+          />
+        </>
+      ) : <span className="text-sm text-muted">{t("stop.idle")}</span>}
+      <Button variant="secondary" className="ml-auto h-10 px-4 max-sm:w-full" icon={<CalendarClock size={16} />} onClick={edit}>{t("stop.schedule")}</Button>
+      <ErrorLine text={error} />
     </div>
   );
 }
