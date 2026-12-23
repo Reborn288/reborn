@@ -514,12 +514,12 @@ impl AfterStop {
                 }
                 g.schedule = None;
                 if now() - plan.at > GRACE_SECS {
+                    // forgotten before anyone can see the notice
+                    this.forget_schedule();
                     g.notice = Some(AfterNotice::Missed {
                         at: plan.at,
                         action: plan.action,
                     });
-                    drop(g);
-                    this.forget_schedule();
                     return;
                 }
                 // It replaces what was chosen for the end of an upload.
