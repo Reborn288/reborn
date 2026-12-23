@@ -2,6 +2,7 @@
 //! the range based transfer path.
 
 use crate::runner::{WorkerContext, WorkerError};
+use crate::staged_copies;
 use futures::StreamExt;
 use reborn_providers::ByteSource;
 use std::collections::HashSet;
@@ -92,7 +93,7 @@ pub(crate) async fn stage_volumes(
     };
     (control.report)(progress);
 
-    let base = ctx.paths.data_dir.join("direct-downloads");
+    let base = staged_copies::downloads_dir(&ctx.paths.data_dir);
     tokio::fs::create_dir_all(&base)
         .await
         .map_err(|_| WorkerError::Other("download_disk_failure".into()))?;
@@ -101,7 +102,7 @@ pub(crate) async fn stage_volumes(
         .await
         .map_err(|_| WorkerError::Other("download_disk_failure".into()))?;
     let dir = tempfile::Builder::new()
-        .prefix("stage-")
+        .prefix(staged_copies::DOWNLOAD_PREFIX)
         .tempdir_in(&base)
         .map_err(|_| WorkerError::Other("download_disk_failure".into()))?;
 

@@ -39,8 +39,10 @@ pub struct WebState {
 impl WebState {
     pub fn new(service: Arc<LocalService>, roots: UploadRoots) -> Self {
         let data = service.data_dir().to_path_buf();
+        let renamer = RenamerState::new(service.secrets(), data.join("renamer-history-web.jsonl"));
+        renamer.clean_copies(service.copies());
         Self {
-            renamer: RenamerState::new(service.secrets(), data.join("renamer-history-web.jsonl")),
+            renamer,
             nzb_dir: data.join("web-nzb"),
             service,
             roots,

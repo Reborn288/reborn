@@ -465,12 +465,16 @@ async fn run_upload(args: upload::UploadArgs) -> Result<(), String> {
         app.secrets(),
         app.data_dir().join("renamer-history-cli.jsonl"),
     );
+    renamer.clean_copies(app.copies());
     let mut out = upload::Stdout;
     let result = tokio::select! {
         r = upload::run_upload(&app, &renamer, args, &mut out) => r,
         _ = tokio::signal::ctrl_c() => Err("stopped; run the same command again to resume".into()),
     };
     app.shutdown().await;
+    // This process ends now: do not leave it to the cleaner's thread.
+    let copies = app.copies();
+    let _ = tokio::task::spawn_blocking(move || copies.clean()).await;
     result
 }
 

@@ -17,6 +17,7 @@ use crate::direct_link_secret;
 use crate::nzb_repair::NzbRepair;
 use crate::nzb_source::NzbFetch;
 use crate::runner::{WorkerContext, WorkerError};
+use crate::staged_copies::{self, CopyHold};
 use futures::future::BoxFuture;
 use futures::{StreamExt, TryStreamExt, stream};
 use reborn_media::MediaProbeInfo;
@@ -240,6 +241,10 @@ pub struct RemoteListing {
     /// Incomplete archive sets, reported by display name only.
     #[serde(default)]
     pub incomplete: Vec<String>,
+    /// Keeps the copy made on this computer until the list or the upload has
+    /// taken these files over.
+    #[serde(skip)]
+    pub hold: Option<Arc<CopyHold>>,
 }
 
 /// Names kept in [`RemoteListing::skipped`].
@@ -712,9 +717,33 @@ fn disk_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     }
 }
 
-type ExtractedSevenZip = (PathBuf, Vec<PathBuf>);
+/// Where the members of a downloaded 7z go, inside the folder of its download.
+const EXTRACTED_FOLDER: &str = "extracted";
+
+/// The 7z sets already extracted from the download `folder`.
+fn extracted_sets(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(folder.join(EXTRACTED_FOLDER)) else {
+        return Vec::new();
+    };
+    let mut sets: Vec<_> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(staged_copies::is_set_name)
+        })
+        .map(|e| e.path())
+        .collect();
+    sets.sort();
+    sets
+}
+
+/// Folder with the extracted members, their paths, and what keeps them.
+type ExtractedSevenZip = (PathBuf, Vec<PathBuf>, Option<Arc<CopyHold>>);
 
 fn extract_seven_zip_cached(
+    data_dir: &Path,
     base: &Path,
     volumes: &[PathBuf],
     password: Option<&str>,
@@ -734,16 +763,17 @@ fn extract_seven_zip_cached(
         digest.update(stamps);
     }
     let root = base.join(data_encoding::HEXLOWER.encode(&digest.finalize()));
+    let hold = staged_copies::hold(data_dir, &root);
     if root.is_dir() {
         let mut files = Vec::new();
         disk_files(&root, 0, &mut files);
-        return Ok(Ok((root, files)));
+        return Ok(Ok((root, files, hold)));
     }
     std::fs::create_dir_all(base)?;
     #[cfg(unix)]
     std::fs::set_permissions(base, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     let temp = tempfile::Builder::new()
-        .prefix("unpacking-")
+        .prefix(staged_copies::UNPACKING_PREFIX)
         .tempdir_in(base)?;
     let result = crate::seven_zip::extract(
         volumes,
@@ -762,7 +792,7 @@ fn extract_seven_zip_cached(
         Err(_) if root.is_dir() => {
             let mut files = Vec::new();
             disk_files(&root, 0, &mut files);
-            return Ok(Ok((root, files)));
+            return Ok(Ok((root, files, hold)));
         }
         Err(error) => return Err(error.into()),
     }
@@ -774,7 +804,7 @@ fn extract_seven_zip_cached(
                 .map(|rel| root.join(rel))
         })
         .collect();
-    Ok(Ok((root, files)))
+    Ok(Ok((root, files, hold)))
 }
 
 impl WorkerContext {
@@ -895,6 +925,7 @@ impl WorkerContext {
             return Ok((listings, None));
         };
         let folder = stage_volumes(self, volumes, control).await?;
+        let _hold = staged_copies::hold(&self.paths.data_dir, folder.path());
         // Wait for the decoder to finish any outstanding writes before the
         // temporary directory can be removed on cancellation.
         listings.extend(
@@ -937,6 +968,7 @@ impl WorkerContext {
             locked: 0,
             skipped: Vec::new(),
             incomplete: Vec::new(),
+            hold: None,
         };
         let mut candidates = Vec::new();
         let mut candidate_sources = BTreeMap::new();
@@ -1208,7 +1240,7 @@ impl WorkerContext {
                 let key = archive_secret(&listing.origin, &first);
                 let secret = reborn_core::Secret::new(p.clone());
                 let staged_disk = matches!(&listing.origin, RemoteOrigin::Disk { root }
-                    if root.starts_with(self.paths.data_dir.join("direct-downloads")));
+                    if root.starts_with(staged_copies::downloads_dir(&self.paths.data_dir)));
                 let _ = if matches!(listing.origin, RemoteOrigin::Direct { .. }) || staged_disk {
                     self.secrets.set_job_secret(&key, &secret)
                 } else {
@@ -1389,6 +1421,7 @@ impl WorkerContext {
             locked: 0,
             skipped: Vec::new(),
             incomplete: Vec::new(),
+            hold: None,
         };
         let mut candidate_paths: BTreeMap<&[String], Vec<(usize, String)>> = BTreeMap::new();
         let mut seven_zip_paths: BTreeMap<&[String], Vec<(usize, String)>> = BTreeMap::new();
@@ -1536,6 +1569,7 @@ impl WorkerContext {
             locked: 0,
             skipped: Vec::new(),
             incomplete: Vec::new(),
+            hold: None,
         };
         let mut candidates = Vec::new();
         for (i, file) in repair.files().iter().enumerate().take(MAX_REMOTE_FILES) {
@@ -1652,6 +1686,7 @@ impl WorkerContext {
             locked: 0,
             skipped: Vec::new(),
             incomplete: Vec::new(),
+            hold: None,
         };
         let mut by_chat: BTreeMap<String, Vec<(usize, String)>> = BTreeMap::new();
         for (i, f) in files.iter().enumerate() {
@@ -1749,6 +1784,7 @@ impl WorkerContext {
             locked: 0,
             skipped: Vec::new(),
             incomplete: Vec::new(),
+            hold: None,
         };
         let mut archives: Vec<(usize, String)> = Vec::new();
         for (i, f) in files.iter().enumerate() {
@@ -1823,7 +1859,12 @@ impl WorkerContext {
         password: Option<&str>,
         control: &DirectDownloadControl,
     ) -> Result<Vec<RemoteListing>, WorkerError> {
-        let mut out = Vec::new();
+        let data_dir = &self.paths.data_dir;
+        let _holds: Vec<_> = paths
+            .iter()
+            .filter_map(|p| staged_copies::hold(data_dir, p))
+            .collect();
+        let mut out: Vec<RemoteListing> = Vec::new();
         let mut seen_seven_zip = BTreeSet::new();
         for p in paths {
             control.check()?;
@@ -1836,6 +1877,21 @@ impl WorkerContext {
             let selected_seven_zip = meta.is_file()
                 && p.file_name()
                     .is_some_and(|name| is_seven_zip_name(&name.to_string_lossy()));
+            // The volumes of a downloaded 7z are gone once extracted: adding
+            // its folder again still finds the videos.
+            if meta.is_dir() && staged_copies::copy_of(data_dir, p).is_some_and(|copy| copy == *p) {
+                for root in extracted_sets(p) {
+                    let mut files = Vec::new();
+                    disk_files(&root, 0, &mut files);
+                    let hold = staged_copies::hold(data_dir, &root);
+                    let extracted = self
+                        .list_extracted_files((root, files, hold), control)
+                        .await?;
+                    if !extracted.files.is_empty() {
+                        out.push(extracted);
+                    }
+                }
+            }
             let (root, mut files) = if meta.is_dir() {
                 let mut files = Vec::new();
                 disk_files(p, 0, &mut files);
@@ -1885,6 +1941,7 @@ impl WorkerContext {
                 locked: 0,
                 skipped: Vec::new(),
                 incomplete: Vec::new(),
+                hold: None,
             };
             for candidates in by_folder.values() {
                 for set in group_seven_zip(candidates).into_iter().filter(|set| {
@@ -1904,7 +1961,11 @@ impl WorkerContext {
                         .list_extracted_seven_zip(&root, volumes, password, control)
                         .await?
                     {
-                        Ok(extracted) if !extracted.files.is_empty() => out.push(extracted),
+                        Ok(extracted) if !extracted.files.is_empty() => {
+                            if !out.iter().any(|l| l.origin == extracted.origin) {
+                                out.push(extracted);
+                            }
+                        }
                         Ok(_) => {}
                         Err(RarError::NeedsPassword | RarError::WrongPassword) => {
                             listing.locked += 1;
@@ -1959,6 +2020,26 @@ impl WorkerContext {
                 out.push(listing);
             }
         }
+        for listing in &mut out {
+            if let RemoteOrigin::Disk { root } = &listing.origin
+                && listing.hold.is_none()
+            {
+                listing.hold = staged_copies::hold(data_dir, root);
+            }
+        }
+        // A download nobody can use yet stays: it waits for its password, or
+        // the user may want to open it with something else.
+        for p in paths
+            .iter()
+            .filter(|p| staged_copies::copy_of(data_dir, p).is_some_and(|copy| copy == **p))
+        {
+            let mut of_copy = out.iter().filter(
+                |l| matches!(&l.origin, RemoteOrigin::Disk { root } if root.starts_with(p)),
+            );
+            let locked = of_copy.clone().any(|l| l.locked > 0);
+            let kept = locked || of_copy.all(|l| l.files.is_empty());
+            staged_copies::set_kept(data_dir, p, kept);
+        }
         Ok(out)
     }
 
@@ -1969,24 +2050,44 @@ impl WorkerContext {
         password: Option<&str>,
         control: &DirectDownloadControl,
     ) -> Result<Result<RemoteListing, RarError>, WorkerError> {
-        let stage_base = self.paths.data_dir.join("direct-downloads");
-        let base = if root.parent() == Some(stage_base.as_path()) {
-            root.join("extracted")
+        let data_dir = self.paths.data_dir.clone();
+        let base = if root.parent() == Some(&staged_copies::downloads_dir(&data_dir)) {
+            root.join(EXTRACTED_FOLDER)
         } else {
-            self.paths.data_dir.join("7z-extracted")
+            staged_copies::extracted_dir(&data_dir)
         };
         let password = password.map(str::to_string);
         let extract_control = control.clone();
+        let set = volumes.clone();
         let extraction = tokio::task::spawn_blocking(move || {
-            extract_seven_zip_cached(&base, &volumes, password.as_deref(), &extract_control)
+            extract_seven_zip_cached(
+                &data_dir,
+                &base,
+                &set,
+                password.as_deref(),
+                &extract_control,
+            )
         })
         .await
         .map_err(|_| WorkerError::Other("archive_7z_extract_failed".into()))?;
         control.check()?;
-        let (root, paths) = match extraction? {
+        let extracted = match extraction? {
             Ok(output) => output,
             Err(error) => return Ok(Err(error)),
         };
+        let listing = self.list_extracted_files(extracted, control).await?;
+        if !listing.files.is_empty() {
+            staged_copies::remove_volumes(&self.paths.data_dir, &volumes);
+        }
+        Ok(Ok(listing))
+    }
+
+    /// The listing of the videos and subtitles extracted from one 7z set.
+    async fn list_extracted_files(
+        &self,
+        (root, paths, hold): ExtractedSevenZip,
+        control: &DirectDownloadControl,
+    ) -> Result<RemoteListing, WorkerError> {
         let mut files = Vec::new();
         for path in paths {
             control.check()?;
@@ -2021,14 +2122,15 @@ impl WorkerContext {
                 hint: None,
             });
         }
-        Ok(Ok(RemoteListing {
+        Ok(RemoteListing {
             origin: RemoteOrigin::Disk { root },
             files,
             archives: 0,
             locked: 0,
             skipped: Vec::new(),
             incomplete: Vec::new(),
-        }))
+            hold,
+        })
     }
 
     /// Opens one file of a remote origin to watch it before uploading

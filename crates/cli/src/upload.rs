@@ -832,6 +832,122 @@ mod tests {
         app.shutdown().await;
     }
 
+    fn seven_zip(name: &str, data: &[u8]) -> Vec<u8> {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+        let mut archive = ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+        archive
+            .push_archive_entry(ArchiveEntry::new_file(name), Some(data))
+            .unwrap();
+        archive.finish().unwrap().into_inner()
+    }
+
+    async fn clean(app: &LocalService) {
+        let copies = app.copies();
+        tokio::task::spawn_blocking(move || copies.clean())
+            .await
+            .unwrap();
+    }
+
+    /// Removing runs on its own thread.
+    async fn wait_removed(path: &std::path::Path) {
+        for _ in 0..200 {
+            if !path.exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{} was not removed", path.display());
+    }
+
+    /// A download or an extraction takes as much disk as the video: it stays
+    /// while the list or an upload needs it, and no longer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn copies_on_disk_go_when_nothing_needs_them() {
+        use reborn_testkit::http_origin::{FileSpec, HttpOrigin};
+
+        let temp = tempfile::tempdir().unwrap();
+        let nntp = MockNntp::start(MockNntpConfig {
+            credentials: Some(("user".into(), "pw".into())),
+            ..Default::default()
+        })
+        .await;
+        let meta = MetadataMock::start().await;
+        let origin = HttpOrigin::start().await;
+        let (app, renamer) = setup(temp.path(), &nntp, &meta).await;
+        renamer.clean_copies(app.copies());
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let archive = seven_zip("Alien.1979.1080p.BluRay.mkv", &data);
+
+        // from a link: downloaded, extracted and waiting in the list
+        let links: Vec<_> = archive
+            .chunks(archive.len().div_ceil(2))
+            .enumerate()
+            .map(|(i, volume)| {
+                let name = format!("Alien.7z.{:03}", i + 1);
+                origin.add(&name, FileSpec::from_bytes(volume.to_vec()))
+            })
+            .collect();
+        let req = LinkRequest {
+            link: links.join("\n"),
+            mode: ScanMode::Movies,
+            password: None,
+            direct: Some(true),
+            allow_download: Some(true),
+        };
+        let download = upload::DirectDownload::default();
+        let report = upload::add_link(&app, &renamer, &download, req, None)
+            .await
+            .unwrap();
+        assert_eq!(report.added, 1);
+        let copy = report.downloaded_path.unwrap();
+        clean(&app).await;
+        assert!(copy.join("extracted").is_dir(), "still in the list");
+
+        // uploaded: nothing of it is left
+        let ids = report.added_ids;
+        renamer.identify(ids.clone(), scope()).await.unwrap();
+        renamer
+            .set_upload_languages(ids.clone(), vec!["spa".into()], true)
+            .await
+            .unwrap();
+        let started = upload::start(&app, &renamer, ids.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(started.started, ids, "{:?}", started.failed);
+        let id = app.local_uploads()[0].id.clone();
+        wait(&app, std::slice::from_ref(&id), &mut Captured(Vec::new()))
+            .await
+            .unwrap();
+        assert_eq!(app.local_uploads()[0].state, LocalUploadState::Done);
+        wait_removed(&copy).await;
+        assert_eq!(
+            upload::fresh(&app, id).await.unwrap_err(),
+            "upload_copy_removed"
+        );
+
+        // from a 7z of the user: only what was extracted goes
+        let own = temp.path().join("Alien.7z");
+        std::fs::write(&own, &archive).unwrap();
+        let paths = vec![own.to_string_lossy().into_owned()];
+        let report = upload::add_archives(&app, &renamer, paths, ScanMode::Movies, None)
+            .await
+            .unwrap();
+        assert_eq!(report.added, 1);
+        let extracted = app.data_dir().join("7z-extracted");
+        let copy = std::fs::read_dir(&extracted)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        clean(&app).await;
+        assert!(copy.is_dir(), "still in the list");
+        renamer.remove(report.added_ids, scope()).await.unwrap();
+        wait_removed(&copy).await;
+        assert_eq!(std::fs::read(&own).unwrap(), archive);
+        app.shutdown().await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn match_needs_exactly_one_item_and_fixes_an_ambiguous_one() {
         let temp = tempfile::tempdir().unwrap();

@@ -25,6 +25,7 @@ pub mod schedule;
 pub mod secrets;
 pub mod service;
 mod seven_zip;
+pub mod staged_copies;
 pub mod status;
 pub mod stremio;
 pub mod telegram;

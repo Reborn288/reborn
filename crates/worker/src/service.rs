@@ -12,6 +12,7 @@ use crate::requests::{
 };
 use crate::runner::{self, RunObserver, WorkerContext};
 use crate::secrets::{LayeredStore, SecretStore, names};
+use crate::staged_copies::CopyCleaner;
 use crate::{WorkerConfig, coordinated};
 use reborn_core::Secret;
 use reborn_transfer::ProgressSnapshot;
@@ -40,6 +41,7 @@ pub struct LocalService {
     updater: Arc<reborn_updater::Updater>,
     updater_stop: CancellationToken,
     local_uploads: Arc<LocalUploads>,
+    copies: Arc<CopyCleaner>,
     after: Arc<AfterStop>,
 }
 
@@ -181,6 +183,7 @@ impl LocalService {
         let local_uploads =
             Arc::new(LocalUploads::open(ctx.paths.data_dir.join(queue)).map_err(err)?);
         let paths = ctx.paths.clone();
+        let copies = CopyCleaner::new(paths.data_dir.clone(), Arc::clone(&local_uploads));
         let ctx_lock = Arc::new(RwLock::new(Arc::new(ctx)));
         let worker_observer: Arc<Mutex<Option<Arc<RunObserver>>>> = Arc::default();
         let worker_loop_running = Arc::new(AtomicBool::new(false));
@@ -209,6 +212,7 @@ impl LocalService {
             updater,
             updater_stop: CancellationToken::new(),
             local_uploads,
+            copies,
             after,
         })
     }
@@ -228,6 +232,12 @@ impl LocalService {
 
     pub fn data_dir(&self) -> &std::path::Path {
         &self.paths.data_dir
+    }
+
+    /// Removes the copies of «Subir» nothing needs. Whoever shows a list of
+    /// files to upload has to register it ([`CopyCleaner::watch_list`]).
+    pub fn copies(&self) -> Arc<CopyCleaner> {
+        Arc::clone(&self.copies)
     }
 
     pub async fn auto_start(&self) -> Res<()> {
