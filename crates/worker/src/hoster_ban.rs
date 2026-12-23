@@ -4,8 +4,12 @@
 //! checked (one request that adds nothing to it). A restricted account takes
 //! no more hoster jobs until a restart; a suspended one stops the worker until
 //! another API key is set, across restarts.
+//!
+//! An account that is not premium cannot download either: it is noticed before
+//! taking any job, and work goes on by itself once it is premium. That is never
+//! reported as a ban, which the coordinator would remember for good.
 
-use reborn_provider_alldebrid::{AccountCheck, AllDebridClient};
+use reborn_provider_alldebrid::{AccountCheck, AccountInfo, AllDebridClient, needs_premium};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -23,8 +27,30 @@ const DEAD_STREAK: u32 = 3;
 pub const SUSPENDED_MESSAGE: &str =
     "AllDebrid account suspended: the worker is stopped until you set another API key";
 
+/// Shown to the user and recognised by the interface.
+pub const NOT_PREMIUM_MESSAGE: &str =
+    "the AllDebrid account is not premium: no jobs are taken until it is";
+
+/// How often a premium account is looked at again.
+const PREMIUM_CHECK: Duration = Duration::from_secs(60 * 60);
+/// The same for one that is not, so paying resumes the work soon.
+const NOT_PREMIUM_CHECK: Duration = Duration::from_secs(5 * 60);
+/// After AllDebrid refused a link for not being premium, whatever the account
+/// says (a used-up free trial).
+const REFUSED_CHECK: Duration = Duration::from_secs(30 * 60);
+/// After no answer.
+const RETRY_CHECK: Duration = Duration::from_secs(60);
+
+struct Premium {
+    active: bool,
+    until: Option<u64>,
+    next_check: Instant,
+}
+
 #[derive(Default)]
 pub struct HosterBan {
+    /// Account fingerprint → what AllDebrid last said about it.
+    premium: Mutex<HashMap<String, Premium>>,
     /// Banned account fingerprint → AllDebrid's answer.
     banned: Mutex<HashMap<String, String>>,
     /// Account fingerprint → when it last passed the check.
@@ -78,6 +104,78 @@ impl HosterBan {
         }
     }
 
+    /// Lets callers skip reading the key when every account is premium.
+    pub fn any_not_premium(&self) -> bool {
+        self.premium.lock().unwrap().values().any(|p| !p.active)
+    }
+
+    /// AllDebrid said this account is not premium (unknown = false).
+    pub fn is_not_premium(&self, account: &str) -> bool {
+        self.premium
+            .lock()
+            .unwrap()
+            .get(account)
+            .is_some_and(|p| !p.active)
+    }
+
+    /// Time to ask AllDebrid about this account (again).
+    pub fn premium_check_due(&self, account: &str) -> bool {
+        let map = self.premium.lock().unwrap();
+        let Some(p) = map.get(account) else {
+            return true;
+        };
+        let expired = p.active
+            && p.until
+                .is_some_and(|u| u > 0 && u <= reborn_core::now_unix().max(0) as u64)
+            // at most once a minute, if it still says premium after that date
+            && p.next_check <= Instant::now() + PREMIUM_CHECK - RETRY_CHECK;
+        expired || p.next_check <= Instant::now()
+    }
+
+    /// Records AllDebrid's answer; true when it changes what was known.
+    pub fn set_premium(&self, account: &str, info: &AccountInfo) -> bool {
+        let every = if info.is_premium {
+            PREMIUM_CHECK
+        } else {
+            NOT_PREMIUM_CHECK
+        };
+        let old = self.premium.lock().unwrap().insert(
+            account.to_string(),
+            Premium {
+                active: info.is_premium,
+                until: info.premium_until,
+                next_check: Instant::now() + every,
+            },
+        );
+        old.map_or(!info.is_premium, |o| o.active != info.is_premium)
+    }
+
+    /// AllDebrid gave no answer: what was known stays, premium by default.
+    pub fn premium_unknown(&self, account: &str) {
+        self.premium
+            .lock()
+            .unwrap()
+            .entry(account.to_string())
+            .and_modify(|p| p.next_check = Instant::now() + RETRY_CHECK)
+            .or_insert(Premium {
+                active: true,
+                until: None,
+                next_check: Instant::now() + RETRY_CHECK,
+            });
+    }
+
+    /// AllDebrid refused a job's link for not being premium.
+    pub fn refused_premium(&self, account: &str) {
+        self.premium.lock().unwrap().insert(
+            account.to_string(),
+            Premium {
+                active: false,
+                until: None,
+                next_check: Instant::now() + REFUSED_CHECK,
+            },
+        );
+    }
+
     /// A hoster link resolved: the account is not refusing everything.
     pub fn link_ok(&self) {
         *self.dead_streak.lock().unwrap() = 0;
@@ -105,6 +203,9 @@ impl HosterBan {
         if self.is_suspended(account) {
             return Some(SUSPENDED_MESSAGE.into());
         }
+        if self.is_not_premium(account) {
+            return Some(NOT_PREMIUM_MESSAGE.into());
+        }
         if let Some(reason) = self.banned.lock().unwrap().get(account) {
             return Some(reason.clone());
         }
@@ -127,6 +228,10 @@ impl HosterBan {
             }
             AccountCheck::Suspended(reason) => {
                 self.suspend(account);
+                Some(reason)
+            }
+            AccountCheck::Banned(reason) if needs_premium(&reason) => {
+                self.refused_premium(account);
                 Some(reason)
             }
             AccountCheck::Banned(reason) => {
@@ -208,6 +313,32 @@ mod tests {
                 "{code}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn an_account_without_premium_is_not_a_ban() {
+        let ad = AllDebridMock::start().await;
+        *ad.state.magnet_error.lock().unwrap() = Some("MAGNET_MUST_BE_PREMIUM".into());
+        let c = client(&ad).await;
+        let ban = HosterBan::default();
+        assert!(ban.check("ad", &c, ACCOUNT_CHECK_MAGNET).await.is_some());
+        assert!(ban.is_not_premium("ad"));
+        assert!(!ban.is_banned("ad"), "it ends by paying");
+        assert!(!ban.is_not_premium("other"));
+        assert!(!ban.premium_check_due("ad"), "asked again later, not now");
+        // and once it is premium, it works again
+        let info = c.account().await.unwrap();
+        assert!(ban.set_premium("ad", &info));
+        assert!(!ban.any_not_premium());
+    }
+
+    #[tokio::test]
+    async fn no_answer_does_not_stop_an_account() {
+        let ban = HosterBan::default();
+        assert!(ban.premium_check_due("ad"));
+        ban.premium_unknown("ad");
+        assert!(!ban.is_not_premium("ad"));
+        assert!(!ban.premium_check_due("ad"));
     }
 
     fn requests(ad: &AllDebridMock) -> u64 {

@@ -487,6 +487,12 @@ pub fn is_suspension(message: &str) -> bool {
     )
 }
 
+/// AllDebrid refused something because the account is not premium (or its free
+/// trial is used up), whatever text surrounds its code.
+pub fn needs_premium(message: &str) -> bool {
+    message.contains("MUST_BE_PREMIUM") || message.contains("FREE_TRIAL_LIMIT_REACHED")
+}
+
 /// `map_error` messages start with AllDebrid's code (`SOME_CODE (message)`).
 fn is_api_code(m: &str) -> bool {
     let code = m.split(' ').next().unwrap_or("");

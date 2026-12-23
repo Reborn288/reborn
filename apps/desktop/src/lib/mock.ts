@@ -20,6 +20,9 @@ export function installMocks() {
   let sourceOk = joined && !q.has("direct");
   let destOk = joined;
   let paused = forced === "paused";
+  // `?nopremium` (all the work stops) or `?nopremium=nzb`; paid at the second check.
+  let noPremium = q.has("nopremium");
+  let premiumChecks = 0;
   let afterCurrent: AfterAction | null = null;
   let uploadAfter: AfterPlan | null = null;
   let scheduledStop: ScheduledStop | null = null;
@@ -107,7 +110,8 @@ export function installMocks() {
         }
         const total = 4.7e9;
         return {
-          account_suspended: new URLSearchParams(location.search).has("suspended"),
+          account_suspended: q.has("suspended"),
+          account_not_premium: noPremium, nzb_jobs: q.get("nopremium") === "nzb",
           alldebrid_configured: sourceOk, proxy_passwords_configured: { alldebrid: false, direct: false }, source: cfg.source, source_configured: sourceOk, destination_configured: destination, coordinator_joined: joined,
           upload_from_link: sourceOk, upload_from_nzb: destination,
           keyring_available: true, coordinator_url: joined ? coordUrl : null, default_coordinator_url: "https://coord.example",
@@ -172,7 +176,7 @@ export function installMocks() {
           ? { provider, via_proxy: true, proxy_url: p?.url ?? null, public_ip: "185.213.154.68", mullvad_exit_ip: true, country: "Spain", city: "Madrid", latency_ms: 38 }
           : { provider, via_proxy: false, proxy_url: null, public_ip: "203.0.113.42", mullvad_exit_ip: false, country: "Spain", city: "Madrid", latency_ms: 19 };
       }
-      case "check_alldebrid": sourceOk = true; return { username: "demo", premium: true, premium_until: now + 86400 * 40 };
+      case "check_alldebrid": sourceOk = true; if (noPremium && ++premiumChecks > 1) noPremium = false; return { username: "demo", premium: !noPremium, premium_until: now + 86400 * 40 };
       case "check_usenet": {
         const role = (args as { role?: string }).role;
         if (role === "destination" && q.get("fail") === "destination") throw "usenet: authentication failed (481): Authentication failed";

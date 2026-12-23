@@ -192,6 +192,10 @@ export interface Overview {
   alldebrid_configured: boolean;
   /** The stored AllDebrid key's account is suspended: the worker takes no work. */
   account_suspended?: boolean;
+  /** The AllDebrid account is not premium: no hoster jobs until it is. */
+  account_not_premium?: boolean;
+  /** NZB jobs can be taken: they do not need AllDebrid. */
+  nzb_jobs?: boolean;
   proxy_passwords_configured?: { alldebrid: boolean; direct: boolean };
   /** «Subir» can take an AllDebrid link (the account is configured). */
   upload_from_link?: boolean;

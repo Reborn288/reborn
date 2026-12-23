@@ -48,6 +48,13 @@ const es = {
       change: "Cambiar clave",
       footer: "Trabajador detenido · Se reanuda solo al poner otra clave",
     },
+    noPremium: {
+      title: "Tu cuenta de AllDebrid no es premium",
+      text: "Sin premium no se puede descargar, así que no recibirás trabajos. Renueva tu cuenta o pon la clave de una que sí lo sea.",
+      nzbOnly: "Tu cuenta de AllDebrid no es premium: solo recibirás trabajos de Usenet hasta que lo sea.",
+      recheck: "Volver a comprobar", still: "Sigue sin ser premium.", failed: "No se ha podido comprobar. Inténtalo otra vez.",
+      footer: "Trabajador detenido · Se reanuda solo cuando la cuenta sea premium",
+    },
     states: {
       uploading: "Subiendo", recovering: "Reanudando la subida", waiting: "Buscando trabajo", paused: "En pausa", resting: "Descansando", stopped: "Detenido", problem: "Hay un problema", capped: "Tope de subida alcanzado",
     },
@@ -730,6 +737,13 @@ const en: typeof es = {
       text: "AllDebrid suspended your account. You will get no more jobs until you set another API key.",
       change: "Change key",
       footer: "Worker stopped · It resumes on its own once you set another key",
+    },
+    noPremium: {
+      title: "Your AllDebrid account is not premium",
+      text: "Nothing can be downloaded without premium, so you will get no jobs. Renew your account or set the key of a premium one.",
+      nzbOnly: "Your AllDebrid account is not premium: you will only get Usenet jobs until it is.",
+      recheck: "Check again", still: "Still not premium.", failed: "It could not be checked. Try again.",
+      footer: "Worker stopped · It resumes on its own once the account is premium",
     },
     states: {
       uploading: "Uploading", recovering: "Resuming the upload", waiting: "Looking for work", paused: "Paused", resting: "Resting", stopped: "Stopped", problem: "Something needs attention", capped: "Upload cap reached",

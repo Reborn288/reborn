@@ -19,6 +19,13 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > permiso al elegirlo. La interfaz web solo lo ofrece con `--allow-poweroff`; la CLI tiene
 > `reborn worker --max-jobs N --poweroff`.
 
+> **Cuentas de AllDebrid sin premium (2026-12-23)** — **Implementado y simulado; pendiente
+> de validar con una cuenta gratuita real**. Antes de pedir trabajo se mira si la cuenta es
+> premium (cada hora; cada 5 min si no lo es). Si no lo es, no se cogen trabajos de AllDebrid
+> y Inicio lo dice, con «Volver a comprobar»; los de Usenet siguen. Se reanuda solo al ser
+> premium. Un trabajo rechazado por eso vuelve a la cola sin gastar intento y no se comunica
+> como cuenta vetada. Si AllDebrid no contesta, no se para nada.
+
 > **La red Reborn (2026-12-23)** — **Implementado y simulado**: datos por hora, 24 h y 7
 > días al ritmo actual, solo quien está subiendo, barra con el progreso de cada archivo, y
 > cinco puestos del ranking con el tuyo en medio (el coordinador manda los 50 primeros y el

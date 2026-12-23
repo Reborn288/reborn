@@ -381,7 +381,9 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
         || next.usenet_profiles.some((p) => previousRoles.get(p.name) !== p.role);
       await ipc.saveConfig(next, changedAccounts || (target !== "alldebrid" && target.role === "checker"));
       applySavedConfig(next);
-      if (target === "alldebrid") await ipc.checkAlldebrid();
+      if (target === "alldebrid") {
+        if (!(await ipc.checkAlldebrid()).premium) return setMsg({ tone: "bad", text: t("err.alldebridPremium") });
+      }
       else {
         const r = await ipc.checkUsenet(side, target.name);
         if (roleUploads(target.role) && r.posting_allowed === false) return setMsg({ tone: "bad", text: t("err.cannotPost") });

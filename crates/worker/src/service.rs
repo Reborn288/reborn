@@ -984,17 +984,15 @@ impl LocalService {
             let c = Arc::clone(&ctx);
             tokio::spawn(async move {
                 // only the expiry: no account check here
-                if let Ok(ad) = c.alldebrid()
-                    && let Ok(a) = ad.client().account().await
-                {
-                    c.status.set_premium(a.is_premium, a.premium_until);
-                }
+                c.refresh_premium().await;
             });
         }
         let after = self.after.view();
         Ok(Overview {
             alldebrid_configured: ready.alldebrid,
             account_suspended: ctx.account_suspended(),
+            account_not_premium: ctx.account_not_premium(),
+            nzb_jobs: ctx.takes_nzb_jobs(),
             proxy_passwords_configured: ProxyPasswordsView {
                 alldebrid: matches!(
                     ctx.secrets.get(&names::proxy_password("alldebrid")),
@@ -1188,6 +1186,12 @@ impl LocalService {
     /// app notifies it even with the window closed).
     pub async fn account_suspended(&self) -> bool {
         self.ctx.read().await.account_suspended()
+    }
+
+    /// The same when it is not premium and that stops all the work.
+    pub async fn stopped_without_premium(&self) -> bool {
+        let ctx = self.ctx.read().await.clone();
+        ctx.account_not_premium() && !ctx.takes_nzb_jobs()
     }
 
     pub async fn check_alldebrid(&self) -> Res<serde_json::Value> {
@@ -1410,6 +1414,10 @@ pub struct Overview {
     alldebrid_configured: bool,
     /// The stored key's account is suspended: the worker takes no work.
     account_suspended: bool,
+    /// The AllDebrid account is not premium: no hoster jobs until it is.
+    account_not_premium: bool,
+    /// NZB jobs can be taken (they do not need AllDebrid).
+    nzb_jobs: bool,
     proxy_passwords_configured: ProxyPasswordsView,
     /// «Subir» can take an AllDebrid link (the account is configured).
     upload_from_link: bool,

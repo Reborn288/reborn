@@ -188,29 +188,40 @@ async fn update_apply(app: State<'_, Arc<LocalService>>) -> Res<reborn_updater::
     app.update_apply().await
 }
 
-/// System notification when the AllDebrid account turns out to be suspended:
-/// the window is usually closed, with the worker running in the tray.
-async fn notify_suspension(app: tauri::AppHandle, service: Arc<LocalService>, english: bool) {
-    let mut was_suspended = false;
+/// System notification when the AllDebrid account turns out to be suspended or
+/// without premium: the window is usually closed, with the worker running in
+/// the tray.
+async fn notify_account(app: tauri::AppHandle, service: Arc<LocalService>, english: bool) {
+    let mut told = None;
     loop {
-        let suspended = service.account_suspended().await;
-        if suspended && !was_suspended {
-            let (title, body) = if english {
-                (
-                    "Reborn has stopped",
-                    "AllDebrid account suspended. Open the app and change the key.",
-                )
+        let problem = if service.account_suspended().await {
+            Some(if english {
+                "AllDebrid account suspended. Open the app and change the key."
             } else {
-                (
-                    "Reborn se ha detenido",
-                    "Cuenta de AllDebrid suspendida. Abre la app y cambia la clave.",
-                )
+                "Cuenta de AllDebrid suspendida. Abre la app y cambia la clave."
+            })
+        } else if service.stopped_without_premium().await {
+            Some(if english {
+                "Your AllDebrid account is not premium. Open the app to fix it."
+            } else {
+                "Tu cuenta de AllDebrid no es premium. Abre la app para solucionarlo."
+            })
+        } else {
+            None
+        };
+        if let Some(body) = problem
+            && told != problem
+        {
+            let title = if english {
+                "Reborn has stopped"
+            } else {
+                "Reborn se ha detenido"
             };
             if let Err(e) = app.notification().builder().title(title).body(body).show() {
                 tracing::warn!(error = %e, "could not show the notification");
             }
         }
-        was_suspended = suspended;
+        told = problem;
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
 }
@@ -355,7 +366,7 @@ pub fn run() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
-            tauri::async_runtime::spawn(notify_suspension(
+            tauri::async_runtime::spawn(notify_account(
                 app.handle().clone(),
                 Arc::clone(&state),
                 english,
