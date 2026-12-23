@@ -725,7 +725,8 @@ export const uploads = {
   addLink: (link: string, mode: ScanMode, password?: string, direct = false, allowDownload = false, download?: { id: string; onProgress: (progress: DirectDownloadProgress) => void }) =>
     call<RemoteAddReport>("up_add_link", {
       link, mode, password: password ?? null, direct, allowDownload,
-      download: download ? { id: download.id, progress: new Channel(download.onProgress) } : null,
+      // a Channel only exists in the desktop app: the web shows no percentage
+      download: download ? { id: download.id, progress: isWeb() ? null : new Channel(download.onProgress) } : null,
     }),
   addAddonStream: (streamId: number, mode: ScanMode) =>
     call<RemoteAddReport>("up_add_addon_stream", { streamId, mode }),

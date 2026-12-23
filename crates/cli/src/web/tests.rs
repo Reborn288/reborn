@@ -741,7 +741,7 @@ async fn the_web_serves_requests_and_metadata_keys() {
     client.bootstrap().await;
 
     // «Peticiones»: known commands (without a request site they fail, but
-    // never as an unknown command)
+    // never as an unknown command or for the shape of what the page sends)
     for (command, args) in [
         ("rq_me", json!({})),
         ("rq_list", json!({"query": {"tmdb": [], "offset": 0}})),
@@ -752,6 +752,18 @@ async fn the_web_serves_requests_and_metadata_keys() {
         (
             "rq_set_status_many",
             json!({"ids": [1, 2], "status": "in_progress"}),
+        ),
+        // what the page sends when no single episode is picked (a film)
+        (
+            "rq_set_status_many",
+            json!({"ids": [1], "status": "in_progress", "tmdbId": null, "episodes": null}),
+        ),
+        (
+            "rq_set_status_many",
+            json!({
+                "ids": [], "status": "done", "tmdbId": 82,
+                "episodes": [{"season": 1, "episode": 2}],
+            }),
         ),
         ("rq_catalog", json!({"q": "blade", "kind": null})),
         ("rq_reports", json!({"query": {"offset": 0}})),
@@ -766,10 +778,9 @@ async fn the_web_serves_requests_and_metadata_keys() {
         ),
     ] {
         let (_, body) = client.command(command, args).await;
-        assert!(
-            !body.to_string().contains("unknown command"),
-            "{command}: {body}"
-        );
+        for refused in ["unknown command", "invalid arguments"] {
+            assert!(!body.to_string().contains(refused), "{command}: {body}");
+        }
     }
     // TMDB/TheTVDB keys: whether each one is saved, for the settings
     let (status, state) = client.command("mr_state", json!({"scope": "upload"})).await;
@@ -1229,4 +1240,59 @@ fn the_web_allows_the_same_image_hosts_as_the_desktop_app() {
     let web = headers["content-security-policy"].to_str().unwrap();
     assert!(image_sources(web).contains(&"https://image.tmdb.org"));
     assert_eq!(image_sources(web), image_sources(desktop));
+}
+
+/// A link that has to be saved whole first: the page asks, and what it sends
+/// once the user accepts starts the download, which can be cancelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approved_download_starts_and_can_be_cancelled() {
+    let temp = tempfile::tempdir().unwrap();
+    let ad = AllDebridMock::start().await;
+    let nntp = mock_nntp().await;
+    let origin = HttpOrigin::start().await;
+    let (service, _secrets) = service(&temp, &ad, &nntp).await;
+    let mut client = Client::new(router(service));
+    client.bootstrap().await;
+
+    let mut spec = FileSpec::new(3_000_000, 29);
+    spec.range_support = false;
+    spec.throttle_bps = 320_000;
+    let link = origin.add("Travel.zip", spec);
+    let args = |allow: bool, download: Value| {
+        json!({
+            "link": link, "mode": "auto", "password": null, "direct": true,
+            "allowDownload": allow, "download": download,
+        })
+    };
+    let (_, body) = client
+        .command("up_add_link", args(false, Value::Null))
+        .await;
+    assert_eq!(body["error"], "direct_ranges_required");
+
+    let download = client.command(
+        "up_add_link",
+        args(true, json!({"id": "descarga-1", "progress": null})),
+    );
+    let cancel = async {
+        for _ in 0..100 {
+            let (_, cancelled) = client
+                .command(
+                    "up_cancel_direct_download",
+                    json!({"downloadId": "descarga-1"}),
+                )
+                .await;
+            if cancelled == true {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    };
+    let ((_, body), cancelled) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(download, cancel)
+    })
+    .await
+    .unwrap();
+    assert_eq!(body["error"], "download_cancelled");
+    assert!(cancelled);
 }

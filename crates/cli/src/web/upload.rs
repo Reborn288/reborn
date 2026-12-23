@@ -12,7 +12,7 @@ use reborn_renamer::providers::{Candidate, MediaKind};
 use reborn_renamer::roots::UploadRoots;
 use reborn_renamer::saved_addons::SavedAddons;
 use reborn_renamer::session::ScanMode;
-use reborn_renamer::upload::{self, DirectDownload, LinkRequest};
+use reborn_renamer::upload::{self, DirectDownload, DownloadWatch, LinkRequest};
 use reborn_worker::service::LocalService;
 use reborn_worker::stremio::Kind as AddonKind;
 use serde::Deserialize;
@@ -153,6 +153,14 @@ struct Key {
     value: String,
 }
 #[derive(Deserialize)]
+struct AddLink {
+    #[serde(flatten)]
+    request: LinkRequest,
+    /// A full download the user approved: its id, to cancel it.
+    #[serde(default)]
+    download: Option<Id>,
+}
+#[derive(Deserialize)]
 struct Paths {
     paths: Vec<String>,
     mode: ScanMode,
@@ -279,8 +287,9 @@ struct RequestStatusMany {
     status: String,
     #[serde(default)]
     tmdb_id: Option<u64>,
+    /// The page sends `null` when no single episode is picked.
     #[serde(default)]
-    episodes: Vec<reborn_worker::requests::SeasonEpisode>,
+    episodes: Option<Vec<reborn_worker::requests::SeasonEpisode>>,
 }
 #[derive(Deserialize)]
 struct Catalog {
@@ -397,8 +406,15 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
 
         // «Subir»
         "up_add_link" => {
-            call::<LinkRequest, _, _, _>(args, |a| upload::add_link(app, r, &st.download, a, None))
-                .await
+            call::<AddLink, _, _, _>(args, |a| {
+                // the page shows a bar without a percentage
+                let watch = a.download.map(|d| DownloadWatch {
+                    id: d.id,
+                    on_progress: Box::new(|_| {}),
+                });
+                upload::add_link(app, r, &st.download, a.request, watch)
+            })
+            .await
         }
         "up_cancel_direct_download" => {
             call::<DownloadId, _, _, _>(args, |a| async move {
@@ -597,8 +613,13 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
         }
         "rq_set_status_many" => {
             call::<RequestStatusMany, _, _, _>(args, |a| async move {
-                app.requests_set_status_many(a.ids, &a.status, a.tmdb_id, a.episodes)
-                    .await
+                app.requests_set_status_many(
+                    a.ids,
+                    &a.status,
+                    a.tmdb_id,
+                    a.episodes.unwrap_or_default(),
+                )
+                .await
             })
             .await
         }
@@ -705,6 +726,57 @@ mod tests {
         assert!(upload_scope(Some("upload".into())).is_ok());
         assert!(upload_scope(None).is_err());
         assert!(upload_scope(Some("renamer".into())).is_err());
+    }
+
+    /// What `apps/desktop/src/lib/ipc.ts` sends when the optional data is
+    /// missing: `null`, which only an `Option` accepts.
+    #[test]
+    fn the_page_may_leave_optional_arguments_empty() {
+        fn read<T: serde::de::DeserializeOwned>(args: Value) -> T {
+            serde_json::from_value(args.clone()).unwrap_or_else(|e| panic!("{args}: {e}"))
+        }
+        use serde_json::json;
+
+        let a: AddLink = read(json!({
+            "link": "https://x.example/a.7z", "mode": "auto", "password": null,
+            "direct": true, "allowDownload": true, "download": {"id": "d", "progress": null},
+        }));
+        assert_eq!(a.request.allow_download, Some(true));
+        assert_eq!(a.download.unwrap().id, "d");
+        let a: AddLink = read(json!({
+            "link": "https://x.example/a.mkv", "mode": "auto", "password": null,
+            "direct": false, "allowDownload": false, "download": null,
+        }));
+        assert!(a.download.is_none());
+
+        let a: RequestStatusMany = read(json!({
+            "ids": [1], "status": "in_progress", "tmdbId": null, "episodes": null,
+        }));
+        assert!(a.tmdb_id.is_none() && a.episodes.is_none());
+        let a: RequestStatusMany = read(json!({
+            "ids": [], "status": "done", "tmdbId": 82,
+            "episodes": [{"season": 1, "episode": 2}],
+        }));
+        assert_eq!((a.tmdb_id, a.episodes.unwrap().len()), (Some(82), 1));
+
+        read::<Paths>(json!({"paths": [], "mode": "tv", "password": null}));
+        read::<Telegram>(json!({"files": [], "mode": "movies", "password": null}));
+        read::<BrowserFiles>(json!({"files": [], "mode": "auto", "password": null}));
+        read::<Start>(json!({"ids": [1], "account": null}));
+        read::<Browse>(json!({"path": null}));
+        read::<TgSearch>(json!({"query": "x", "cursor": null}));
+        read::<Search>(json!({
+            "id": 1, "kind": "movie", "query": "x", "year": null, "scope": "upload",
+        }));
+        read::<CatalogVersions>(json!({"offset": 0, "queries": [{
+            "kind": "movie", "tmdb_id": 1, "tvdb_id": null, "season": null, "episodes": [],
+        }]}));
+        read::<CatalogTitleVersions>(json!({"request": {
+            "kind": "tv", "tmdb_id": null, "tvdb_id": 1, "season": null, "offset": 0,
+            "filters": {"kind": null, "search": null, "review": null, "versions": null},
+        }}));
+        read::<Catalog>(json!({"q": "x", "kind": null}));
+        read::<ReportStatus>(json!({"id": 1, "status": "resolved", "note": null}));
     }
 }
 
