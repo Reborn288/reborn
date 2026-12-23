@@ -6,12 +6,15 @@
 
 use super::{ApiError, call};
 use reborn_renamer::RenamerState;
+use reborn_renamer::addons::{self, AddonState};
 use reborn_renamer::preview::{self, PreviewStreams};
 use reborn_renamer::providers::{Candidate, MediaKind};
 use reborn_renamer::roots::UploadRoots;
+use reborn_renamer::saved_addons::SavedAddons;
 use reborn_renamer::session::ScanMode;
 use reborn_renamer::upload::{self, DirectDownload, LinkRequest};
 use reborn_worker::service::LocalService;
+use reborn_worker::stremio::Kind as AddonKind;
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -29,6 +32,8 @@ pub struct WebState {
     pub nzb_dir: PathBuf,
     /// Files of the «Subir» list ready to be watched (`/preview/…`).
     pub previews: Arc<PreviewStreams>,
+    /// «Addons»: one connected addon, shared by every open page.
+    pub addons: AddonState,
 }
 
 impl WebState {
@@ -41,6 +46,7 @@ impl WebState {
             roots,
             download: DirectDownload::default(),
             previews: Arc::default(),
+            addons: AddonState::new(SavedAddons::with_private_file()),
         }
     }
 }
@@ -190,6 +196,34 @@ struct Paused {
 #[serde(rename_all = "camelCase")]
 struct DownloadId {
     download_id: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddonManifest {
+    manifest_url: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddonCatalog {
+    kind: AddonKind,
+    catalog_id: String,
+    search: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddonPoster {
+    poster_id: u32,
+}
+#[derive(Deserialize)]
+struct AddonStreams {
+    kind: AddonKind,
+    id: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddonStream {
+    stream_id: u32,
+    mode: ScanMode,
 }
 #[derive(Deserialize)]
 struct Browse {
@@ -394,6 +428,44 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
         "up_add_browser" => {
             call::<BrowserFiles, _, _, _>(args, |a| {
                 upload::add_browser(app, r, a.files, a.mode, a.password)
+            })
+            .await
+        }
+        "up_addon_connect" => {
+            call::<AddonManifest, _, _, _>(args, |a| {
+                addons::connect(app, &st.addons, a.manifest_url)
+            })
+            .await
+        }
+        "up_addon_list" => call::<Empty, _, _, _>(args, |_| addons::list(app, &st.addons)).await,
+        "up_addon_open" => call::<Id, _, _, _>(args, |a| addons::open(app, &st.addons, a.id)).await,
+        "up_addon_remove" => {
+            call::<Id, _, _, _>(args, |a| addons::remove(app, &st.addons, a.id)).await
+        }
+        "up_addon_catalog" => {
+            call::<AddonCatalog, _, _, _>(args, |a| {
+                addons::catalog(app, &st.addons, a.kind, a.catalog_id, a.search)
+            })
+            .await
+        }
+        "up_addon_poster" => {
+            call::<AddonPoster, _, _, _>(args, |a| addons::poster(app, &st.addons, a.poster_id))
+                .await
+        }
+        "up_addon_episodes" => {
+            call::<Id, _, _, _>(args, |a| addons::episodes(app, &st.addons, a.id)).await
+        }
+        "up_addon_streams" => {
+            call::<AddonStreams, _, _, _>(args, |a| addons::streams(app, &st.addons, a.kind, a.id))
+                .await
+        }
+        "up_add_addon_stream" => {
+            call::<AddonStream, _, _, _>(args, |a| async move {
+                let source = st
+                    .addons
+                    .source(a.stream_id)
+                    .ok_or_else(|| "addon_selection_invalid".to_owned())?;
+                upload::add_addon_stream(app, r, source, a.mode).await
             })
             .await
         }

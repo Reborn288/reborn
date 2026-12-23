@@ -777,6 +777,152 @@ async fn the_web_serves_requests_and_metadata_keys() {
     assert_eq!(state["keys"]["tmdb"], false);
 }
 
+/// A Stremio addon with one film, one series and one direct source of `video`.
+async fn stremio_addon(video: String) -> (String, tokio::task::JoinHandle<()>) {
+    use axum::{Json, Router, routing::get};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/clave-privada", listener.local_addr().unwrap());
+    let poster = format!("{base}/poster.gif");
+    let manifest = json!({
+        "id": "demo", "name": "Demo", "types": ["movie", "series"],
+        "resources": ["catalog", "meta", "stream"],
+        "catalogs": [{"type": "movie", "id": "pelis", "name": "Pelis"}],
+    });
+    let metas = json!({"metas": [{"id": "tt1", "name": "La Película", "poster": poster}]});
+    let videos = json!({"meta": {"videos": [
+        {"id": "tt2:1:1", "title": "Piloto", "season": 1, "episode": 1},
+    ]}});
+    let streams = json!({"streams": [
+        {"name": "1080p", "url": video,
+         "behaviorHints": {"filename": "Otro.Nombre.mkv"}},
+        {"name": "torrent", "infoHash": "abc"},
+    ]});
+    let json_route = |value: Value| get(move || async move { Json(value) });
+    let routes = Router::new()
+        .route("/manifest.json", json_route(manifest))
+        .route("/catalog/movie/pelis.json", json_route(metas))
+        .route("/meta/series/tt2.json", json_route(videos))
+        .route("/stream/movie/tt1.json", json_route(streams))
+        .route("/poster.gif", get(|| async { b"GIF89a....".to_vec() }));
+    let app = Router::new().nest("/clave-privada", routes);
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("{base}/manifest.json"), task)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_web_adds_a_source_from_a_stremio_addon() {
+    use super::upload::WebState;
+    use reborn_renamer::roots::UploadRoots;
+
+    let temp = tempfile::tempdir().unwrap();
+    let ad = AllDebridMock::start().await;
+    let nntp = mock_nntp().await;
+    let origin = HttpOrigin::start().await;
+    let video = origin.add("La.Pelicula.2024.1080p.mkv", FileSpec::new(256 * 1024, 7));
+    let (manifest, addon) = stremio_addon(video.clone()).await;
+    let (service, _secrets) = service(&temp, &ad, &nntp).await;
+    // each router is one run of `reborn web` over the same data folder
+    let router = || {
+        let auth = AuthState::new(None, false, false, [HOST.to_owned()]).unwrap();
+        let roots = UploadRoots::new(Vec::<std::path::PathBuf>::new());
+        super::app_with(Arc::new(WebState::new(Arc::clone(&service), roots)), auth)
+    };
+    let mut client = Client::new(router());
+
+    // only a signed-in session reaches it
+    let connect = json!({"manifestUrl": manifest});
+    let (status, _) = client.command("up_addon_connect", connect.clone()).await;
+    assert_ne!(status, StatusCode::OK);
+    client.bootstrap().await;
+
+    let (status, body) = client
+        .command(
+            "up_addon_connect",
+            json!({"manifestUrl": "https://x.example/"}),
+        )
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    assert_eq!(body["error"], "addon_url_invalid");
+    let (status, connected) = client.command("up_addon_connect", connect).await;
+    assert_eq!(status, StatusCode::OK, "{connected}");
+    assert_eq!(connected["addon"]["name"], "Demo");
+    // the manifest URL may carry keys: never sent back to the browser
+    assert!(!connected.to_string().contains("clave-privada"));
+
+    let (status, titles) = client
+        .command(
+            "up_addon_catalog",
+            json!({"kind": "movie", "catalogId": "pelis", "search": null}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{titles}");
+    assert_eq!(titles[0]["id"], "tt1");
+    assert!(!titles.to_string().contains("clave-privada"));
+    let (_, poster) = client
+        .command(
+            "up_addon_poster",
+            json!({"posterId": titles[0]["poster_id"]}),
+        )
+        .await;
+    assert!(
+        poster
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/gif;base64,")
+    );
+    let (status, episodes) = client
+        .command("up_addon_episodes", json!({"id": "tt2"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{episodes}");
+    assert_eq!(episodes[0]["id"], "tt2:1:1");
+
+    let (status, found) = client
+        .command("up_addon_streams", json!({"kind": "movie", "id": "tt1"}))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["unsupported"], 1);
+    assert!(!found.to_string().contains(&video));
+    let (status, report) = client
+        .command(
+            "up_add_addon_stream",
+            json!({"streamId": found["streams"][0]["id"], "mode": "movies"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let (_, state) = client.command("mr_state", json!({"scope": "upload"})).await;
+    assert_eq!(
+        state["items"][0]["original"], "La.Pelicula.2024.1080p.mkv",
+        "{state}"
+    );
+    let (_, body) = client
+        .command(
+            "up_add_addon_stream",
+            json!({"streamId": 999, "mode": "movies"}),
+        )
+        .await;
+    assert_eq!(body["error"], "addon_selection_invalid");
+
+    // without a keyring (Docker) the saved addon survives a restart
+    #[cfg(unix)]
+    {
+        let id = connected["saved"]["id"].clone();
+        let mut client = Client::new(router());
+        client.bootstrap().await;
+        let (_, saved) = client.command("up_addon_list", json!({})).await;
+        assert_eq!(saved, json!([{"id": id, "name": "Demo"}]));
+        let (status, opened) = client.command("up_addon_open", json!({"id": id})).await;
+        assert_eq!(status, StatusCode::OK, "{opened}");
+        let (status, _) = client.command("up_addon_remove", json!({"id": id})).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, saved) = client.command("up_addon_list", json!({})).await;
+        assert_eq!(saved, json!([]));
+    }
+    addon.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn upload_routes_keep_paths_inside_the_upload_folders() {
     use super::upload::WebState;

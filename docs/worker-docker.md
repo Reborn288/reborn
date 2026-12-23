@@ -140,6 +140,8 @@ a través del navegador (no se copian al servidor) o de la carpeta `subir/`
 de esta carpeta, que el contenedor ve, solo para leer, como `/data/subir`.
 Para que el servidor suba con tu equipo apagado, copia antes ahí los
 archivos, por ejemplo con `rsync -P archivo.mkv usuario@ip-del-servidor:ruta/subir/`.
+También puede subir desde **Addons** de Stremio, que quedan guardados en el
+volumen de datos del worker.
 Más detalles en la [guía de la CLI](cli-guide.md#subir-desde-la-interfaz-web).
 
 ## Mantenimiento
