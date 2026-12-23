@@ -97,8 +97,10 @@ function StatusChip({ status, text }: { status: RequestItem["status"]; text?: st
 }
 
 function Poster({ src, type, className }: { src: string | null | undefined; type: "movie" | "series"; className: string }) {
-  return src?.startsWith("https://image.tmdb.org/") ? (
-    <img src={src} alt="" referrerPolicy="no-referrer" loading="lazy" className={cx("shrink-0 rounded-md bg-field object-cover", className)} />
+  // an image that cannot be loaded shows the icon, not a broken picture
+  const [failed, setFailed] = useState<string | null>(null);
+  return src?.startsWith("https://image.tmdb.org/") && src !== failed ? (
+    <img src={src} alt="" onError={() => setFailed(src)} referrerPolicy="no-referrer" loading="lazy" className={cx("shrink-0 rounded-md bg-field object-cover", className)} />
   ) : (
     <div className={cx("flex shrink-0 items-center justify-center rounded-md bg-field text-muted", className)}>
       {type === "series" ? <Tv size={16} /> : <Clapperboard size={16} />}
