@@ -8,6 +8,7 @@ pub mod fsops;
 pub mod history;
 pub mod jmte;
 pub mod lang;
+pub mod links;
 pub mod mediainfo;
 #[cfg(test)]
 mod mock_tests;

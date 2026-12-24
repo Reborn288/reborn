@@ -52,6 +52,9 @@ pub struct Candidate {
     pub year: i32,
     pub overview: String,
     pub has_poster: bool,
+    /// Its address on TMDB, when the result comes from there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster: Option<String>,
     /// tmm's score (1.0 = perfect).
     pub score: f32,
     /// Ids known from the result (TV shows found on TMDB carry their TheTVDB id).
@@ -146,6 +149,15 @@ pub fn auto_pick_tv(sorted: &[Candidate]) -> Option<usize> {
         }
     }
     Some(0)
+}
+
+/// The poster of a TMDB result, in the size of a card.
+fn tmdb_poster(result: &Json) -> Option<String> {
+    let path = jstr(result, "poster_path");
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
+    let name = path.strip_prefix('/')?;
+    (!name.is_empty() && name.bytes().all(plain))
+        .then(|| format!("https://image.tmdb.org/t/p/w342/{name}"))
 }
 
 fn year_of(date: &str) -> i32 {
@@ -409,6 +421,7 @@ impl Client {
             year: year_of(&jstr(m, "release_date")),
             overview: clip(&jstr(m, "overview")),
             has_poster: !jstr(m, "poster_path").is_empty(),
+            poster: tmdb_poster(m),
             score: 0.0,
             tmdb_id: jstr(m, "id"),
             tvdb_id: String::new(),
@@ -700,6 +713,7 @@ impl Client {
                 year: y,
                 overview: Self::tvdb_overview(&r),
                 has_poster: !jstr(&r, "image_url").is_empty() || !jstr(&r, "thumbnail").is_empty(),
+                poster: None,
                 score: 0.0,
                 tmdb_id: String::new(),
                 tvdb_id: id,
@@ -774,6 +788,7 @@ impl Client {
             year,
             overview: String::new(),
             has_poster: !jstr(&data, "image").is_empty(),
+            poster: None,
             score: 1.0,
             tmdb_id: String::new(),
             tvdb_id: id.to_string(),
@@ -807,6 +822,7 @@ impl Client {
                     year: year_of(&jstr(s, "first_air_date")),
                     overview: clip(&jstr(s, "overview")),
                     has_poster: !jstr(s, "poster_path").is_empty(),
+                    poster: tmdb_poster(s),
                     score: 0.0,
                     tmdb_id: jstr(s, "id"),
                     tvdb_id: String::new(),
@@ -997,6 +1013,7 @@ mod tests {
             year,
             overview: String::new(),
             has_poster: poster,
+            poster: None,
             score: 0.0,
             tmdb_id: String::new(),
             tvdb_id: String::new(),
@@ -1045,5 +1062,17 @@ mod tests {
         assert!(!valid_tmdb_key("short"));
         assert!(valid_tvdb_key("0a1b2c3d-4e5f-6789-abcd-ef0123456789"));
         assert!(!valid_tvdb_key("bad key with spaces"));
+    }
+
+    #[test]
+    fn tmdb_posters_are_only_plain_file_names() {
+        let poster = |path: &str| tmdb_poster(&serde_json::json!({"poster_path": path}));
+        assert_eq!(
+            poster("/aB-1_c.jpg").as_deref(),
+            Some("https://image.tmdb.org/t/p/w342/aB-1_c.jpg")
+        );
+        assert_eq!(poster(""), None);
+        assert_eq!(poster("/../x?y=1"), None);
+        assert_eq!(tmdb_poster(&serde_json::json!({"poster_path": null})), None);
     }
 }

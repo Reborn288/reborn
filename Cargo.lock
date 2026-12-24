@@ -1790,6 +1790,9 @@ name = "lzma-rust2"
 version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+dependencies = [
+ "sha2",
+]
 
 [[package]]
 name = "matchers"
@@ -2660,12 +2663,17 @@ dependencies = [
 name = "reborn-renamer"
 version = "0.1.56"
 dependencies = [
+ "aes",
  "async-trait",
  "axum",
  "bytes",
+ "ctr",
+ "data-encoding",
+ "flate2",
  "futures",
  "libc",
  "libloading",
+ "lzma-rust2",
  "quick-xml",
  "reborn-core",
  "reborn-media",
@@ -2676,14 +2684,19 @@ dependencies = [
  "reborn-worker",
  "regex",
  "reqwest",
+ "ring",
+ "rusqlite",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-util",
  "tower",
  "tracing",
+ "url",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
