@@ -282,8 +282,36 @@ struct SegJob {
     message_id: String,
     needs_stat: bool,
     file_crc32: Option<u32>,
-    snapshot: (Sha256State, u32),
+    snapshot: Snap,
     _permit: OwnedSemaphorePermit,
+}
+
+/// Hash snapshot at a segment boundary: either ready or still being
+/// computed by the hashing thread (which runs in parallel with reading).
+enum Snap {
+    Ready((Sha256State, u32)),
+    Pending(tokio::sync::oneshot::Receiver<(Sha256State, u32)>),
+}
+
+impl Snap {
+    async fn resolve(self) -> Result<(Sha256State, u32), TransferError> {
+        match self {
+            Snap::Ready(v) => Ok(v),
+            Snap::Pending(rx) => rx
+                .await
+                .map_err(|_| TransferError::Internal("hasher stopped".into())),
+        }
+    }
+}
+
+enum HashMsg {
+    Seg {
+        data: Bytes,
+        seg_crc: crc32fast::Hasher,
+        hash_it: bool,
+        reply: tokio::sync::oneshot::Sender<(Sha256State, u32)>,
+    },
+    Finish(tokio::sync::oneshot::Sender<String>),
 }
 
 enum Event {
@@ -1567,6 +1595,33 @@ async fn read_loop(
         .recheck_total_bytes
         .store(recheck, Ordering::Relaxed);
 
+    // Hashing (SHA-256 + CRC32 of the whole file) runs in its own thread, in
+    // order, so reading the next segment overlaps with hashing this one.
+    let (hash_tx, mut hash_rx) = mpsc::channel::<HashMsg>(16);
+    std::thread::spawn(move || {
+        let mut sha = sha;
+        let mut crc = crc;
+        while let Some(m) = hash_rx.blocking_recv() {
+            match m {
+                HashMsg::Seg {
+                    data,
+                    seg_crc,
+                    hash_it,
+                    reply,
+                } => {
+                    if hash_it {
+                        sha.update(&data);
+                        crc.combine(&seg_crc);
+                    }
+                    let _ = reply.send((sha.snapshot(), crc.clone().finalize()));
+                }
+                HashMsg::Finish(reply) => {
+                    let _ = reply.send(sha.finalize_hex());
+                    return;
+                }
+            }
+        }
+    });
     let cost = ctx.cfg.segment_cost_kib();
     let mut pos = opened.start_offset;
     let mut raw_pos = opened.start_offset;
@@ -1815,11 +1870,17 @@ async fn read_loop(
         let mut seg_hasher = crc32fast::Hasher::new();
         seg_hasher.update(&buf);
         let seg_crc = seg_hasher.clone().finalize();
-        if idx >= hashed_from {
-            sha.update(&buf);
-            crc.combine(&seg_hasher);
-        }
         let seg_bytes = Bytes::from(buf);
+        let (snap_tx, snap_rx) = tokio::sync::oneshot::channel();
+        hash_tx
+            .send(HashMsg::Seg {
+                data: seg_bytes.clone(),
+                seg_crc: seg_hasher,
+                hash_it: idx >= hashed_from,
+                reply: snap_tx,
+            })
+            .await
+            .map_err(|_| TransferError::Internal("hasher stopped".into()))?;
         if let Some(tx) = &par2_tx {
             let sent = tokio::select! {
                 r = tx.send(seg_bytes.clone()) => r.is_ok(),
@@ -1829,7 +1890,15 @@ async fn read_loop(
                 par2_tx = None;
             }
         }
-        let snapshot = (sha.snapshot(), crc.clone().finalize());
+        let snapshot = if idx + 1 == ctx.total {
+            Snap::Ready(Snap::Pending(snap_rx).resolve().await?)
+        } else {
+            Snap::Pending(snap_rx)
+        };
+        let last_crc = match &snapshot {
+            Snap::Ready((_, c)) => Some(*c),
+            Snap::Pending(_) => None,
+        };
         let existing = existing_segments.remove(&idx);
         if idx < k {
             if recheck > 0 {
@@ -1851,7 +1920,7 @@ async fn read_loop(
                         crc32: seg_crc,
                         message_id: s.message_id,
                         needs_stat: true,
-                        file_crc32: (idx + 1 == ctx.total).then(|| crc.clone().finalize()),
+                        file_crc32: last_crc,
                         snapshot,
                         _permit: permit,
                     };
@@ -1874,7 +1943,7 @@ async fn read_loop(
                 }
             }
         }
-        let file_crc32 = (idx + 1 == ctx.total).then(|| crc.clone().finalize());
+        let file_crc32 = last_crc;
         match existing {
             Some(s) if s.crc32 != seg_crc => {
                 return Err(TransferError::SourceChanged(format!(
@@ -1888,7 +1957,7 @@ async fn read_loop(
                     idx,
                     len: len as u64,
                     article_bytes: None,
-                    snapshot,
+                    snapshot: snapshot.resolve().await?,
                     posted: false,
                 });
                 continue;
@@ -2018,8 +2087,16 @@ async fn read_loop(
         .and_then(StreamProbe::finish)
         .or(persisted_media_info);
     let sample_hash = sample_hasher.and_then(SampleHasher::finalize_hex);
+    let (fin_tx, fin_rx) = tokio::sync::oneshot::channel();
+    hash_tx
+        .send(HashMsg::Finish(fin_tx))
+        .await
+        .map_err(|_| TransferError::Internal("hasher stopped".into()))?;
+    let sha_hex = fin_rx
+        .await
+        .map_err(|_| TransferError::Internal("hasher stopped".into()))?;
     Ok((
-        sha.finalize_hex(),
+        sha_hex,
         sample_hash,
         par2_volumes,
         par2_skipped,
@@ -2483,6 +2560,7 @@ async fn post_loop(
             if let Some(sink) = &ctx.upload_sink {
                 sink.bytes_uploaded.fetch_add(size, Ordering::Relaxed);
             }
+            let snapshot = snapshot.resolve().await?;
             let _ = ev_tx.send(Event::Confirmed {
                 idx,
                 len: raw_len,
