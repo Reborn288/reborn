@@ -2442,7 +2442,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-cli"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "axum",
  "bytes",
@@ -2479,7 +2479,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-core"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "data-encoding",
  "getrandom 0.4.3",
@@ -2494,7 +2494,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-indexers"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "axum",
  "futures",
@@ -2513,7 +2513,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-media"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "regex",
  "serde",
@@ -2522,7 +2522,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-nntp"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "futures",
  "jiff 1.0.3",
@@ -2540,7 +2540,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-nzb"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "quick-xml",
  "serde",
@@ -2549,7 +2549,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-obfuscate"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "crc32fast",
  "data-encoding",
@@ -2562,7 +2562,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-par2"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "bytes",
  "crc32fast",
@@ -2574,7 +2574,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-protocol"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "data-encoding",
  "serde",
@@ -2584,7 +2584,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-provider-alldebrid"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "async-trait",
  "flate2",
@@ -2603,7 +2603,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-provider-telegram"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2625,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-providers"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2642,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-rar"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "aes",
  "async-trait",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-renamer"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "aes",
  "async-trait",
@@ -2696,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-testkit"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "axum",
  "bytes",
@@ -2718,7 +2718,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-transfer"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2749,7 +2749,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-updater"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "axum",
  "data-encoding",
@@ -2775,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-worker"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2815,7 +2815,7 @@ dependencies = [
 
 [[package]]
 name = "reborn-yenc"
-version = "0.1.56"
+version = "0.1.57"
 dependencies = [
  "crc32fast",
  "thiserror",
