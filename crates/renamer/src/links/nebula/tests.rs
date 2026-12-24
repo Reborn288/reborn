@@ -182,7 +182,10 @@ async fn the_catalog_is_copied_and_then_only_what_changes() {
     let status = nebula.status(data);
     assert!(status.ready && !nebula.stale(data));
     assert_eq!(status.links, 3);
-    let find = |episodes| nebula.links(data, 603, episodes, Some("tt0133093".into()));
+    let find = |episodes| {
+        let asked = nebula.links(data, 603, episodes, Some("tt0133093".into()));
+        async move { asked.await.unwrap() }
+    };
     let found = find(None).await;
     assert_eq!(found.len(), 2);
     assert_eq!(found[0].id, "aaaa");
@@ -199,7 +202,10 @@ async fn the_catalog_is_copied_and_then_only_what_changes() {
             .starts_with("Cosa (1999) · 1 h 40 min · audio spa, eng")
     );
     assert_eq!(find(Some(vec![(1, 9), (1, 10)])).await[0].id, "cccc");
-    let other = nebula.links(data, 603, None, Some("tt1".into())).await;
+    let other = nebula
+        .links(data, 603, None, Some("tt1".into()))
+        .await
+        .unwrap();
     assert!(other[0].other_title);
 
     // one link removed and another added: only that is downloaded
@@ -228,7 +234,35 @@ async fn the_catalog_is_copied_and_then_only_what_changes() {
     let old = nebula.update(&http, data, true).await;
     assert_eq!(old, Err("nebula_invalid".into()));
     assert_eq!(find(None).await.len(), 2, "the copy stays");
-    assert_eq!(nebula.status(data).error.as_deref(), Some("nebula_invalid"));
+    let status = nebula.status(data);
+    assert_eq!(status.error.as_deref(), Some("nebula_invalid"));
+    assert!(!status.updating && nebula.busy_for().is_zero());
+
+    // the references are no longer written as they used to be: that is a
+    // failure, and not a film without links
+    let db = Connection::open(data.join(FILE)).unwrap();
+    let changed = "UPDATE rb_movie_links SET url = 'new:' || url";
+    db.execute(changed, []).unwrap();
+    let links = nebula.links(data, 603, None, None).await;
+    assert_eq!(links, Err("nebula_invalid".into()));
+    let none = nebula.links(data, 604, None, None).await;
+    assert_eq!(none, Ok(Vec::new()), "a film it does not have");
+    db.execute_batch("DROP TABLE rb_movie_links").unwrap();
+    assert!(nebula.links(data, 603, None, None).await.is_err());
+}
+
+#[tokio::test]
+async fn a_catalog_that_fails_is_not_asked_for_again_at_once() {
+    let (_site, nebula) = site().await;
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path();
+    // nothing is published yet
+    let failed = nebula.update(&http(), data, false).await;
+    assert_eq!(failed, Err("nebula_network".into()));
+    let status = nebula.status(data);
+    assert!(!status.ready && !status.updating);
+    assert!(!nebula.stale(data), "left alone for a while");
+    assert!(nebula.links(data, 603, None, None).await.is_err());
 }
 
 #[tokio::test]
@@ -288,7 +322,7 @@ async fn real_catalog() {
     nebula.update_for_tests(&folder).await.unwrap();
     println!("{:?}", nebula.status(&folder));
     for (tmdb, episodes) in [(603, None), (238, None), (70523, Some(vec![(1, 1)]))] {
-        for link in nebula.links(&folder, tmdb, episodes, None).await {
+        for link in nebula.links(&folder, tmdb, episodes, None).await.unwrap() {
             println!(
                 "{tmdb} {} {:?} {:?} {}",
                 link.quality, link.audio, link.size, link.details

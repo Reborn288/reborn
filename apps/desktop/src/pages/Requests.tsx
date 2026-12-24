@@ -8,15 +8,15 @@
 // missing but Reborn already has under another TMDB id: nothing to upload,
 // only the id to check.
 import { ChevronDown, ChevronRight, Clapperboard, ExternalLink, Fingerprint, Hand, Link2, ListChecks, RefreshCw, Search, Star, Tv, Undo2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { PageNav, slice, usePages } from "../components/PageNav";
 import { Button, Notice } from "../components/ui";
 import { requests, type EpisodeName, type RequestItem, type TitleDetail, type TitleGroup, type TitleQuery, openExternal } from "../lib/ipc";
 import { cx, errorText } from "./MediaRenamer";
 import type { LinkTarget } from "./Links";
-import { batchOf, type BatchTitle } from "./LinksBatch";
+import type { BatchTitle } from "../lib/linkGoals";
+import { batchOf } from "./LinksBatch";
 import Reports from "./Reports";
 
 type Show = "open" | "in_progress" | "check_id" | "done";
@@ -122,10 +122,6 @@ function external(url: string) {
 
 /** Titles ticked to look for their links together; kept while the app is open. */
 let ticked = new Map<string, TitleGroup>();
-/** Where the list was left, for coming back from another page. */
-let saved: { show: Show; kind: Kind; q: string; mineOnly: boolean; page: number } = { show: "open", kind: "", q: "", mineOnly: false, page: 1 };
-/** How many titles «Solo las mías» looks through at most. */
-const MINE_AMONG = 1000;
 
 export default function Requests({ onLinks, onLinksMany }: { onLinks: (target: LinkTarget) => void; onLinksMany: (titles: BatchTitle[]) => void }) {
   const { t } = useTranslation();
@@ -133,11 +129,15 @@ export default function Requests({ onLinks, onLinksMany }: { onLinks: (target: L
   const [me, setMe] = useState<string | null>(null);
   /** «Peticiones» or «Reportes». */
   const [view, setView] = useState<"requests" | "reports">("requests");
-  const [show, setShow] = useState<Show>(saved.show);
-  const [kind, setKind] = useState<Kind>(saved.kind);
-  const [text, setText] = useState(saved.q);
-  const [q, setQ] = useState(saved.q);
-  const [mineOnly, setMineOnly] = useState(saved.mineOnly);
+  const [show, setShow] = useState<Show>("open");
+  const [kind, setKind] = useState<Kind>("");
+  const [text, setText] = useState("");
+  const [q, setQ] = useState("");
+  const [mineOnly, setMineOnly] = useState(false);
+  const [items, setItems] = useState<TitleGroup[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   /** The title opened: "movie:78". */
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [marked, setMarkedState] = useState(ticked);
@@ -153,24 +153,46 @@ export default function Requests({ onLinks, onLinksMany }: { onLinks: (target: L
     return () => clearTimeout(h);
   }, [text]);
 
-  // «Solo las mías» looks at every page: those in progress are few
-  const ask = useCallback(async (offset: number) => {
-    const query = (status: Show, from: number): TitleQuery => ({ status, kind: kind || undefined, q: q || undefined, offset: from });
-    if (!mineOnly) return requests.titles(query(show, offset));
-    const all = await slice((from) => requests.titles(query(show === "open" ? "in_progress" : show, from)), 0, MINE_AMONG);
-    const own = all.items.filter((g) => g.requests.some((r) => r.mine));
-    return { total: own.length, items: own.slice(offset) };
-  }, [show, kind, q, mineOnly]);
-  const pages = usePages<TitleGroup>(ask, errorOf, saved.page);
-  const { items: shown, loading, error, setError, load, page } = pages;
-  useEffect(() => { saved = { show, kind, q, mineOnly, page }; }, [show, kind, q, mineOnly, page]);
-  const listRef = useRef<HTMLDivElement>(null);
-  const moved = () => { setOpenKey(null); listRef.current?.scrollIntoView({ block: "start" }); };
+  const query = useCallback((offset: number): TitleQuery => ({ status: show, kind: kind || undefined, q: q || undefined, offset }), [show, kind, q]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const page = await requests.titles(query(0));
+      setItems(page.items);
+      setTotal(page.total);
+      setError(null);
+    } catch (e) {
+      setItems([]);
+      setTotal(0);
+      setError(errorOf(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [query, errorOf]);
 
   useEffect(() => {
     requests.me().then((m) => setMe(m.label)).catch(() => setMe(null));
   }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
 
+  async function more() {
+    setLoading(true);
+    try {
+      const page = await requests.titles(query(items.length));
+      const key = (g: TitleGroup) => `${g.type}:${g.tmdb_id}`;
+      setItems((old) => [...old, ...page.items.filter((x) => !old.some((o) => key(o) === key(x)))]);
+      setTotal(page.total);
+    } catch (e) {
+      setError(errorOf(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const shown = mineOnly ? items.filter((g) => g.requests.some((r) => r.mine)) : items;
   // nothing to look for while the id is being checked, or once done
   const searchable = show === "open" || show === "in_progress";
   const allMarked = shown.length > 0 && shown.every((g) => marked.has(`${g.type}:${g.tmdb_id}`));
@@ -266,7 +288,6 @@ export default function Requests({ onLinks, onLinksMany }: { onLinks: (target: L
         </div>
       )}
 
-      <div ref={listRef} className="scroll-mt-16"><PageNav pages={pages} label={t("requests.titles", { count: pages.total })} onMove={moved} /></div>
       <div className="rounded-2xl border border-line bg-card shadow-card">
         {shown.length === 0 ? (
           <p className="px-4 py-8 text-center text-sm text-muted">{loading ? "…" : t("requests.empty")}</p>
@@ -291,8 +312,14 @@ export default function Requests({ onLinks, onLinksMany }: { onLinks: (target: L
             })}
           </ul>
         )}
+        {items.length < total && !mineOnly && (
+          <div className="border-t border-line px-4 py-3 text-center">
+            <Button variant="ghost" className="h-8 px-3 text-xs" loading={loading} onClick={more}>
+              {t("requests.more")} · {t("requests.titles", { n: total })}
+            </Button>
+          </div>
+        )}
       </div>
-      <PageNav pages={pages} label={t("requests.titles", { count: pages.total })} onMove={moved} />
         </>
       )}
     </div>

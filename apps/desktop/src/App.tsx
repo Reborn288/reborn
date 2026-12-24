@@ -163,7 +163,7 @@ export default function App() {
   else if (page === "upload") body = <Upload ov={ov} onSettings={openSettings} onChanged={refresh} settingsVersion={settingsVersion} onRenamer={webUi() ? undefined : () => go("renamer")} />;
   else if (page === "catalog") body = <Catalog ov={ov} onLinks={(target) => openLinks(target, null)} onLinksMany={(titles) => openLinks(null, { titles, origin: "catalog" })} />;
   else if (page === "requests") body = <Requests onLinks={(target) => openLinks(target, null)} onLinksMany={(titles) => openLinks(null, { titles, origin: "requests" })} />;
-  else if (page === "links") body = <Links target={linkTarget} batch={linkBatch} onBack={go} onUpload={() => go("upload")} onListenSettings={() => openSettings("listening")} />;
+  else if (page === "links") body = <Links target={linkTarget} batch={linkBatch} onBack={go} onUpload={() => go("upload")} />;
   else if (setup)
     body = (
       <Setup

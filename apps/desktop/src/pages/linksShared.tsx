@@ -1,14 +1,15 @@
 // Pieces of «Buscar enlaces» used for one title and for several at once.
-import { Clapperboard, Cloud, Copy, Ear, Loader2, Play, Tv, Users, Zap } from "lucide-react";
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Clapperboard, Cloud, Copy, Tv, Users, Zap } from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Button, Notice } from "../components/ui";
-import { formatBytes, links, type LinkClip, type LinkDirect, type LinkHeard, type LinkKind, type LinkProvider, type LinkVersion, stremio } from "../lib/ipc";
-import { copyText, hear, heardBefore, prepare, tiny } from "../lib/linkTools";
+import Modal from "../components/Modal";
+import { Button } from "../components/ui";
+import { formatBytes, webUi, links, type LinkDirect, type LinkKind, type LinkProvider, type LinkVersion, openExternal, stremio } from "../lib/ipc";
+import type { SearchFilter } from "../lib/linkGoals";
+import { copyText, tiny } from "../lib/linkTools";
 import { cx, errorText } from "./MediaRenamer";
 
 const PROVIDERS: LinkProvider[] = ["torrentio", "peerflix", "addons", "nebula"];
-const GB = 1024 ** 3;
 export const selectClass = "h-8 rounded-lg border border-line bg-field px-2 text-sm text-ink focus:border-violet-500 focus:outline-none";
 export const chip = "inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-px text-[11px] font-medium ring-1";
 export const tone = {
@@ -68,17 +69,10 @@ export function Poster({ id, src, kind, className }: { id: string; src?: string 
 }
 
 /** The names of the sources that gave nothing, with the reason when it is known. */
-export const missedNames = (names: string[], t: (key: string) => string) => names.map((n) => n.replace(":no_magnets", ` (${t("links.noMagnets")})`)).join(", ");
-
-export interface SearchFilter { quality: number; maxGb: string; spanish: boolean }
-
-/** Whether a version passes the filters. */
-export function accepts(v: LinkVersion, { quality, maxGb, spanish }: SearchFilter): boolean {
-  const limit = Number(maxGb.replace(",", ".")) || 0;
-  return v.resolution >= quality
-    && (!limit || v.size === null || v.size <= limit * GB)
-    && (!spanish || v.audio.includes("cast") || v.audio.includes("esp"));
-}
+export const missedNames = (names: string[], t: (key: string) => string) => names.map((n) => n
+  .replace(/:no_magnets$/, ` (${t("links.noMagnets")})`)
+  .replace(/:resting$/, ` (${t("links.resting")})`)
+  .replace(/:updating$/, ` (${t("links.updating")})`)).join(", ");
 
 /** Quality, size, language and sources. A batch has its own filters: nobody looks at each of its titles. */
 export function useSearchOptions(batch = false) {
@@ -106,7 +100,7 @@ export function SearchOptions({ options: o, disabled, children, more, sources: v
   // the saved addons go by their name, and only when there are some
   const [addons, setAddons] = useState<string[]>([]);
   useEffect(() => {
-    stremio.list().then((all) => setAddons(all.map((a) => a.name).filter((name) => !/peerflix/i.test(name)))).catch(() => {});
+    stremio.list().then((all) => setAddons(all.filter((a) => a.service !== "peerflix").map((a) => a.name))).catch(() => {});
   }, []);
   const sources = (
     <OptionRow label={t("links.sources")}>
@@ -154,106 +148,6 @@ export function Tick({ checked, onChange, label }: { checked: boolean; onChange:
   );
 }
 
-/** Seconds as `1:02:03`. */
-const clock = (s: number) => [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((n) => String(n).padStart(2, "0")).join(":");
-
-/** Opens the settings where listening is downloaded. */
-export const ListenSettings = createContext<() => void>(() => {});
-
-/** Plays a piece of a version as soon as it is shown; any track, and any moment. */
-export function Listen({ v }: { v: LinkVersion }) {
-  const toSettings = useContext(ListenSettings);
-  const { t, i18n } = useTranslation();
-  const errorOf = useLinksError();
-  const [ready, setReady] = useState<boolean | null>(null);
-  const [heard, setHeard] = useState<LinkHeard | null>(() => heardBefore(v) ?? null);
-  const [clip, setClip] = useState<(LinkClip & { track: number; from: number }) | null>(null);
-  const [detecting, setDetecting] = useState(false);
-  const [playing, setPlaying] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const started = useRef(false);
-  const names = useMemo(() => new Intl.DisplayNames([i18n.language], { type: "language", fallback: "code" }), [i18n.language]);
-  const nameOf = (code: string) => {
-    try {
-      return names.of(code) ?? code;
-    } catch {
-      return code;
-    }
-  };
-
-  useEffect(() => {
-    links.listener().then((s) => {
-      const can = s.state === "ready";
-      setReady(can);
-      if (can && !started.current) {
-        started.current = true;
-        void play(0);
-      }
-    }).catch(() => setReady(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  async function detect(again = false) {
-    setDetecting(true);
-    setError(null);
-    try {
-      setHeard(await hear(v, again));
-    } catch (e) {
-      setError(errorOf(e));
-    }
-    setDetecting(false);
-  }
-  async function play(track: number) {
-    const duration = heard?.duration ?? clip?.duration ?? 0;
-    // another place each time, away from the opening
-    const from = clip?.track === track && duration > 120 ? (clip.from + Math.floor(duration / 5)) % (duration - 60) : Math.floor(duration * 0.3);
-    setPlaying(track);
-    setError(null);
-    try {
-      await prepare(v);
-      setClip({ ...await links.clip(v.id, track, from), track, from });
-    } catch (e) {
-      setError(errorOf(e));
-    }
-    setPlaying(null);
-  }
-
-  if (ready === null) return null;
-  if (!ready) return <div><Notice action={<Button variant="secondary" className="h-8 px-3 text-xs" onClick={toSettings}>{t("links.seeDownload")}</Button>}>{t("links.error.listen_not_installed")}</Notice></div>;
-  const tracks = heard?.tracks ?? clip?.tracks;
-  return (
-    <div className="space-y-2 rounded-xl bg-field/60 p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        {detecting && <span className="flex items-center gap-2 text-xs text-muted" role="status"><Loader2 size={14} className="animate-spin" />{t("links.detecting")}</span>}
-        {!tracks && <Button variant="ghost" className="h-8 px-3 text-xs" icon={<Play size={14} />} loading={playing === 0} disabled={playing !== null} onClick={() => play(0)}>{t("links.play")}</Button>}
-        {!detecting && <Button variant="ghost" className="h-8 px-3 text-xs" icon={<Ear size={14} />} onClick={() => detect(heard !== null)}>{t(heard ? "links.detectAgain" : "links.listen")}</Button>}
-      </div>
-      {error && <Notice tone="bad">{error}</Notice>}
-      {tracks && (
-        <ul className="space-y-1.5">
-          {tracks.map((a) => (
-            <li key={a.track} className="flex flex-wrap items-center gap-2 text-[13px]">
-              <span className="font-medium">{t("links.track", { n: a.track + 1 })}</span>
-              <span className="text-xs text-muted">{t("links.tag", { tag: a.tag ? nameOf(a.tag) : "—" })} · {a.codec}</span>
-              {a.samples > 0 && (a.language
-                ? <span className={cx(chip, a.language === "es" ? tone.accent : tone.plain)}>{t("links.hears", { language: nameOf(a.language), p: Math.round(a.probability * 100), votes: a.votes, samples: a.samples })}</span>
-                : <span className={cx(chip, tone.plain)}>{t("links.unclear")}</span>)}
-              <Button variant="ghost" className="h-7 px-2 text-xs" icon={<Play size={13} />} loading={playing === a.track} disabled={playing !== null} onClick={() => play(a.track)}>{t(clip?.track === a.track ? "links.playOther" : "links.play")}</Button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {heard && <p className="text-xs text-muted">{t("links.accentHint")}</p>}
-      {clip && (
-        <div>
-          <p className="mb-1 text-xs text-muted">{t("links.playing", { n: clip.track + 1, at: clock(clip.from) })}</p>
-          <audio key={`${clip.track}:${clip.from}`} controls autoPlay src={clip.audio} className="h-9 w-full max-w-md" />
-        </div>
-      )}
-    </div>
-  );
-}
-
 /** What is known of a version, as small labels. */
 export function VersionTags({ v, series }: { v: LinkVersion; series: boolean }) {
   const { t } = useTranslation();
@@ -276,17 +170,39 @@ export function VersionTags({ v, series }: { v: LinkVersion; series: boolean }) 
   );
 }
 
+/** Asked before an address of AllDebrid is used outside Reborn. The browser's
+ * own `confirm` does not wait for the answer in the desktop app. */
+export function AskFirst({ onYes, onClose }: { onYes: () => void; onClose: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <Modal title={t("links.direct.askTitle")} onClose={onClose}>
+      <div className="space-y-4 p-5">
+        <p className="text-sm leading-relaxed">{t("links.direct.confirm")}</p>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>{t("common.cancel")}</Button>
+          <Button onClick={() => { onClose(); onYes(); }}>{t("links.direct.goOn")}</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 /** The address of a file. Opening it here is asked about first: AllDebrid
  * would see this computer besides the one Reborn runs on. */
 export function DirectLine({ direct }: { direct: LinkDirect }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
+  const [asking, setAsking] = useState(false);
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-line bg-emerald-500/5 px-3.5 py-1 text-xs">
       <span className="text-muted">{t("links.direct.label")}</span>
-      <a href={direct.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-violet-600 hover:underline dark:text-violet-400" title={direct.name} onClick={(e) => { if (!confirm(t("links.direct.confirm"))) e.preventDefault(); }} onAuxClick={(e) => { if (e.button === 1 && !confirm(t("links.direct.confirm"))) e.preventDefault(); }}>{direct.name}</a>
+      {webUi()
+        ? <button type="button" className="min-w-0 flex-1 truncate text-left text-violet-600 hover:underline dark:text-violet-400" title={direct.name} onClick={() => setAsking(true)}>{direct.name}</button>
+        // the desktop app only opens the pages it knows
+        : <span className="min-w-0 flex-1 truncate" title={direct.name}>{direct.name}</span>}
       <span className="text-muted">{formatBytes(direct.size)}</span>
       <Button variant="ghost" className="h-7 px-2 text-xs" icon={<Copy size={13} />} onClick={async () => setCopied(await copyText(direct.url))}>{t(copied ? "links.copied" : "links.direct.copy")}</Button>
+      {asking && <AskFirst onYes={() => void openExternal(direct.url)} onClose={() => setAsking(false)} />}
     </div>
   );
 }

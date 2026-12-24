@@ -16,6 +16,9 @@ pub enum AddonError {
     Url,
     #[error("addon_unavailable")]
     Unavailable,
+    /// It asks to be left alone for a while (HTTP 429 or 403).
+    #[error("addon_unavailable")]
+    Refused,
     #[error("addon_invalid_response")]
     Response,
     #[error("addon_no_stream_resource")]
@@ -249,6 +252,9 @@ impl Client {
             .send()
             .await
             .map_err(|_| AddonError::Unavailable)?;
+        if matches!(reply.status().as_u16(), 403 | 429) {
+            return Err(AddonError::Refused);
+        }
         if !reply.status().is_success() {
             return Err(AddonError::Unavailable);
         }

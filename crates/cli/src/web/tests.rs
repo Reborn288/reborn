@@ -1434,6 +1434,8 @@ async fn the_web_finds_links_and_sends_them_to_the_upload_list() {
     for episode in [1, 2] {
         let query = json!({"query": {
             "id": "tt5753856", "kind": "series", "season": 1, "episode": episode,
+            // TMDB begins its second season with the second episode
+            "tmdb": [[episode, 1]],
             "providers": ["torrentio", "peerflix", "addons"],
         }});
         let (status, found) = client.command("lk_versions", query).await;
@@ -1454,10 +1456,12 @@ async fn the_web_finds_links_and_sends_them_to_the_upload_list() {
         .filter(|id| ready[id.to_string()] == true)
         .collect();
     assert_eq!(ready.len(), 2);
-    assert_eq!(*ad.state.deleted_magnets.lock().unwrap(), [2]);
+    let mut removed = ad.state.deleted_magnets.lock().unwrap().clone();
+    removed.sort_unstable();
+    assert_eq!(removed, [1, 2], "nothing stays in the account");
 
     // both episodes come from one pack; its third one is not touched
-    let send = json!({"ids": ready, "kind": "series", "tmdbId": null});
+    let send = json!({"ids": ready, "kind": "series", "tmdbId": 70523});
     let (status, report) = client.command("lk_send", send).await;
     assert_eq!(status, StatusCode::OK, "{report}");
     assert_eq!(report["added"], 2, "{report}");
@@ -1472,6 +1476,16 @@ async fn the_web_finds_links_and_sends_them_to_the_upload_list() {
         .collect();
     names.sort();
     assert_eq!(names, ["Dark.S01E01.mkv", "Dark.S01E02.mkv"]);
+    assert_eq!(report["unsure"], 0);
+    for item in list["items"].as_array().unwrap() {
+        let season = if item["original"] == "Dark.S01E02.mkv" {
+            2
+        } else {
+            1
+        };
+        assert_eq!(item["season"], season, "{item}");
+        assert_eq!(item["episodes"], json!([1]), "{item}");
+    }
 
     // an address to play it elsewhere, and the magnet of each version
     let (status, direct) = client.command("lk_direct", json!({"id": ready[0]})).await;
@@ -1505,17 +1519,31 @@ async fn the_web_finds_links_and_sends_them_to_the_upload_list() {
     let (_, body) = client.command("lk_nebula_resolved", other).await;
     assert_eq!(body["error"], "links_nebula_answer");
 
-    // listening is not there until the user asks for it, and says its size
-    let (_, listener) = client.command("lk_listener", json!({})).await;
-    if listener["state"] == "absent" {
-        assert!(listener["download"].as_u64().unwrap() > 100_000_000);
-        assert!(listener["disk"].as_u64() >= listener["download"].as_u64());
-    }
-    let (_, body) = client.command("lk_listen", json!({"id": ready[0]})).await;
-    assert_eq!(body["error"], "listen_not_installed");
     let (_, body) = client
         .command("lk_send", json!({"ids": [999], "kind": "movie"}))
         .await;
     assert_eq!(body["error"], "links_version_gone");
+    // with everything down, each source is named and nothing breaks; the ones
+    // that go on failing are left alone
     services.abort();
+    let _ = services.await;
+    let mut last = Value::Null;
+    for _ in 0..4 {
+        let query = json!({"query": {"id": "tt5753856", "kind": "series", "season": 1, "episode": 1,
+            "tmdb_id": 70523, "tmdb": [[1, 1]],
+            "providers": ["torrentio", "peerflix", "addons", "nebula"]}});
+        let (status, found) = client.command("lk_versions", query).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["versions"], json!([]));
+        last = found["failed"].clone();
+    }
+    assert_eq!(
+        last,
+        json!(["Torrentio:resting", "Peerflix:resting", "Nebula"])
+    );
+    let search = json!({"query": "dark", "kind": "series"});
+    let (_, body) = client.command("lk_search", search).await;
+    assert_eq!(body["error"], "links_titles_down");
+    let (status, _) = client.command("overview", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "the rest of Reborn does not notice");
 }

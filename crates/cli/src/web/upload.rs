@@ -104,13 +104,6 @@ struct LinkSend {
     tmdb_id: Option<u64>,
 }
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LinkClip {
-    id: u32,
-    track: usize,
-    from_secs: u64,
-}
-#[derive(Deserialize)]
 struct Scope {
     scope: Option<String>,
 }
@@ -532,25 +525,6 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
         "lk_nebula_resolved" => {
             call::<LinkResolved, _, _, _>(args, |a| async move {
                 links::nebula_resolved(&st.links, a.reference, &a.url, a.previous)
-            })
-            .await
-        }
-        "lk_listener" => {
-            call::<Empty, _, _, _>(args, |_| async {
-                Ok::<_, String>(links::listener_status(app, &st.links))
-            })
-            .await
-        }
-        "lk_listener_install" => {
-            call::<Empty, _, _, _>(args, |_| links::listener_install(app, &st.links)).await
-        }
-        "lk_listener_remove" => {
-            call::<Empty, _, _, _>(args, |_| links::listener_remove(app, &st.links)).await
-        }
-        "lk_listen" => call::<LinkId, _, _, _>(args, |a| links::listen(app, &st.links, a.id)).await,
-        "lk_clip" => {
-            call::<LinkClip, _, _, _>(args, |a| {
-                links::clip(app, &st.links, a.id, a.track, a.from_secs)
             })
             .await
         }

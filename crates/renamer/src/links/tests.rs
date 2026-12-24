@@ -1,3 +1,5 @@
+use super::sending::{Number, number_of};
+use super::titles::{MetaReply, Video, seasons_of};
 use super::*;
 
 const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -39,6 +41,8 @@ fn known(filename: Option<&str>, episode: Option<(u32, u32)>) -> Known {
         source: Source::Torrent { hash: HASH.into() },
         filename: filename.map(str::to_owned),
         episode,
+        tmdb: episode.into_iter().collect(),
+        ready: None,
         castilian: false,
     }
 }
@@ -199,7 +203,95 @@ fn peerflix_is_known_by_its_address_and_marks_the_language() {
         None
     );
     assert_eq!(base("https://pelis-addon.com/x/manifest.json"), None);
-    let spanish = |title: &str| in_spanish(&raw(serde_json::json!({"title": title})));
-    assert!(spanish("Dune (2024)\n🇪🇸 👤 65 💾 30.75 GB"));
-    assert!(!spanish("Dune (2024)\n🇬🇧 👤 65 💾 30.75 GB"));
+    let marked = |title: &str| raw(serde_json::json!({"title": title}));
+    assert!(marked("Dune (2024)\n🇪🇸 👤 65 💾 30.75 GB").in_spanish());
+    let english = marked("Dune (2024)\n🇬🇧 👤 65 💾 30.75 GB");
+    assert!(english.has_flags() && !english.in_spanish());
+    assert!(!marked("Dune (2024) 👤 65").has_flags());
+}
+
+#[test]
+fn an_addon_is_only_believed_when_it_says_it_is_ready() {
+    let ready = |url: &str, name: &str| {
+        let source = StreamSource {
+            url: Secret::new(url),
+            name: Some(name.into()),
+            description: Some("Dune 1080p 👤 5 💾 9 GB".into()),
+            filename: Some("Dune.2021.1080p.mkv".into()),
+        };
+        from_addon(source, "x", None).version.cached
+    };
+    let other = "https://torrentio.strem.fun/resolve/alldebrid/k/h/0/x.mkv";
+    assert_eq!(ready(other, "[AD+] Torrentio\n1080p"), Some(true));
+    assert_eq!(ready(other, "[AD download] Torrentio\n1080p"), Some(false));
+    assert_eq!(ready(other, "⏳ Pulsa para prepararlo"), Some(false));
+    assert_eq!(ready(other, "Torrentio\n1080p"), None);
+    let own = "https://stremio.reborn.dns.army/addon/k/play/1";
+    assert_eq!(ready(own, "Reborn 1080p"), Some(true));
+    assert_eq!(ready(own, "⏳ Reborn 1080p"), Some(false));
+}
+
+#[test]
+fn a_strange_element_does_not_spoil_the_rest() {
+    let reply: Streams = serde_json::from_value(serde_json::json!({"streams": [
+        {"infoHash": HASH, "fileIdx": "one"}, 7, null, {"infoHash": HASH, "title": "Dune"},
+    ]}))
+    .unwrap();
+    assert_eq!(reply.streams.len(), 1);
+    let none: Streams = serde_json::from_value(serde_json::json!({"streams": null})).unwrap();
+    assert!(none.streams.is_empty());
+    let meta: MetaReply = serde_json::from_value(serde_json::json!({"meta": {
+        "name": "Dark", "videos": [{"season": "1"}, {"season": 1, "episode": 2}],
+    }}))
+    .unwrap();
+    assert_eq!(meta.meta.unwrap().videos.len(), 1);
+}
+
+#[test]
+fn a_file_carries_the_number_of_tmdb() {
+    let with = |filename: Option<&str>, episode, tmdb: &[(u32, u32)]| Known {
+        tmdb: tmdb.to_vec(),
+        ..known(filename, Some(episode))
+    };
+    let of = |k: &[Known], name: &str, season, episodes: &[i32]| {
+        number_of(k, true, name, season, episodes)
+    };
+    // the same numbers in both places
+    let same = [with(Some("Dark.S01E02.mkv"), (1, 2), &[(1, 2)])];
+    assert_eq!(of(&same, "Dark.S01E02.mkv", 1, &[2]), Number::Named);
+    assert_eq!(of(&same, "Dark.S01E01E02.mkv", 1, &[1, 2]), Number::Named);
+    // its name says nothing
+    assert_eq!(of(&same, "Mentiras.mkv", -1, &[]), Number::Set(1, vec![2]));
+    // numbered in another way
+    let other = [with(None, (1, 25), &[(2, 1)])];
+    let set = Number::Set(2, vec![1]);
+    assert_eq!(of(&other, "Dark.S01E25.mkv", 1, &[25]), set);
+    let two = [with(None, (1, 1), &[(1, 1), (1, 2)])];
+    let set = Number::Set(1, vec![1, 2]);
+    assert_eq!(of(&two, "Dark.S01E01.mkv", 1, &[1]), set);
+    assert_eq!(
+        of(&other, "Dark.S01E25E26.mkv", 1, &[25, 26]),
+        Number::Unsure
+    );
+    // nobody knows, or it is split between two seasons
+    let unknown = [with(None, (1, 25), &[])];
+    assert_eq!(of(&unknown, "Dark.S01E25.mkv", 1, &[25]), Number::Unsure);
+    let split = [with(None, (1, 25), &[(1, 25), (2, 1)])];
+    assert_eq!(of(&split, "Dark.S01E25.mkv", 1, &[25]), Number::Unsure);
+    // each file of a pack its own, and a film none
+    let pack = [
+        with(Some("Dark.S01E25.mkv"), (1, 25), &[(2, 1)]),
+        with(Some("Dark.S01E26.mkv"), (1, 26), &[(2, 2)]),
+    ];
+    let second = number_of(&pack, false, "Dark.S01E26.mkv", 1, &[26]);
+    assert_eq!(second, Number::Set(2, vec![2]));
+    assert_eq!(of(&[known(None, None)], "Dune.mkv", -1, &[]), Number::Named);
+}
+
+#[test]
+fn a_full_account_has_its_own_words() {
+    let full = plain("provider temporarily unavailable: MAGNET_TOO_MANY (x)".into());
+    assert_eq!(full, "links_magnets_full");
+    let active = "MAGNET_TOO_MANY_ACTIVE (x)";
+    assert_eq!(plain(active.into()), active);
 }

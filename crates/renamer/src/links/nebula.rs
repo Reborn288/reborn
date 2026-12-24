@@ -21,12 +21,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const FILE: &str = "nebula.sqlite";
 /// How often a newer catalog is looked for.
 const EVERY: u64 = 3 * 3600;
-/// After a failure, how long until the next try.
+/// After a failure of the network, how long until the next try. A catalog that
+/// is not understood waits for [`EVERY`]: it is a big download for nothing.
 const RETRY: u64 = 10 * 60;
 const MAX_PART: usize = 64 * 1024 * 1024;
 const MAX_ARCHIVE: u64 = 512 * 1024 * 1024;
@@ -72,7 +73,9 @@ pub struct Status {
 pub struct Nebula {
     endpoints: Endpoints,
     status: Mutex<Status>,
-    tried: Mutex<u64>,
+    /// Not before this moment, after the last try.
+    not_before: Mutex<u64>,
+    began: Mutex<Option<Instant>>,
     turn: tokio::sync::Mutex<()>,
 }
 
@@ -371,7 +374,10 @@ fn drop_range(db: &Connection, tables: &[Table], table: usize, range: i64) -> Re
             "DELETE FROM \"{0}\" WHERE \"{1}\" >= ? AND \"{1}\" < ?",
             t.name, t.cols[0]
         ),
-        [range * t.seg, (range + 1) * t.seg],
+        [
+            range.saturating_mul(t.seg),
+            range.saturating_add(1).saturating_mul(t.seg),
+        ],
     )
     .map_err(bad)?;
     Ok(())
@@ -596,8 +602,14 @@ impl Nebula {
     /// Whether it is time to look for a newer catalog.
     pub fn stale(&self, data: &Path) -> bool {
         let status = self.status(data);
-        let tried = *self.tried.lock().unwrap_or_else(|e| e.into_inner());
-        !status.updating && now() > status.updated + EVERY && now() > tried + RETRY
+        let not_before = *self.not_before.lock().unwrap_or_else(|e| e.into_inner());
+        !status.updating && now() > status.updated + EVERY && now() > not_before
+    }
+
+    /// How long the update under way has been going on.
+    pub fn busy_for(&self) -> Duration {
+        let began = *self.began.lock().unwrap_or_else(|e| e.into_inner());
+        began.map_or(Duration::ZERO, |began| began.elapsed())
     }
 
     /// Brings the local copy up to date. One at a time: who arrives while it
@@ -607,12 +619,25 @@ impl Nebula {
         if !force && !self.stale(data) {
             return Ok(());
         }
-        *self.tried.lock().unwrap_or_else(|e| e.into_inner()) = now();
+        /// However it ends, it is no longer updating.
+        struct Working<'a>(&'a Nebula);
+        impl Drop for Working<'_> {
+            fn drop(&mut self) {
+                self.0.lock().updating = false;
+                *self.0.began.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        }
+        *self.began.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         self.lock().updating = true;
+        let working = Working(self);
         let result = self.bring(http, &data.join(FILE)).await;
-        let mut status = self.lock();
-        status.updating = false;
-        status.error = result.as_ref().err().cloned();
+        let wait = match &result {
+            Err(error) if error == "nebula_invalid" => EVERY,
+            _ => RETRY,
+        };
+        *self.not_before.lock().unwrap_or_else(|e| e.into_inner()) = now() + wait;
+        self.lock().error = result.as_ref().err().cloned();
+        drop(working);
         if let Err(error) = &result {
             tracing::warn!(%error, "the Nebula catalog could not be updated");
         }
@@ -712,15 +737,20 @@ impl Nebula {
         tmdb: u64,
         episodes: Option<Vec<(u32, u32)>>,
         imdb: Option<String>,
-    ) -> Vec<Link> {
+    ) -> Res<Vec<Link>> {
         let path = data.join(FILE);
         tokio::task::spawn_blocking(move || {
-            read_only(&path)
-                .and_then(|db| find(&db, tmdb, episodes.as_deref(), imdb.as_deref()).ok())
-                .unwrap_or_default()
+            let db = read_only(&path).ok_or("nebula_disk")?;
+            let (rows, links) =
+                find(&db, tmdb, episodes.as_deref(), imdb.as_deref()).map_err(bad)?;
+            if rows > 0 && links.is_empty() {
+                // none is as they used to be: say so, not that there are none
+                return Err("nebula_invalid".into());
+            }
+            Ok(links)
         })
         .await
-        .unwrap_or_default()
+        .map_err(bad)?
     }
 }
 
@@ -731,7 +761,7 @@ fn find(
     tmdb: u64,
     episodes: Option<&[(u32, u32)]>,
     imdb: Option<&str>,
-) -> rusqlite::Result<Vec<Link>> {
+) -> rusqlite::Result<(usize, Vec<Link>)> {
     let columns = "l.url, l.file_size, l.filename, l.quality, l.raw_quality, l.hdr, l.remux, \
         l.audio, l.info, l.previous_url, l.mediainfo, t.title, t.original_title, t.year, \
         t.imdb_id, t.duration_sec";
@@ -754,6 +784,7 @@ fn find(
         Some(list) => list.iter().copied().map(Some).collect(),
     };
     let mut found: Vec<Link> = Vec::new();
+    let mut read = 0;
     for episode in wanted {
         let mut values = vec![id()];
         if let Some((s, e)) = episode {
@@ -761,6 +792,7 @@ fn find(
         }
         let mut rows = statement.query(params_from_iter(values))?;
         while let Some(row) = rows.next()? {
+            read += 1;
             let cell = |i: usize| -> Value {
                 use rusqlite::types::ValueRef;
                 match row.get_ref(i) {
@@ -777,7 +809,7 @@ fn find(
             }
         }
     }
-    Ok(found)
+    Ok((read, found))
 }
 
 pub fn is_reference(id: &str) -> bool {

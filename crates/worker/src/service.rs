@@ -637,9 +637,14 @@ impl LocalService {
             return Err("alldebrid_suspended".into());
         }
         let provider = ctx.alldebrid().map_err(err)?;
-        crate::magnet_cache::check(provider.client(), hashes)
-            .await
-            .map_err(err)
+        let hashes = hashes.to_vec();
+        // goes on even if who asked leaves (the web page is closed): what was
+        // added to the account has to be removed
+        let task =
+            tokio::spawn(
+                async move { crate::magnet_cache::check(provider.client(), &hashes).await },
+            );
+        task.await.map_err(err)?.map_err(err)
     }
 
     /// Where AllDebrid serves the file of one of its links.

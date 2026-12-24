@@ -281,6 +281,8 @@ pub struct AllDebridClient {
     cfg: AllDebridConfig,
     limiter: ApiLimiter,
     parallelism: Arc<Parallelism>,
+    /// See [`Self::hold_magnets`].
+    magnets: tokio::sync::RwLock<()>,
 }
 
 #[derive(Deserialize)]
@@ -505,6 +507,9 @@ fn is_api_code(m: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
+/// AllDebrid's code when the account's magnet list is full (1000).
+pub const MAGNET_LIST_FULL: &str = "MAGNET_TOO_MANY";
+
 /// Maps documented AllDebrid error codes to provider-neutral errors.
 pub fn map_error(e: &ApiError) -> SourceError {
     let msg = format!("{} ({})", e.code, reborn_core::redact(&e.message));
@@ -525,6 +530,8 @@ pub fn map_error(e: &ApiError) -> SourceError {
         | "LINK_TOO_MANY_DOWNLOADS"
         | "LINK_HOST_LIMIT_REACHED"
         | "MAGNET_TOO_MANY_ACTIVE"
+        // the account's list is full: nothing to do with a ban
+        | MAGNET_LIST_FULL
         | "MAGNET_PROCESSING" => SourceError::Temporary(msg),
         "LINK_DOWN"
         | "LINK_ERROR"
@@ -577,6 +584,7 @@ impl AllDebridClient {
             api,
             parallelism,
             cfg,
+            magnets: tokio::sync::RwLock::default(),
             limiter: ApiLimiter {
                 sent: Mutex::new(VecDeque::new()),
             },
@@ -840,6 +848,12 @@ impl AllDebridClient {
         Ok(d.magnets)
     }
 
+    /// Keeps jobs and «Subir» from opening magnets while some are added and
+    /// removed only to look at them: none that is in use gets removed.
+    pub async fn hold_magnets(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.magnets.write().await
+    }
+
     /// Every magnet in the account's list.
     pub async fn magnets(&self) -> Result<Vec<MagnetStatus>, SourceError> {
         let d: MagnetStatusData = self.call("/v4.1/magnet/status", &[]).await?;
@@ -1001,6 +1015,7 @@ impl AllDebridProvider {
         magnet: &str,
         normalized: String,
     ) -> Result<ResolvedLink, SourceError> {
+        let _in_use = self.client.magnets.read().await;
         let up = self.client.magnet_upload(magnet).await?;
         let id = up
             .id

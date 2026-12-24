@@ -1,14 +1,14 @@
 // «Buscar enlaces»: look for a film or a series, see the versions there are,
-// with Spain's Spanish first, and send the chosen ones to «Subir». Listening to the
-// audio is optional: it needs a big download, offered in the settings.
+// with Spain's Spanish first, and send the chosen ones to «Subir».
 import { ArrowLeft, Check, Copy, Hand, Layers, Search, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Card, Notice } from "../components/ui";
-import { links, requests, type LinkKind, type LinkSheet, type LinkTitle, type RequestItem } from "../lib/ipc";
+import { externalLink, links, requests, type LinkKind, type LinkSheet, type LinkTitle, type RequestItem } from "../lib/ipc";
 import { copyText } from "../lib/linkTools";
-import { type BatchOrigin, type BatchTitle, forgetBatch, isAsked, LinksBatch, pairsOf, savedBatch, savedOrigin } from "./LinksBatch";
-import { ListenSettings, OptionRow, Poster, selectClass, useLinksError } from "./linksShared";
+import { type BatchOrigin, forgetBatch, LinksBatch, savedBatch, savedOrigin } from "./LinksBatch";
+import { type BatchTitle, isAsked, pairsOf } from "../lib/linkGoals";
+import { OptionRow, Poster, selectClass, useLinksError } from "./linksShared";
 import { cx } from "./MediaRenamer";
 
 /** What to open: a title from «Peticiones» or «Catálogo», or a part of it. */
@@ -23,7 +23,7 @@ export interface LinkTarget {
 /** Titles ticked in another page, to look for together. */
 export interface LinkBatch { titles: BatchTitle[]; origin: Exclude<BatchOrigin, null> }
 
-export default function Links({ target, batch, onBack, onUpload, onListenSettings }: { target: LinkTarget | null; batch: LinkBatch | null; onBack: (to: "requests" | "catalog") => void; onUpload: () => void; onListenSettings: () => void }) {
+export default function Links({ target, batch, onBack, onUpload }: { target: LinkTarget | null; batch: LinkBatch | null; onBack: (to: "requests" | "catalog") => void; onUpload: () => void }) {
   const { t } = useTranslation();
   const errorOf = useLinksError();
   const [kind, setKind] = useState<LinkKind>(target?.kind ?? "movie");
@@ -80,7 +80,6 @@ export default function Links({ target, batch, onBack, onUpload, onListenSetting
 
   const listed = titles?.filter((m) => !/^\d{4}$/.test(year.trim()) || m.year.startsWith(year.trim()));
   return (
-    <ListenSettings.Provider value={onListenSettings}>
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 pt-5 pb-8 sm:px-6">
       <header>
         <h1 className="text-2xl font-bold tracking-tight">{t("links.title")}</h1>
@@ -142,7 +141,6 @@ export default function Links({ target, batch, onBack, onUpload, onListenSetting
       ))}
 
     </div>
-    </ListenSettings.Provider>
   );
 }
 
@@ -155,7 +153,7 @@ function SiteId({ name, id, url }: { name: string; id: string; url: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <span className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2 py-0.5 text-xs">
-      <a href={url} target="_blank" rel="noreferrer" className="font-medium text-muted hover:text-ink">{name}</a>
+      <a href={url} target="_blank" rel="noreferrer" onClick={externalLink(url)} className="font-medium text-muted hover:text-ink">{name}</a>
       <code>{id}</code>
       <button type="button" className="text-muted hover:text-ink" title={t(copied ? "links.copied" : "links.direct.copy")} aria-label={t("links.direct.copy")} onClick={async () => setCopied(await copyText(id))}>{copied ? <Check size={12} /> : <Copy size={12} />}</button>
     </span>

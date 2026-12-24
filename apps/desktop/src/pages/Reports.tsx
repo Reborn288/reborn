@@ -7,7 +7,6 @@ import { CheckCircle2, FileWarning, Hand, RefreshCw, Search, ThumbsUp, Undo2, X,
 import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { PageNav, usePages } from "../components/PageNav";
 import { Button, Notice } from "../components/ui";
 import { REPORT_REASONS, reports, type CatalogRelease, type ReportItem, type ReportQuery, type ReportReason, type ReportStatus } from "../lib/ipc";
 import { cx } from "./MediaRenamer";
@@ -56,6 +55,10 @@ export default function Reports({ me }: { me: string | null }) {
   const [kind, setKind] = useState<Kind>("");
   const [text, setText] = useState("");
   const [q, setQ] = useState("");
+  const [items, setItems] = useState<ReportItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
   useEffect(() => {
@@ -63,11 +66,40 @@ export default function Reports({ me }: { me: string | null }) {
     return () => clearTimeout(h);
   }, [text]);
 
-  const ask = useCallback((offset: number) => reports.list({ status: show, kind: kind || undefined, q: q || undefined, offset } satisfies ReportQuery), [show, kind, q]);
-  const pages = usePages<ReportItem>(ask, errorOf);
-  const { items, loading, error, setError, load } = pages;
-  const listRef = useRef<HTMLDivElement>(null);
-  const nav = <PageNav pages={pages} label={t("requests.reports.total", { n: pages.total })} onMove={() => listRef.current?.scrollIntoView({ block: "start" })} />;
+  const query = useCallback((offset: number): ReportQuery => ({ status: show, kind: kind || undefined, q: q || undefined, offset }), [show, kind, q]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const page = await reports.list(query(0));
+      setItems(page.items);
+      setTotal(page.total);
+      setError(null);
+    } catch (e) {
+      setItems([]);
+      setTotal(0);
+      setError(errorOf(e));
+    } finally {
+      setLoading(false);
+    }
+  }, [query, errorOf]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  async function more() {
+    setLoading(true);
+    try {
+      const page = await reports.list(query(items.length));
+      setItems((old) => [...old, ...page.items.filter((x) => !old.some((o) => o.id === x.id))]);
+      setTotal(page.total);
+    } catch (e) {
+      setError(errorOf(e));
+    } finally {
+      setLoading(false);
+    }
+  }
 
   return (
     <div className="flex flex-col gap-4">
@@ -117,7 +149,6 @@ export default function Reports({ me }: { me: string | null }) {
         <Button variant="ghost" icon={<RefreshCw size={16} />} loading={loading} onClick={load} aria-label={t("requests.refresh")} title={t("requests.refresh")} />
       </div>
 
-      <div ref={listRef}>{nav}</div>
       <div className="rounded-2xl border border-line bg-card shadow-card">
         {items.length === 0 ? (
           <p className="px-4 py-8 text-center text-sm text-muted">{loading ? "…" : t("requests.reports.empty")}</p>
@@ -135,8 +166,14 @@ export default function Reports({ me }: { me: string | null }) {
             ))}
           </ul>
         )}
+        {items.length < total && (
+          <div className="border-t border-line px-4 py-3 text-center">
+            <Button variant="ghost" className="h-8 px-3 text-xs" loading={loading} onClick={more}>
+              {t("requests.more")} · {t("requests.reports.total", { n: total })}
+            </Button>
+          </div>
+        )}
       </div>
-      {nav}
     </div>
   );
 }

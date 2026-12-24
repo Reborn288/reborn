@@ -12,7 +12,6 @@ import { ScheduleForm, browserZone, scheduleDraft, schedulePolicy, type Schedule
 import { accountsFrom, accountsProblem, profilesFrom, UsenetAccounts, type AccountDraft } from "../components/UsenetAccounts";
 import { draftFrom } from "../components/UsenetForm";
 import AccountChoice from "../components/AccountChoice";
-import ListenCard from "../components/ListenCard";
 import { ManifestCard, NebulaCard } from "../components/SourceCards";
 import TurboCard from "../components/TurboCard";
 import { Button, Field, Input, More, Notice, PasswordInput, Section } from "../components/ui";
@@ -45,7 +44,7 @@ const SECTIONS = ["accounts", "collaboration", "schedule", "speed", "network", "
 type SectionKey = (typeof SECTIONS)[number];
 const sectionOf: Record<Exclude<FixTarget, null>, SectionKey> = {
   alldebrid: "accounts", source: "accounts", destination: "accounts", telegram: "accounts",
-  token: "collaboration", checker: "collaboration", metadata: "keys", listening: "links",
+  token: "collaboration", checker: "collaboration", metadata: "keys",
 };
 
 export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov: Overview; focus: FixTarget; onRecheck: () => Promise<unknown>; leaveGuard: MutableRefObject<LeaveGuard | null> }) {
@@ -76,7 +75,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
   const headless = isWeb() && !ov.keyring_available;
   const usenetRef = useRef<HTMLDivElement>(null);
   const networkRef = useRef<HTMLDivElement>(null);
-  const refs = { alldebrid: useRef<HTMLDivElement>(null), source: usenetRef, destination: usenetRef, token: useRef<HTMLDivElement>(null), metadata: useRef<HTMLDivElement>(null), checker: useRef<HTMLDivElement>(null), telegram: useRef<HTMLDivElement>(null), listening: useRef<HTMLDivElement>(null) };
+  const refs = { alldebrid: useRef<HTMLDivElement>(null), source: usenetRef, destination: usenetRef, token: useRef<HTMLDivElement>(null), metadata: useRef<HTMLDivElement>(null), checker: useRef<HTMLDivElement>(null), telegram: useRef<HTMLDivElement>(null) };
 
   function fill(c: WorkerConfig) {
     setCfg(c);
@@ -608,7 +607,6 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
         <ManifestCard service="peerflix" />
         <NebulaCard />
         <p className="px-1 text-xs text-muted">{t("links.manifest.more")}</p>
-        <div ref={refs.listening}><ListenCard /></div>
           </div>
           <div hidden={section !== "general"} className="space-y-4">
         <Section title={t("settings.general")} icon={<SlidersHorizontal size={16} />}>

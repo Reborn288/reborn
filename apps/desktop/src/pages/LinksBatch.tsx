@@ -1,52 +1,14 @@
 // What is looked for, one title or several: for each film or episode the best
 // version is chosen, and all of them are sent to «Subir» together.
-import { Check, ChevronDown, ChevronRight, Copy, Download, Headphones, Link2, ListVideo, Magnet, Play, Search, Send, Square, X, Zap } from "lucide-react";
-import { Fragment, type ReactNode, useContext, useEffect, useReducer, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronRight, Copy, Download, Link2, ListVideo, Magnet, Search, Send, Square, X, Zap } from "lucide-react";
+import { Fragment, type ReactNode, useEffect, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Notice } from "../components/ui";
-import { links, requests, type CatalogTitle, type LinkDirect, type LinkEpisode, type LinkKind, type LinkSheet, type LinkVersion, type RequestItem, type TitleGroup } from "../lib/ipc";
-import { copyText, directOf, doubtful, hear, heardBefore, playlist, prepare, saveText } from "../lib/linkTools";
-import { accepts, chip, DirectLine, Listen, ListenSettings, missedNames, OptionRow, Poster, SearchOptions, selectClass, Tick, tone, useLinksError, useSearchOptions, useStored, VersionTags, type SearchFilter } from "./linksShared";
+import { webUi, links, requests, type CatalogTitle, type LinkDirect, type LinkSheet, type LinkVersion, type TitleGroup } from "../lib/ipc";
+import { accepts, asked, askable, type BatchTitle, better, choose, fulfilled, type Goal, goalsOf, type Mode, type SearchFilter, sendable } from "../lib/linkGoals";
+import { copyText, directOf, forget, playlist, prepare, saveText } from "../lib/linkTools";
+import { AskFirst, chip, DirectLine, missedNames, OptionRow, Poster, SearchOptions, Tick, tone, useLinksError, useSearchOptions, useStored, VersionTags } from "./linksShared";
 import { cx } from "./MediaRenamer";
-
-/** A title to look for: what was asked for, or a part of a series. */
-export interface BatchTitle {
-  key: string;
-  kind: LinkKind;
-  tmdbId: number | null;
-  name: string;
-  year: string;
-  poster: string | null;
-  /** From «Peticiones»: only what is still asked for is looked for. */
-  requests?: RequestItem[];
-  /** Of those requests, only what was ticked. */
-  only?: { ids: number[]; episodes: [number, number][] };
-  /** From a title already open. */
-  sheet?: LinkSheet;
-  season?: number;
-  episode?: number;
-}
-
-interface Goal {
-  season: number | null;
-  episode: number | null;
-  tmdb: [number, number][];
-  name: string;
-  versions: LinkVersion[];
-  /** The one to send. */
-  chosen: LinkVersion | null;
-  searched: boolean;
-  /** The address of version `id`. */
-  direct?: LinkDirect & { id: number };
-  problem?: string;
-  /** What is being done with the chosen version right now. */
-  doing?: "listen" | "direct";
-  /** Its other versions are shown. */
-  open?: boolean;
-}
-
-/** What is sent: what gives a magnet (or is on Nebula), or anything whose address was obtained. */
-type Mode = "magnets" | "directs";
 
 type Stage = "waiting" | "sheet" | "searching" | "checking" | "done" | "stopped" | "failed";
 interface Row {
@@ -56,9 +18,6 @@ interface Row {
   stage: Stage;
   error?: string;
   missed: string[];
-  pending: number[];
-  /** Ticked episodes of a series asked for whole: they have no request yet. */
-  loose: [number, number][];
   sent?: { ok: boolean; text: string };
   open?: boolean;
 }
@@ -91,64 +50,8 @@ export const savedBatch = () => saved.length;
 export const savedOrigin = () => savedFrom;
 export const forgetBatch = () => { saved = []; };
 
-const asked = (r: RequestItem) => r.status === "pending" || r.status === "in_progress";
-const newRow = (title: BatchTitle): Row => ({ title, sheet: null, goals: [], stage: "waiting", missed: [], pending: [], loose: [] });
+const newRow = (title: BatchTitle): Row => ({ title, sheet: null, goals: [], stage: "waiting", missed: [] });
 const code = (g: Goal) => (g.season === null ? "" : `${g.season}x${String(g.episode).padStart(2, "0")}`);
-/** What the requests and Reborn's catalog call an episode. */
-export const pairsOf = (sheet: LinkSheet, season: number, e: LinkEpisode): [number, number][] => (e.tmdb.length || sheet.renumbered ? e.tmdb : [[season, e.episode]]);
-const matches = (r: RequestItem, [s, e]: [number, number]) => (r.season === null ? s > 0 : r.season === s && (r.episode === null || r.episode === e));
-/** Whether an episode was asked for. */
-export const isAsked = (open: RequestItem[], pairs: [number, number][]) => pairs.some((p) => open.some((r) => matches(r, p)));
-
-function goalsOf(row: Row, skipHave: boolean): Goal[] {
-  const { title, sheet: known } = row;
-  const sheet = known!;
-  const goal = (season: number | null, episode: number | null, name: string, tmdb: [number, number][] = []): Goal => ({ season, episode, name, tmdb, versions: [], chosen: null, searched: false });
-  if (title.kind === "movie") return [goal(null, null, sheet.name)];
-  const today = new Date().toISOString().slice(0, 10);
-  const { only } = title;
-  const open = title.requests?.filter((r) => asked(r) && (!only || only.ids.includes(r.id)));
-  const ticked = (p: [number, number]) => only?.episodes.some(([s, e]) => s === p[0] && e === p[1]) ?? false;
-  const out: Goal[] = [];
-  const seen: [number, number][] = [];
-  for (const { season, episodes } of sheet.seasons) {
-    if (title.season !== undefined ? season !== title.season : season === 0 && !open) continue;
-    for (const e of episodes) {
-      const pairs = pairsOf(sheet, season, e);
-      seen.push(...pairs);
-      if (title.episode !== undefined) {
-        if (e.episode === title.episode) out.push(goal(season, e.episode, e.name, pairs));
-        continue;
-      }
-      if (open && !isAsked(open, pairs) && !pairs.some(ticked)) continue;
-      // one asked for by its number is wanted whatever the catalog says
-      const byNumber = open && pairs.some((p) => ticked(p) || open.some((r) => r.episode !== null && matches(r, p)));
-      if (e.date && e.date > today || e.in_reborn && !byNumber && (open || skipHave)) continue;
-      out.push(goal(season, e.episode, e.name, pairs));
-    }
-  }
-  // asked for by a number the title does not have: say so instead of leaving it out
-  const numbers = [...(open ?? []).flatMap((r): [number, number][] => (r.season !== null && r.episode !== null ? [[r.season, r.episode]] : [])), ...(only?.episodes ?? [])];
-  for (const [s, e] of numbers) {
-    if ((title.season === undefined || title.season === s) && !seen.some((p) => p[0] === s && p[1] === e)) out.push({ ...goal(s, e, ""), searched: true, problem: "links_episode_unknown" });
-  }
-  return out;
-}
-
-const sendable = (v: LinkVersion, mode: Mode) => mode === "directs" || v.torrent || v.nebula !== null;
-
-/** The best version that AllDebrid already has. */
-function choose(goal: Goal, filter: SearchFilter, mode: Mode) {
-  goal.chosen = goal.versions.find((v) => v.cached === true && sendable(v, mode) && accepts(v, filter)) ?? null;
-}
-
-/** The versions better than the best one known to be ready, not asked about yet. */
-function better(goal: Goal, filter: SearchFilter, mode: Mode) {
-  const good = goal.versions.filter((v) => sendable(v, mode) && accepts(v, filter));
-  const ready = good.findIndex((v) => v.cached === true);
-  return (ready < 0 ? good : good.slice(0, ready)).filter((v) => v.cached === null);
-}
-
 const directFor = (g: Goal) => (g.chosen && g.direct?.id === g.chosen.id ? g.direct : null);
 const small = "!h-7 !rounded-lg !px-2 text-xs";
 const iconOnly = "!h-7 w-8 !rounded-lg !px-0";
@@ -160,7 +63,6 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
   const [batchMode, setMode] = useStored<Mode>("batchMode", "magnets");
   // an open title offers both ways of sending, so any version will do
   const mode: Mode = origin ? batchMode : "directs";
-  const [after, setAfter] = useStored<"no" | "doubtful" | "all">("batchListen", "no");
   const [take, setTake] = useStored("batchTake", true);
   const [directNow, setDirectNow] = useStored("batchDirect", false);
   const direct = origin ? mode === "directs" : directNow;
@@ -178,15 +80,12 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
     if (origin) [saved, savedFrom] = [rows, origin];
   }, [origin, rows]);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
-  const [busy, setBusy] = useState<"search" | "listen" | "direct" | "send" | null>(null);
+  const [busy, setBusy] = useState<"search" | "direct" | "send" | null>(null);
+  /** Waiting for a yes before giving addresses to another program. */
+  const [asking, setAsking] = useState(false);
   const [progress, setProgress] = useState("");
-  const [canListen, setCanListen] = useState(false);
-  const toSettings = useContext(ListenSettings);
   const stop = useRef({ on: false });
-  useEffect(() => {
-    links.listener().then((s) => setCanListen(s.state === "ready")).catch(() => {});
-    return () => { stop.current.on = true; };
-  }, []);
+  useEffect(() => () => { stop.current.on = true; }, []);
 
   const { filter, providers, anyLanguage } = options;
   const goals = rows.flatMap((r) => r.goals);
@@ -210,12 +109,9 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
     if (title.requests && title.tmdbId) {
       const fresh = await requests.title(title.kind, title.tmdbId).catch(() => null);
       if (fresh) title.requests = fresh.requests;
-      const { only } = title;
-      row.pending = title.requests.filter((r) => r.status === "pending" && (!only || only.ids.includes(r.id)) && (title.season === undefined || r.season === title.season)).map((r) => r.id);
-      row.loose = only?.episodes ?? [];
     }
     row.sheet = title.sheet ?? await links.title(`tmdb:${title.tmdbId}`, title.kind);
-    const list = goalsOf(row, skipHave);
+    const list = goalsOf(title, row.sheet, skipHave);
     if (!list.length) throw title.requests ? "links_nothing_asked" : skipHave ? "links_nothing_missing" : "links_nothing_out";
     if (list.length > MAX_EPISODES) throw "links_too_many_episodes";
     for (const g of list) if (g.problem) g.problem = errorOf(g.problem);
@@ -240,7 +136,8 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
         redraw();
       }
     }));
-    row.missed = [...missed];
+    // the one with its reason is enough
+    row.missed = [...missed].filter((name) => ![...missed].some((other) => other.startsWith(`${name}:`)));
     if (halt.on) return;
     row.stage = "checking";
     redraw();
@@ -261,7 +158,7 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
   async function search() {
     const halt = (stop.current = { on: false });
     setBusy("search");
-    for (const r of rows) Object.assign(r, newRow(r.title));
+    for (const r of rows) Object.assign(r, { error: undefined, sent: undefined, ...newRow(r.title) });
     let n = 0;
     for (const row of rows) {
       if (halt.on) break;
@@ -280,31 +177,7 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
     for (const r of rows) if (r.stage === "waiting") r.stage = "stopped";
     setProgress(halt.on ? t("links.batch.stopped") : t("links.batch.found", { n: rows.filter((r) => r.goals.some((g) => g.chosen)).length, total: rows.length }));
     if (!halt.on && direct) await directs(halt);
-    if (!halt.on && after !== "no" && canListen && toHear(after).length) await listenTo(after, halt);
     setBusy(null);
-  }
-
-  const toHear = (which: "doubtful" | "all") => rows.flatMap((r) => r.goals).filter((g) => g.chosen && g.chosen.cached !== false && !heardBefore(g.chosen) && (which === "all" || doubtful(g.chosen)));
-  async function listenTo(which: "doubtful" | "all", halt: { on: boolean }) {
-    const list = toHear(which);
-    let n = 0;
-    let bad = 0;
-    for (const g of list) {
-      if (halt.on) break;
-      setProgress(t("links.batch.listening", { n: ++n, total: list.length }));
-      g.doing = "listen";
-      redraw();
-      try {
-        await hear(g.chosen!);
-        g.problem = undefined;
-      } catch (e) {
-        bad++;
-        g.problem = errorOf(e);
-      }
-      g.doing = undefined;
-      redraw();
-    }
-    setProgress(t("links.batch.listened", { count: n - bad, bad }));
   }
 
   /** The address of each chosen version that has none yet. */
@@ -315,7 +188,7 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
       if (halt.on) break;
       setProgress(t("links.direct.getting", { n: ++n, total: list.length }));
       const { id } = g.chosen!;
-      g.doing = "direct";
+      g.doing = true;
       redraw();
       try {
         g.direct = { ...await directOf(g.chosen!), id };
@@ -323,7 +196,7 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
       } catch (e) {
         g.problem = errorOf(e);
       }
-      g.doing = undefined;
+      g.doing = false;
       redraw();
     }
   }
@@ -331,7 +204,6 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
   const fileName = rows.length === 1 ? rows[0]!.title.name : t("links.batch.file");
 
   async function useDirects(how: "copy" | "m3u" | "txt") {
-    if (how === "m3u" && !confirm(t("links.direct.confirm"))) return;
     const halt = (stop.current = { on: false });
     setBusy("direct");
     await directs(halt);
@@ -361,13 +233,6 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
     }
   }
 
-  async function listenNow() {
-    const halt = (stop.current = { on: false });
-    setBusy("listen");
-    await listenTo(after === "all" ? "all" : "doubtful", halt);
-    setBusy(null);
-  }
-
   async function send(how: Mode) {
     setBusy("send");
     if (!origin && how === "directs") await directs(stop.current = { on: false });
@@ -380,23 +245,27 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
       const parts: string[] = [];
       let added = 0;
       let identified = 0;
+      let unsure = 0;
       const failed: string[] = [];
       const skipped: string[] = [];
-      const ids: number[] = [];
+      const chosen: LinkVersion[] = [];
       for (const v of new Map(row.goals.flatMap((g) => (g.chosen && goes(g, how) ? [[g.chosen.id, g.chosen] as const] : []))).values()) {
         try {
           await prepare(v);
-          ids.push(v.id);
+          chosen.push(v);
         } catch (e) {
           failed.push(errorOf(e));
         }
       }
       try {
-        for (let i = 0; i < ids.length; i += MAX_SEND) {
-          const r = await links.send(ids.slice(i, i + MAX_SEND), row.title.kind, row.sheet!.tmdb_id ?? row.title.tmdbId);
+        for (let i = 0; i < chosen.length; i += MAX_SEND) {
+          const r = await links.send(chosen.slice(i, i + MAX_SEND).map((v) => v.id), row.title.kind, row.sheet!.tmdb_id ?? row.title.tmdbId);
           added += r.added;
           identified += r.identified;
+          unsure += r.unsure;
           skipped.push(...r.skipped);
+          for (const g of row.goals) if (g.chosen && r.sent.includes(g.chosen.id)) g.sent = true;
+          for (const v of chosen) if (r.failed.some(([id]) => id === v.id)) forget(v);
           failed.push(...r.failed.map(([, e]) => errorOf(e)));
         }
       } catch (e) {
@@ -404,14 +273,20 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
       }
       parts.push(t("links.batch.added", { count: added }));
       if (identified < added) parts.push(t("links.identify"));
+      if (unsure) parts.push(t("links.unsure", { count: unsure }));
       if (skipped.length) parts.push(t("links.batch.skipped", { names: skipped.join(", ") }));
       for (const why of new Set(failed)) parts.push(`${failed.filter((f) => f === why).length} × ${why}`);
-      if (added && take && (row.pending.length || row.loose.length)) {
+      if (added && take && row.title.requests && row.title.tmdbId) {
+        const { only, season } = row.title;
+        const pending = row.title.requests.filter((r) => r.status === "pending" && (!only || only.ids.includes(r.id)) && (season === undefined || r.season === season));
+        const mine = fulfilled(row.title, row.goals, pending);
         try {
-          await requests.setStatusMany(row.pending, "in_progress", row.loose.length ? { tmdbId: row.title.tmdbId!, episodes: row.loose.map(([season, episode]) => ({ season, episode })) } : undefined);
-          row.pending = [];
-          row.loose = [];
-          parts.push(t("links.batch.taken"));
+          if (mine.ids.length || mine.episodes.length) {
+            await requests.setStatusMany(mine.ids, "in_progress", mine.episodes.length ? { tmdbId: row.title.tmdbId, episodes: mine.episodes.map(([s, episode]) => ({ season: s, episode })) } : undefined);
+            for (const r of row.title.requests) if (mine.ids.includes(r.id)) r.status = "in_progress";
+            parts.push(t("links.batch.taken", { count: mine.ids.length + mine.episodes.length }));
+          }
+          if (mine.left) parts.push(t("links.batch.left", { count: mine.left }));
         } catch {
           parts.push(t("links.batch.notTaken"));
         }
@@ -430,13 +305,12 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
     if (!rows.length) onBack();
   }
 
-  const working = busy === "search" || busy === "listen" || busy === "direct";
+  const working = busy === "search" || busy === "direct";
   const chosen = goals.filter((g) => g.chosen);
   const torrents = chosen.filter((g) => g.chosen!.torrent).length;
   const forMagnets = chosen.filter((g) => goes(g, "magnets")).length;
   const withDirect = chosen.filter(directFor).length;
   const whole = rows.some((r) => !r.title.requests && r.title.kind === "series" && r.title.episode === undefined);
-  const several = goals.length > 1 || rows.length > 1;
   const act = "h-8 px-3 text-xs";
   const ways = chosen.length > 0 && (
     <div className="grid gap-3 md:grid-cols-2">
@@ -446,8 +320,8 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
         <p className="text-xs text-amber-700 dark:text-amber-400">{t("links.direct.warning")}</p>
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" className={act} icon={<Copy size={13} />} disabled={busy !== null} onClick={() => useDirects("copy")}>{t("links.copyAll")}</Button>
-          <Button variant="secondary" className={act} icon={<ListVideo size={13} />} disabled={busy !== null} onClick={() => useDirects("m3u")}>{t("links.direct.m3u")}</Button>
-          <Button variant="secondary" className={act} icon={<Download size={13} />} disabled={busy !== null} onClick={() => useDirects("txt")}>{t("links.txt")}</Button>
+          {webUi() && <Button variant="secondary" className={act} icon={<ListVideo size={13} />} disabled={busy !== null} onClick={() => setAsking(true)}>{t("links.direct.m3u")}</Button>}
+          {webUi() && <Button variant="secondary" className={act} icon={<Download size={13} />} disabled={busy !== null} onClick={() => useDirects("txt")}>{t("links.txt")}</Button>}
           {!origin && <Button className={act} icon={<Send size={13} />} disabled={busy !== null} onClick={() => send("directs")}>{t("links.send")}</Button>}
         </div>
       </section>
@@ -456,7 +330,7 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
         <p className="text-xs text-muted">{t("links.magnets.hint")}</p>
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" className={act} icon={<Copy size={13} />} disabled={busy !== null || !torrents} onClick={() => useMagnets("copy")}>{t("links.copyAll")}</Button>
-          <Button variant="secondary" className={act} icon={<Download size={13} />} disabled={busy !== null || !torrents} onClick={() => useMagnets("txt")}>{t("links.txt")}</Button>
+          {webUi() && <Button variant="secondary" className={act} icon={<Download size={13} />} disabled={busy !== null || !torrents} onClick={() => useMagnets("txt")}>{t("links.txt")}</Button>}
           {!origin && <Button className={act} icon={<Send size={13} />} disabled={busy !== null || !forMagnets} onClick={() => send("magnets")}>{t("links.send")}</Button>}
         </div>
       </section>
@@ -486,18 +360,10 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
             ))}
           </OptionRow>
         )}
-        <OptionRow label={t("links.batch.after")}>
-          <select value={after} disabled={busy !== null || !canListen} aria-label={t("links.batch.after")} className={selectClass} onChange={(e) => setAfter(e.target.value as typeof after)}>
-            {(["no", "doubtful", "all"] as const).map((a) => <option key={a} value={a}>{t(`links.batch.listen.${a}`)}</option>)}
-          </select>
-          <span className="text-xs">{t(canListen ? "links.batch.doubtfulHint" : "links.error.listen_not_installed")}</span>
-          {!canListen && <Button variant="ghost" className={act} onClick={toSettings}>{t("links.seeDownload")}</Button>}
-        </OptionRow>
         <div className="flex flex-wrap items-center gap-2 pt-1">
           {working
             ? <Button variant="secondary" className="h-9" icon={<Square size={14} />} onClick={() => { stop.current.on = true; setProgress(t("links.batch.stopping")); }}>{t("links.batch.stop")}</Button>
             : <Button className="h-9" icon={<Search size={15} />} disabled={busy !== null || !providers.length} onClick={search}>{t("links.batch.search")}</Button>}
-          {canListen && several && <Button variant="secondary" className="h-9" icon={<Headphones size={15} />} disabled={busy !== null || !chosen.length} onClick={listenNow}>{t(`links.batch.listen.${after === "all" ? "all" : "doubtful"}`)}</Button>}
           {origin && <Button variant="secondary" className="h-9" icon={<Send size={15} />} loading={busy === "send"} disabled={busy !== null || !ready.length} onClick={() => send(mode)}>{t("links.send")}{ready.length > 0 && ` (${ready.length})`}</Button>}
           {rows.some((r) => r.title.requests) && <span className="text-[13px] text-muted"><Tick checked={take} onChange={setTake} label={t("links.batch.take")} /></span>}
           <span className="text-[13px] text-muted" role="status">{progress}</span>
@@ -518,6 +384,7 @@ export function LinksBatch({ titles, origin, onBack, onOpen, onUpload }: { title
       {origin
         ? <ul className="space-y-2">{rows.map((row) => <BatchRow key={row.title.key} row={row} onRemove={() => remove(row)} onOpen={onOpen && (() => onOpen(row.title))} {...line} />)}</ul>
         : rows.map((row) => <Found key={row.title.key} row={row} {...line} />)}
+      {asking && <AskFirst onYes={() => void useDirects("m3u")} onClose={() => setAsking(false)} />}
     </>
   );
 }
@@ -625,10 +492,10 @@ function GoalLine({ goal: g, series, checking, brief, name, busy, filter, mode, 
   const good = g.versions.filter((x) => accepts(x, filter));
   const others = good.filter((x) => x.id !== v?.id);
   const listed = others.slice(0, max);
-  const unknown = listed.filter((x) => x.cached === null);
+  const unknown = listed.filter(askable);
   const direct = directFor(g);
   async function getDirect(of: LinkVersion) {
-    g.doing = "direct";
+    g.doing = true;
     redraw();
     try {
       g.direct = { ...await directOf(of), id: of.id };
@@ -636,7 +503,7 @@ function GoalLine({ goal: g, series, checking, brief, name, busy, filter, mode, 
     } catch (e) {
       g.problem = errorOf(e);
     }
-    g.doing = undefined;
+    g.doing = false;
     redraw();
   }
   function pick(x: LinkVersion) {
@@ -662,8 +529,9 @@ function GoalLine({ goal: g, series, checking, brief, name, busy, filter, mode, 
       : checking ? t("links.batch.stage.checking")
         : !g.versions.length ? t("links.batch.noneOne")
           : !good.length ? t("links.batch.filtered")
-            : good.some((x) => x.cached === null) ? t("links.batch.unasked")
-              : good.every((x) => !sendable(x, mode)) ? t("links.batch.onlyAddons") : t("links.batch.notOnAllDebrid");
+            : good.some(askable) ? t("links.batch.unasked")
+              : good.every((x) => !sendable(x, mode)) ? t("links.batch.onlyAddons")
+                : good.some((x) => x.cached === null) ? t("links.batch.unsaid") : t("links.batch.notOnAllDebrid");
   const problem = g.doing ? null : g.problem ?? missing;
   const waiting = !g.searched || (checking && !v);
   const status = <span className={cx("text-xs", waiting ? "text-muted" : "text-red-600 dark:text-red-400")}>{!g.searched ? t("links.searching") : problem}</span>;
@@ -700,16 +568,10 @@ function GoalLine({ goal: g, series, checking, brief, name, busy, filter, mode, 
 }
 
 /** A version in one line: what it is, where it was found and what can be done with it. */
-function VersionLine({ v, series, busy, chosen, brief, doing, direct, onDirect, onPick, before, after }: { doing?: Goal["doing"]; v: LinkVersion; series: boolean; busy: boolean; chosen?: boolean; brief?: boolean; direct?: LinkDirect | null; onDirect?: () => Promise<void>; onPick?: () => void; before?: ReactNode; after?: ReactNode }) {
-  const { t, i18n } = useTranslation();
+function VersionLine({ v, series, busy, chosen, brief, doing, direct, onDirect, onPick, before, after }: { doing?: boolean; v: LinkVersion; series: boolean; busy: boolean; chosen?: boolean; brief?: boolean; direct?: LinkDirect | null; onDirect?: () => Promise<void>; onPick?: () => void; before?: ReactNode; after?: ReactNode }) {
+  const { t } = useTranslation();
   const errorOf = useLinksError();
-  const [playing, setPlaying] = useState(false);
-  const [hearing, setHearing] = useState(false);
-  const now = doing ?? (hearing ? "listen" : null);
   const [note, setNote] = useState<{ bad: boolean; text: string } | null>(null);
-  const heard = heardBefore(v);
-  const spoken = heard && [...new Set(heard.tracks.flatMap((a) => (a.language ? [a.language] : [])))];
-  const spanish = spoken?.includes("es");
   const available = v.cached !== false;
   async function copy(what: () => Promise<string>) {
     try {
@@ -719,26 +581,13 @@ function VersionLine({ v, series, busy, chosen, brief, doing, direct, onDirect, 
       setNote({ bad: true, text: errorOf(e) });
     }
   }
-  async function listen() {
-    setHearing(true);
-    setNote(null);
-    try {
-      await hear(v, heard !== undefined);
-    } catch (e) {
-      // the panel says what is missing and where to get it
-      if (e === "listen_not_installed" || (e as Error)?.message === "listen_not_installed") setPlaying(true);
-      else setNote({ bad: true, text: errorOf(e) });
-    }
-    setHearing(false);
-  }
   return (
     <div className={cx(!brief && "border-t border-line", chosen && !brief && "bg-violet-500/5")}>
       <div className={cx("flex flex-wrap items-center gap-x-2.5 gap-y-1 px-3.5", brief ? "py-1" : "py-1.5")}>
         {before}
         <div className="flex flex-wrap items-center gap-1">
           <VersionTags v={v} series={series} />
-          {now && <span role="status" className={cx(chip, tone.warn)}>{now === "listen" ? <Headphones size={11} /> : <Link2 size={11} />}{t(`links.batch.doing.${now}`)}</span>}
-          {spoken && now !== "listen" && <span className={cx(chip, spanish ? tone.good : tone.bad)}><Headphones size={11} />{spoken.length ? t("links.batch.heard", { languages: spoken.map((l) => languageName(l, i18n.language)).join(", ") }) : t("links.unclear")}</span>}
+          {doing && <span role="status" className={cx(chip, tone.warn)}><Link2 size={11} />{t("links.batch.doing.direct")}</span>}
         </div>
         <span className="min-w-32 flex-1 truncate text-xs" title={[v.release, v.file !== v.release && v.file, v.details].filter(Boolean).join("\n")}>
           {v.release}{(v.file && v.file !== v.release || v.details && v.details !== v.release) && <span className="text-muted"> · {v.file && v.file !== v.release ? v.file : v.details}</span>}
@@ -751,22 +600,11 @@ function VersionLine({ v, series, busy, chosen, brief, doing, direct, onDirect, 
           {chosen && v.torrent && !brief && <Button variant="secondary" className={small} onClick={() => copy(async () => (await links.magnets([v.id]))[v.id]!)}>{t("links.magnets.copy")}</Button>}
           {brief && direct && <Button variant="secondary" className={cx(iconOnly, "text-emerald-700 dark:text-emerald-400")} icon={<Copy size={13} />} aria-label={t("links.direct.copyLink")} title={`${t("links.direct.copyLink")}: ${direct.name}`} onClick={() => copy(async () => direct.url)} />}
           {onDirect && !direct && available && (brief
-            ? <Button variant="secondary" className={iconOnly} icon={<Link2 size={14} />} disabled={busy || now !== null} aria-label={t("links.direct.get")} title={t("links.direct.get")} onClick={onDirect} />
-            : <Button variant="secondary" className={small} disabled={busy || now !== null} onClick={onDirect}>{t("links.direct.get")}</Button>)}
-          {available && <Button variant="secondary" className={iconOnly} icon={<Headphones size={14} />} disabled={busy || now !== null} aria-label={t("links.listen")} title={t(heard ? "links.detectAgain" : "links.listenHint")} onClick={listen} />}
-          {available && <Button variant="secondary" className={iconOnly} icon={<Play size={13} fill="currentColor" />} aria-expanded={playing} aria-label={t("links.play")} title={t("links.playHint")} onClick={() => setPlaying(!playing)} />}
+            ? <Button variant="secondary" className={iconOnly} icon={<Link2 size={14} />} disabled={busy || !!doing} aria-label={t("links.direct.get")} title={t("links.direct.get")} onClick={onDirect} />
+            : <Button variant="secondary" className={small} disabled={busy || !!doing} onClick={onDirect}>{t("links.direct.get")}</Button>)}
         </div>
       </div>
       {!brief && direct && <DirectLine direct={direct} />}
-      {playing && <div className="px-3.5 pb-2"><Listen v={v} /></div>}
     </div>
   );
-}
-
-function languageName(codeOf: string, locale: string) {
-  try {
-    return new Intl.DisplayNames([locale], { type: "language", fallback: "code" }).of(codeOf) ?? codeOf;
-  } catch {
-    return codeOf;
-  }
 }

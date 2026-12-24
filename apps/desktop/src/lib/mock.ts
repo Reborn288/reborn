@@ -467,14 +467,11 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
         }, 150);
       }
       case "lk_check": return later(Object.fromEntries((a.ids as number[]).map((id) => [id, id % 10 !== 2])), 300);
-      case "lk_listen": return later({ duration: 5400, tracks: [{ track: 0, tag: "spa", codec: "AC3", channels: 6, language: (a.id as number) % 10 === 3 ? "en" : "es", probability: 0.98, votes: 2, samples: 2 }] }, 400);
-      case "lk_send": return { sent: a.ids, failed: [], added: (a.ids as number[]).length, identified: (a.ids as number[]).length, skipped: [] };
+      case "lk_send": return { sent: a.ids, failed: [], added: (a.ids as number[]).length, identified: (a.ids as number[]).length, unsure: 0, skipped: [] };
       case "lk_direct": return later({ url: `https://example.com/video-${a.id}.mkv`, name: `Prueba ${a.id}.mkv`, size: 4294967296 }, 200);
       case "lk_magnets": return Object.fromEntries((a.ids as number[]).filter((id) => id % 10 < 3).map((id) => [id, `magnet:?xt=urn:btih:${String(id).padStart(40, "0")}`]));
       case "lk_nebula": case "lk_nebula_update": return { ready: true, updating: false, links: 128060, updated: Math.floor(Date.now() / 1000) - 3600 };
       case "lk_nebula_resolved": return null;
-      case "lk_listener": case "lk_listener_remove": return { state: new URLSearchParams(location.search).has("listen") ? "ready" : "absent", download: 282046815, disk: 368085487, done: 0 };
-      case "lk_listener_install": throw "listen_network";
       case "up_addon_list": return structuredClone(savedAddons);
       case "up_addon_connect": {
         addonConnected = false;
@@ -486,7 +483,7 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
         const addon = connectAddon();
         return crypto.subtle.digest("SHA-256", new TextEncoder().encode(url)).then((digest) => {
           const id = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-          const saved = { id, name: url.startsWith("https://pelis-addon.com/") ? "PeLis" : url.includes("peerflix") ? "Peerflix" : addon.name };
+          const saved = { id, name: url.startsWith("https://pelis-addon.com/") ? "PeLis" : url.includes("peerflix") ? "Peerflix" : addon.name, ...(url.startsWith("https://pelis-addon.com/") ? { service: "pelis" as const } : url.startsWith("https://addon.peerflix.mov/") ? { service: "peerflix" as const } : {}) };
           if (!savedAddons.some((item) => item.id === id)) savedAddons.unshift(saved);
           localStorage.setItem(savedAddonKey, JSON.stringify(savedAddons));
           return { addon, saved };

@@ -89,6 +89,15 @@ export async function openExternal(url: string): Promise<void> {
   await openUrl(url);
 }
 
+/** For a link with `target="_blank"`, which opens nothing in the desktop app:
+ * the system browser is asked through the opener instead. */
+export function externalLink(url: string) {
+  return (e: { preventDefault: () => void }) => {
+    e.preventDefault();
+    void openExternal(url);
+  };
+}
+
 export interface Progress {
   total_bytes: number;
   total_segments: number;
@@ -677,6 +686,8 @@ export interface StremioTitle {
 export interface StremioSavedAddon {
   id: string;
   name: string;
+  /** The service it belongs to, by its address. */
+  service?: "pelis" | "peerflix";
 }
 export interface StremioAddonConnection {
   addon: StremioAddon;
@@ -762,26 +773,6 @@ export interface LinkQuery {
   any_language: boolean;
   providers: LinkProvider[];
 }
-export interface LinkTrack {
-  track: number;
-  tag: string;
-  codec: string;
-  channels: number;
-  language: string | null;
-  probability: number;
-  votes: number;
-  samples: number;
-}
-export interface LinkHeard { tracks: LinkTrack[]; duration: number }
-export interface LinkClip extends LinkHeard { audio: string }
-export interface LinkListener {
-  state: "unsupported" | "absent" | "installing" | "ready";
-  download: number;
-  disk: number;
-  done: number;
-  error?: string;
-}
-
 /** «Buscar enlaces». */
 export const links = {
   search: (query: string, kind: LinkKind) => call<LinkTitle[]>("lk_search", { query, kind }),
@@ -789,19 +780,15 @@ export const links = {
   poster: (id: string) => call<string | null>("lk_poster", { id }),
   versions: (query: LinkQuery) =>
     call<{ versions: LinkVersion[]; failed: string[] }>("lk_versions", { query }),
+  /** The ones that nobody can tell are left out. */
   check: (ids: number[]) => call<Record<number, boolean>>("lk_check", { ids }),
   send: (ids: number[], kind: LinkKind, tmdbId: number | null) =>
-    call<{ sent: number[]; failed: [number, string][]; added: number; identified: number; skipped: string[] }>("lk_send", { ids, kind, tmdbId }),
+    call<{ sent: number[]; failed: [number, string][]; added: number; identified: number; unsure: number; skipped: string[] }>("lk_send", { ids, kind, tmdbId }),
   direct: (id: number) => call<LinkDirect>("lk_direct", { id }),
   magnets: (ids: number[]) => call<Record<number, string>>("lk_magnets", { ids }),
   nebula: () => call<LinkNebula>("lk_nebula"),
   nebulaUpdate: () => call<LinkNebula>("lk_nebula_update"),
   nebulaResolved: (reference: string, url: string, previous: string | null) => call<null>("lk_nebula_resolved", { reference, url, previous }),
-  listener: () => call<LinkListener>("lk_listener"),
-  listenerInstall: () => call<LinkListener>("lk_listener_install"),
-  listenerRemove: () => call<LinkListener>("lk_listener_remove"),
-  listen: (id: number) => call<LinkHeard>("lk_listen", { id }),
-  clip: (id: number, track: number, fromSecs: number) => call<LinkClip>("lk_clip", { id, track, fromSecs }),
 };
 
 export const uploads = {

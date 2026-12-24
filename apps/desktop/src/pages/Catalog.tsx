@@ -13,7 +13,8 @@ import {
   type Overview,
 } from "../lib/ipc";
 import type { LinkTarget } from "./Links";
-import { batchOfCatalog, type BatchTitle } from "./LinksBatch";
+import type { BatchTitle } from "../lib/linkGoals";
+import { batchOfCatalog } from "./LinksBatch";
 import { errorText, useProblem } from "./MediaRenamer";
 import { VersionDetails } from "./UploadCatalog";
 

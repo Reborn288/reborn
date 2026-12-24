@@ -2,7 +2,7 @@
 import { Clapperboard, Cloud, RefreshCw, Rss, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { links, type LinkNebula, stremio, type StremioSavedAddon } from "../lib/ipc";
+import { externalLink, links, type LinkNebula, stremio, type StremioSavedAddon } from "../lib/ipc";
 import { nebulaStop } from "../lib/linkTools";
 import { useLinksError } from "../pages/linksShared";
 import { Button, Notice, PasswordInput } from "./ui";
@@ -13,7 +13,9 @@ const SERVICES = {
   peerflix: { manifest: /^https:\/\/addon\.peerflix\.mov\/[^\s/?#]+\/manifest\.json$/, configure: "addon.peerflix.mov/configure", Icon: Rss },
 };
 type Service = keyof typeof SERVICES;
-const isOf = (service: Service, a: StremioSavedAddon) => a.name.toLowerCase().includes(service);
+// by its address, which only the backend sees: another addon may have a
+// similar name («Mis Pelis»), and saving here removes the one before
+const isOf = (service: Service, a: StremioSavedAddon) => a.service === service;
 
 /** The personal manifest of a service. It is one more saved addon: its address
  * may be a key, so it goes to the backend and never comes back. */
@@ -59,7 +61,7 @@ export function ManifestCard({ service }: { service: Service }) {
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-semibold">{t(`links.${service}.title`)}</h3>
           <p className="text-[13px] text-muted">{t(`links.${service}.${on.length ? "on" : "off"}`)}</p>
-          <p className="text-xs text-muted">{t(`links.${service}.hint`)} <a href={`https://${configure}`} target="_blank" rel="noreferrer" className="text-violet-600 hover:underline dark:text-violet-400">{configure}</a></p>
+          <p className="text-xs text-muted">{t(`links.${service}.hint`)} <a href={`https://${configure}`} target="_blank" rel="noreferrer" onClick={externalLink(`https://${configure}`)} className="text-violet-600 hover:underline dark:text-violet-400">{configure}</a></p>
         </div>
         {on.length > 0 && <Button variant="ghost" icon={<Trash2 size={15} />} disabled={busy} onClick={() => act(async () => { for (const a of on) await stremio.remove(a.id); })}>{t("links.manifest.remove")}</Button>}
       </div>
