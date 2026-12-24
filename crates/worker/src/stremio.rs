@@ -24,7 +24,7 @@ pub enum AddonError {
     Selection,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Movie,
@@ -222,6 +222,18 @@ impl Client {
         serde_json::from_slice(&data).map_err(|_| AddonError::Response)
     }
 
+    /// The JSON at a public address of a Stremio service (titles, torrents),
+    /// of at most `limit` bytes.
+    pub async fn json<T: DeserializeOwned>(
+        &self,
+        url: &str,
+        limit: usize,
+    ) -> Result<T, AddonError> {
+        let url = Url::parse(url).map_err(|_| AddonError::Url)?;
+        let data = self.get_bytes(url, "application/json", limit).await?;
+        serde_json::from_slice(&data).map_err(|_| AddonError::Response)
+    }
+
     async fn get_bytes(
         &self,
         url: Url,
@@ -254,6 +266,24 @@ impl Client {
             data.extend_from_slice(&chunk);
         }
         Ok(data)
+    }
+
+    /// Where a source ends after its redirects: the address of the file itself.
+    pub async fn final_address(&self, source: &Secret) -> Result<String, AddonError> {
+        let url = Url::parse(source.expose()).map_err(|_| AddonError::Url)?;
+        net_guard::check_url(&url, self.policy).map_err(|_| AddonError::Url)?;
+        let reply = self
+            .http
+            .get(url)
+            .header(reqwest::header::RANGE, "bytes=0-0")
+            .timeout(TIMEOUT)
+            .send()
+            .await
+            .map_err(|_| AddonError::Unavailable)?;
+        if !reply.status().is_success() {
+            return Err(AddonError::Unavailable);
+        }
+        Ok(reply.url().to_string())
     }
 
     pub async fn connect(&self, raw: Secret) -> Result<Addon, AddonError> {
@@ -657,6 +687,38 @@ mod tests {
             source.url.expose(),
             "https://media.example/secret/file.mkv?key=demo"
         );
+    }
+
+    #[tokio::test]
+    async fn a_source_ends_where_it_redirects() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0; 2048];
+                let n = socket.read(&mut request).await.unwrap_or(0);
+                let reply = if request[..n].starts_with(b"GET /key/play/1 ") {
+                    "302 Found\r\nLocation: /file/video.mkv"
+                } else if request[..n].starts_with(b"GET /file/video.mkv ") {
+                    "206 Partial Content"
+                } else {
+                    "404 Not Found"
+                };
+                let reply =
+                    format!("HTTP/1.1 {reply}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        let client = Client::new(NetPolicy::LOCAL_TESTING, None).unwrap();
+        let end = client
+            .final_address(&Secret::new(format!("{base}/key/play/1")))
+            .await;
+        assert_eq!(end.unwrap(), format!("{base}/file/video.mkv"));
+        let gone = client
+            .final_address(&Secret::new(format!("{base}/no")))
+            .await;
+        assert!(gone.is_err());
     }
 
     #[tokio::test]

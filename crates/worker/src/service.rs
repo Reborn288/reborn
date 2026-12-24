@@ -616,6 +616,61 @@ impl LocalService {
         ctx.list_remote_link(link, password).await.map_err(err)
     }
 
+    /// As [`Self::list_remote_link`], only the videos `wanted` accepts.
+    pub async fn list_remote_link_only(
+        &self,
+        link: &str,
+        wanted: &crate::local_remote::NameFilter<'_>,
+    ) -> Res<RemoteListing> {
+        let ctx = self.ctx.read().await.clone();
+        ctx.list_remote_link_only(link, wanted).await.map_err(err)
+    }
+
+    /// Which torrents (info hashes) AllDebrid already has, so that they can
+    /// be downloaded at once. See [`crate::magnet_cache`].
+    pub async fn magnets_cached(
+        &self,
+        hashes: &[String],
+    ) -> Res<std::collections::BTreeMap<String, bool>> {
+        let ctx = self.ctx.read().await.clone();
+        if ctx.account_suspended() {
+            return Err("alldebrid_suspended".into());
+        }
+        let provider = ctx.alldebrid().map_err(err)?;
+        crate::magnet_cache::check(provider.client(), hashes)
+            .await
+            .map_err(err)
+    }
+
+    /// Where AllDebrid serves the file of one of its links.
+    pub async fn alldebrid_url(&self, link: &str) -> Res<String> {
+        let ctx = self.ctx.read().await.clone();
+        if ctx.account_suspended() {
+            return Err("alldebrid_suspended".into());
+        }
+        let provider = ctx.alldebrid().map_err(err)?;
+        let (url, _) = provider
+            .client()
+            .download_url(link)
+            .await
+            .map_err(|e| err(crate::WorkerError::Source(e)))?;
+        Ok(url.expose().to_owned())
+    }
+
+    /// An HTTP client for public downloads, with the proxy of direct links.
+    pub async fn public_http(&self) -> Res<reqwest::Client> {
+        let ctx = self.ctx.read().await.clone();
+        let proxy = ctx
+            .proxy_for(crate::config::ProxyProvider::Direct)
+            .map_err(err)?;
+        reborn_providers::net_guard::guarded_client_with_proxy(
+            ctx.overrides.policy,
+            reborn_providers::http::USER_AGENT,
+            proxy.as_ref(),
+        )
+        .map_err(err)
+    }
+
     pub async fn list_remote_link_controlled(
         &self,
         link: &str,

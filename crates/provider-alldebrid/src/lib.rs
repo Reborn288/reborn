@@ -400,6 +400,8 @@ struct MagnetUploadData {
 pub struct MagnetStatus {
     #[serde(default, deserialize_with = "de_u64_lenient")]
     pub id: Option<u64>,
+    #[serde(default)]
+    pub hash: Option<String>,
     pub filename: Option<String>,
     #[serde(default, deserialize_with = "de_u64_lenient")]
     pub size: Option<u64>,
@@ -825,6 +827,26 @@ impl AllDebridClient {
             return Err(map_error(e));
         }
         Ok(m)
+    }
+
+    /// Uploads several magnets in one request. Unlike [`Self::magnet_upload`],
+    /// one AllDebrid refuses comes back with its `error`.
+    pub async fn magnets_upload(
+        &self,
+        magnets: &[String],
+    ) -> Result<Vec<MagnetUploaded>, SourceError> {
+        let params: Vec<_> = magnets.iter().map(|m| ("magnets[]", m.as_str())).collect();
+        let d: MagnetUploadData = self.call("/v4/magnet/upload", &params).await?;
+        Ok(d.magnets)
+    }
+
+    /// Every magnet in the account's list.
+    pub async fn magnets(&self) -> Result<Vec<MagnetStatus>, SourceError> {
+        let d: MagnetStatusData = self.call("/v4.1/magnet/status", &[]).await?;
+        Ok(match d.magnets {
+            MagnetsField::One(m) => vec![m],
+            MagnetsField::List(v) => v,
+        })
     }
 
     /// Removes a magnet from the account's list.
