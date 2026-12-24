@@ -8,9 +8,9 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > **Mejor en servidores y seedbox (2026-12-24)** — **Implementado y simulado; pendiente de
 > validar en una seedbox real y en Windows**. La huella SHA-256 del archivo se calcula en su
 > propio hilo mientras se lee el trozo siguiente; los checkpoints viven en RAM con copia en
-> disco (D48); los de trabajos entregados se borran a los 15 min en vez de a las 6 h; y PAR2
+> disco (D49); los de trabajos entregados se borran a los 15 min en vez de a las 6 h; y PAR2
 > usa la memoria libre que necesite cada archivo, la devuelve al terminar y se puede fijar
-> a mano (D49). Límites: tras un corte de luz se repite como mucho lo subido desde la última
+> a mano (D50). Límites: tras un corte de luz se repite como mucho lo subido desde la última
 > copia (unos 5 min); una versión anterior abierta a la vez sobre la misma carpeta no
 > respeta `checkpoints.lock`.
 
@@ -1229,3 +1229,56 @@ y preparar fuentes de archivos HTTPS en la lista de revisión de «Subir».
 HTTP de las fuentes directas. **Simulado:** importación y flujo de publicación, y toda la
 parte web (API con un addon local y pantalla en tamaño móvil con `VITE_MOCK=1`).
 **Pendiente:** probar la web con un addon real y en un Docker real.
+
+## «Buscar enlaces»
+
+**Implementado en escritorio y en la interfaz web.** Busca una película o serie por título
+(Cinemeta, o TMDB si hay clave) o por su enlace de TMDB o IMDb, y reúne las versiones de
+Torrentio, Peerflix, los addons guardados y Nebula. Ordena primero el castellano, filtra por calidad,
+tamaño e idioma, y envía las elegidas a la lista de «Subir» sin empezar la subida. De un pack
+solo se añade el capítulo elegido. «Peticiones» y «Catálogo» abren el título con un botón.
+
+- **Si algo de fuera falla** (`crates/renamer/src/links/pace.rs`): cada fuente se pregunta aparte y con
+  límite (15 s las públicas, 20 s cada addon, 10 s la primera copia de Nebula, que sigue bajando
+  para la próxima búsqueda). La que falla se nombra y las demás se enseñan. Tres fallos seguidos, o un
+  rechazo, la dejan descansar unos minutos. Entre dos preguntas a la misma pasan 250 ms. Un elemento
+  raro en una respuesta no estropea el resto. Si Peerflix deja de marcar los idiomas con banderas, se
+  enseñan todas sus versiones.
+- **Qué tiene AllDebrid** (`crates/worker/src/magnet_cache.rs`): su API solo lo dice después
+  de añadir el magnet a la cuenta. Todos los añadidos para preguntar se quitan enseguida, y nunca los
+  que ya estaban. Lo que se manda a «Subir» o de lo que se saca un enlace directo sí se queda, como al
+  pegar un magnet.
+- **Uno o varios a la vez** (`apps/desktop/src/pages/LinksBatch.tsx`; las reglas, en
+  `apps/desktop/src/lib/linkGoals.ts`): un título (entero, una temporada o un capítulo) o los marcados
+  en «Peticiones» o «Catálogo». De cada capítulo elige la mejor versión que AllDebrid ya tiene y la
+  deja cambiar. Al enviar, quedan «En curso» solo las peticiones cumplidas: la de un capítulo, si está;
+  la de una temporada o serie, si no falta ninguno. De lo pedido por temporada o serie se salta lo que
+  Reborn ya tiene. Si un capítulo pedido no existe, lo dice.
+- **Numeración** (`crates/renamer/src/links/numbers.rs`): los buscadores usan la de Cinemeta y
+  las peticiones, el catálogo y Nebula la de TMDB. Una temporada con los mismos capítulos en las
+  dos es la misma; las demás se emparejan por la fecha de emisión (un día arriba o abajo). Al enviar,
+  cada archivo lleva a «Subir» el número de TMDB; si no se sabe, se avisa para revisarlo.
+  Un título sin id de IMDb se busca solo en los addons y en Nebula.
+- **Nebula** (`crates/renamer/src/links/nebula.rs`): catálogo público de enlaces de 1fichier.
+  Se comprueba la firma del índice y la huella de cada parte, se guarda en SQLite (unos 60 MB en
+  la carpeta de datos) y cada 3 horas se baja solo lo que cambia. La dirección de cada enlace la
+  pide la interfaz desde el equipo del usuario, una cada dos segundos y con 10 s de espera; si el
+  servicio la rechaza o no contesta dos veces, no se insiste hasta pasado un rato. Solo se aceptan
+  direcciones de 1fichier. Si el catálogo cambia de forma, sale como fallo de Nebula.
+- **Addons**: una versión solo se da por lista si el addon lo dice (⚡, `[AD+]`) o es de los de Reborn; las
+  demás no se eligen solas. Un vídeo de menos de 10 MB es un aviso y no se añade. PeLis y Peerflix se
+  reconocen por su dirección, no por su nombre. El enlace directo de un addon es el del archivo final,
+  porque su propia dirección puede llevar claves.
+- **Enlaces directos y magnets**: se copian; en la web también se guardan en `.m3u` o `.txt`. El enlace
+  directo es de la cuenta y de la conexión del equipo donde corre Reborn: la interfaz avisa y espera la
+  respuesta antes de abrirlo en otro.
+- Las direcciones de las fuentes y los hashes solo salen del backend al pedir un enlace directo
+  o un magnet.
+
+**Simulado:** todas las fuentes caídas, AllDebrid lleno, cambio de forma del catálogo y el flujo completo de la
+web con dobles locales; las pantallas con `VITE_MOCK=1`.
+**Validado por el autor de la primera versión, antes de estos cambios:** Cinemeta, Torrentio, Peerflix y el
+catálogo de Nebula reales (Windows), y la comprobación en AllDebrid y el envío a «Subir» con cuenta real
+(Linux x64, Docker). **Pendiente:** repetirlo con esta versión, PeLis con un manifiesto real, el envío de
+Nebula con una cuenta real y macOS. La detección del idioma escuchando el audio, que venía en la misma
+propuesta, queda para otro cambio.

@@ -137,11 +137,20 @@ pub async fn list(app: &LocalService, state: &AddonState) -> Res<Vec<SavedAddon>
     with_saved(app, state, |saved, dir, secrets| saved.list(dir, secrets)).await
 }
 
-pub async fn open(app: &LocalService, state: &AddonState, id: String) -> Res<AddonInfo> {
-    let manifest = with_saved(app, state, move |saved, dir, secrets| {
+/// The address of a saved addon. It may carry keys: it stays in the backend.
+pub(crate) async fn manifest_url(
+    app: &LocalService,
+    state: &AddonState,
+    id: String,
+) -> Res<Secret> {
+    with_saved(app, state, move |saved, dir, secrets| {
         saved.url(dir, secrets, &id)
     })
-    .await?;
+    .await
+}
+
+pub async fn open(app: &LocalService, state: &AddonState, id: String) -> Res<AddonInfo> {
+    let manifest = manifest_url(app, state, id).await?;
     Ok(open_manifest(app, state, manifest).await?.info().clone())
 }
 

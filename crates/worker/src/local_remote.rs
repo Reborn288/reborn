@@ -69,6 +69,9 @@ const SEVEN_ZIP_DOWNLOAD_REQUIRED: &str = "archive_7z_download_required";
 /// several connections with pipelined commands keep the player fed.
 const PREVIEW_NZB_CONNECTIONS: usize = 16;
 
+/// Says whether a file of a link is wanted, by its name.
+pub type NameFilter<'a> = dyn Fn(&str) -> bool + Send + Sync + 'a;
+
 /// Where the files of a remote «Subir» upload come from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -1362,7 +1365,23 @@ impl WorkerContext {
         link: &str,
         password: Option<&str>,
     ) -> Result<RemoteListing, WorkerError> {
-        Ok(self.prepare_remote_link(link, password, false).await?.0)
+        Ok(self
+            .prepare_remote_link(link, password, false, None)
+            .await?
+            .0)
+    }
+
+    /// As [`Self::list_remote_link`], with only the videos whose name
+    /// `wanted` accepts: the rest of a season pack is not even opened.
+    pub async fn list_remote_link_only(
+        &self,
+        link: &str,
+        wanted: &NameFilter<'_>,
+    ) -> Result<RemoteListing, WorkerError> {
+        Ok(self
+            .prepare_remote_link(link, None, false, Some(wanted))
+            .await?
+            .0)
     }
 
     /// Lists an AllDebrid link and saves its 7z volumes only after approval.
@@ -1376,7 +1395,7 @@ impl WorkerContext {
         let (listing, volumes) = tokio::select! {
             biased;
             _ = control.cancelled() => Err(download_cancelled()),
-            result = self.prepare_remote_link(link, password, allow_download) => result,
+            result = self.prepare_remote_link(link, password, allow_download, None) => result,
         }?;
         self.finish_remote_listing(listing, volumes, password, control)
             .await
@@ -1387,6 +1406,7 @@ impl WorkerContext {
         link: &str,
         password: Option<&str>,
         allow_download: bool,
+        wanted: Option<&NameFilter<'_>>,
     ) -> Result<(RemoteListing, Option<Vec<DownloadVolume>>), WorkerError> {
         let mut unique = BTreeMap::new();
         for raw in link.split_whitespace() {
@@ -1446,6 +1466,7 @@ impl WorkerContext {
                     continue;
                 }
                 FileClass::Other => continue,
+                _ if wanted.is_some_and(|wanted| !wanted(&f.name)) => continue,
                 _ => {}
             }
             let size = match f.size {

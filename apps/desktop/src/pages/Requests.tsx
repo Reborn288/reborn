@@ -7,13 +7,16 @@
 // answer by itself. «Revisar id» holds what a catalog («Moria») lists as
 // missing but Reborn already has under another TMDB id: nothing to upload,
 // only the id to check.
-import { ChevronDown, ChevronRight, Clapperboard, ExternalLink, Fingerprint, Hand, ListChecks, RefreshCw, Search, Star, Tv, Undo2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Clapperboard, ExternalLink, Fingerprint, Hand, Link2, ListChecks, RefreshCw, Search, Star, Tv, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { Button, Notice } from "../components/ui";
 import { requests, type EpisodeName, type RequestItem, type TitleDetail, type TitleGroup, type TitleQuery, openExternal } from "../lib/ipc";
 import { cx, errorText } from "./MediaRenamer";
+import type { LinkTarget } from "./Links";
+import type { BatchTitle } from "../lib/linkGoals";
+import { batchOf } from "./LinksBatch";
 import Reports from "./Reports";
 
 type Show = "open" | "in_progress" | "check_id" | "done";
@@ -117,7 +120,10 @@ function external(url: string) {
   };
 }
 
-export default function Requests() {
+/** Titles ticked to look for their links together; kept while the app is open. */
+let ticked = new Map<string, TitleGroup>();
+
+export default function Requests({ onLinks, onLinksMany }: { onLinks: (target: LinkTarget) => void; onLinksMany: (titles: BatchTitle[]) => void }) {
   const { t } = useTranslation();
   const errorOf = useRequestsError();
   const [me, setMe] = useState<string | null>(null);
@@ -134,6 +140,12 @@ export default function Requests() {
   const [error, setError] = useState<string | null>(null);
   /** The title opened: "movie:78". */
   const [openKey, setOpenKey] = useState<string | null>(null);
+  const [marked, setMarkedState] = useState(ticked);
+  const mark = (groups: TitleGroup[], on: boolean) => {
+    const next = new Map(ticked);
+    for (const g of groups) on ? next.set(`${g.type}:${g.tmdb_id}`, g) : next.delete(`${g.type}:${g.tmdb_id}`);
+    setMarkedState((ticked = next));
+  };
 
   // the search waits until typing stops
   useEffect(() => {
@@ -181,6 +193,9 @@ export default function Requests() {
   }
 
   const shown = mineOnly ? items.filter((g) => g.requests.some((r) => r.mine)) : items;
+  // nothing to look for while the id is being checked, or once done
+  const searchable = show === "open" || show === "in_progress";
+  const allMarked = shown.length > 0 && shown.every((g) => marked.has(`${g.type}:${g.tmdb_id}`));
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 pt-5 pb-8 sm:px-6">
@@ -257,6 +272,22 @@ export default function Requests() {
 
       {show === "check_id" && <Notice tone="info">{t("requests.checkIdHint")}</Notice>}
 
+      {searchable && shown.length > 0 && (
+        <div className={cx("flex flex-wrap items-center gap-3 text-[13px] text-muted", marked.size > 0 && "sticky top-0 z-10 rounded-2xl border border-line bg-card px-4 py-2.5 shadow-card")}>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" className="h-4 w-4 accent-violet-600" checked={allMarked} onChange={(e) => mark(shown, e.target.checked)} />
+            {t("requests.links.all")}
+          </label>
+          <span className="flex-1" />
+          {marked.size > 0 && (
+            <>
+              <Button variant="ghost" className="h-8 px-3 text-xs" onClick={() => setMarkedState((ticked = new Map()))}>{t("requests.links.none")}</Button>
+              <Button className="h-8 px-3 text-xs" icon={<Link2 size={14} />} onClick={() => onLinksMany([...marked.values()].map(batchOf))}>{t("requests.links.search", { count: marked.size })}</Button>
+            </>
+          )}
+        </div>
+      )}
+
       <div className="rounded-2xl border border-line bg-card shadow-card">
         {shown.length === 0 ? (
           <p className="px-4 py-8 text-center text-sm text-muted">{loading ? "…" : t("requests.empty")}</p>
@@ -272,6 +303,10 @@ export default function Requests() {
                   onToggle={() => setOpenKey((k) => (k === key ? null : key))}
                   onChanged={load}
                   onError={(e) => setError(e)}
+                  onLinks={onLinks}
+                  onLinksMany={onLinksMany}
+                  marked={searchable ? marked.has(key) : null}
+                  onMark={(on) => mark([g], on)}
                 />
               );
             })}
@@ -291,7 +326,7 @@ export default function Requests() {
   );
 }
 
-function TitleRow({ group: g, open, onToggle, onChanged, onError }: { group: TitleGroup; open: boolean; onToggle: () => void; onChanged: () => void; onError: (e: string) => void }) {
+function TitleRow({ group: g, open, onToggle, onChanged, onError, onLinks, onLinksMany, marked, onMark }: { onLinksMany: (titles: BatchTitle[]) => void; marked: boolean | null; onMark: (on: boolean) => void; group: TitleGroup; open: boolean; onToggle: () => void; onChanged: () => void; onError: (e: string) => void; onLinks: (target: LinkTarget) => void }) {
   const { t } = useTranslation();
   const statuses = new Set(g.requests.map((r) => r.status));
   const inProgress = g.requests.filter((r) => r.status === "in_progress").length;
@@ -300,7 +335,13 @@ function TitleRow({ group: g, open, onToggle, onChanged, onError }: { group: Tit
   const others = [...new Set(g.requests.filter((r) => r.status === "in_progress" && !r.mine && r.handled_by).map((r) => r.handled_by!))];
   return (
     <li>
-      <button type="button" onClick={onToggle} aria-expanded={open} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-field/60">
+      <div className="flex items-center hover:bg-field/60">
+      {marked !== null && (
+        <label className="flex cursor-pointer self-stretch pl-4">
+          <input type="checkbox" className="h-4 w-4 self-center accent-violet-600" aria-label={t("requests.links.mark", { name: g.title ?? `TMDB ${g.tmdb_id}` })} checked={marked} onChange={(e) => onMark(e.target.checked)} />
+        </label>
+      )}
+      <button type="button" onClick={onToggle} aria-expanded={open} className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left">
         <Poster src={g.poster} type={g.type} className="h-14 w-10" />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
@@ -328,7 +369,8 @@ function TitleRow({ group: g, open, onToggle, onChanged, onError }: { group: Tit
         </div>
         {open ? <ChevronDown size={16} className="shrink-0 text-muted" /> : <ChevronRight size={16} className="shrink-0 text-muted" />}
       </button>
-      {open && <TitlePanel group={g} onChanged={onChanged} onError={onError} />}
+      </div>
+      {open && <TitlePanel group={g} onChanged={onChanged} onError={onError} onLinks={onLinks} onLinksMany={onLinksMany} />}
     </li>
   );
 }
@@ -336,7 +378,7 @@ function TitleRow({ group: g, open, onToggle, onChanged, onError }: { group: Tit
 /** Requests this worker may change: open, and not «En curso» with someone else. */
 const changeable = (r: RequestItem) => SHOWN.has(r.status) && !(r.status === "in_progress" && !r.mine);
 
-function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChanged: () => void; onError: (e: string) => void }) {
+function TitlePanel({ group, onChanged, onError, onLinks, onLinksMany }: { onLinksMany: (titles: BatchTitle[]) => void; group: TitleGroup; onChanged: () => void; onError: (e: string) => void; onLinks: (target: LinkTarget) => void }) {
   const { t } = useTranslation();
   const errorOf = useRequestsError();
   const [detail, setDetail] = useState<TitleDetail | null>(null);
@@ -419,6 +461,13 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
     }
   }
 
+  /** Everything ticked, together; with nothing ticked, the title with all that is asked of it. */
+  function findLinks() {
+    if (group.type === "movie" || pickedCount === 0) return onLinks({ kind: group.type, tmdbId: group.tmdb_id, asked: true });
+    const episodes = [...selectedEps].map((k) => k.split(":").map(Number) as [number, number]);
+    onLinksMany([{ ...batchOf({ ...group, requests: detail?.requests ?? group.requests }), only: { ids: picked.map((r) => r.id), episodes } }]);
+  }
+
   const info = detail?.info;
   return (
     <div className="flex flex-col gap-4 border-t border-line bg-field/30 px-4 py-4">
@@ -427,6 +476,7 @@ function TitlePanel({ group, onChanged, onError }: { group: TitleGroup; onChange
       <div className="flex flex-wrap items-center gap-3 text-[12px]">
         {commonNote && <span className="text-muted">{commonNote}</span>}
         <span className="flex-1" />
+        <Button variant="secondary" className="h-8 px-3 text-xs" icon={<Link2 size={14} />} onClick={findLinks}>{t("links.tab")}{group.type === "series" && pickedCount > 0 && ` (${pickedCount})`}</Button>
         {closedCount > 0 && (
           <label className="flex items-center gap-2 text-muted">
             <input type="checkbox" className="h-4 w-4 accent-violet-600" checked={showClosed} onChange={(e) => setShowClosed(e.target.checked)} />

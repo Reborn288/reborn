@@ -1240,6 +1240,9 @@ fn the_web_allows_the_same_image_hosts_as_the_desktop_app() {
     let web = headers["content-security-policy"].to_str().unwrap();
     assert!(image_sources(web).contains(&"https://image.tmdb.org"));
     assert_eq!(image_sources(web), image_sources(desktop));
+    for csp in [web, desktop] {
+        assert!(csp.contains("https://nebula.dns.army"));
+    }
 }
 
 /// A link that has to be saved whole first: the page asks, and what it sends
@@ -1295,4 +1298,252 @@ async fn an_approved_download_starts_and_can_be_cancelled() {
     .unwrap();
     assert_eq!(body["error"], "download_cancelled");
     assert!(cancelled);
+}
+
+/// Doubles of the public title and torrent services.
+async fn link_services() -> (
+    reborn_renamer::links::Endpoints,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::{Json, Router, routing::get};
+
+    let pack = "ab".repeat(20);
+    let missing = "cd".repeat(20);
+    let json_route = |value: Value| get(move || async move { Json(value) });
+    let stream = |hash: &str, file: &str, idx: u32| {
+        json!({"name": "Torrentio\n1080p", "infoHash": hash, "fileIdx": idx,
+               "title": format!("Dark S01 Castellano\n{file}\n👤 5 💾 2 GB")})
+    };
+    let app = Router::new()
+        .route(
+            "/cinemeta/catalog/series/top/{search}",
+            json_route(json!({"metas": [{"id": "tt5753856", "name": "Dark", "releaseInfo": "2017"}]})),
+        )
+        .route(
+            "/cinemeta/meta/series/tt5753856.json",
+            json_route(json!({"meta": {"id": "tt5753856", "name": "Dark", "videos": [
+                {"season": 0, "episode": 1, "name": "Extra"},
+                {"season": 1, "episode": 2, "name": "Mentiras", "released": "2017-12-01T00:00:00.000Z"},
+                {"season": 1, "number": 1, "name": "Secretos"},
+            ]}})),
+        )
+        // the real service answers with an unrelated film for this id
+        .route(
+            "/cinemeta/meta/movie/tt5753856.json",
+            json_route(json!({"meta": {"id": "tt5753856", "name": "Otra"}})),
+        )
+        .route(
+            "/torrentio/language=spanish/stream/series/tt5753856:1:1.json",
+            json_route(json!({"streams": [
+                stream(&pack, "Dark.S01E01.mkv", 0), stream(&missing, "Dark.S01E01.x265.mkv", 0),
+            ]})),
+        )
+        .route(
+            "/torrentio/language=spanish/stream/series/tt5753856:1:2.json",
+            json_route(json!({"streams": [stream(&pack, "Dark.S01E02.mkv", 1)]})),
+        )
+        .route("/posters/tt5753856/img", get(|| async { b"GIF89a....".to_vec() }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let endpoints = reborn_renamer::links::Endpoints {
+        cinemeta: format!("{base}/cinemeta"),
+        posters: format!("{base}/posters"),
+        torrentio: format!("{base}/torrentio"),
+        peerflix: format!("{base}/down"),
+        nebula: reborn_renamer::links::nebula::Endpoints {
+            catalog: format!("{base}/down/"),
+            key: format!("{base}/down"),
+            archive: format!("{base}/down"),
+            signer: "0123456789abcdef".into(),
+        },
+    };
+    (endpoints, task)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_web_finds_links_and_sends_them_to_the_upload_list() {
+    use super::upload::WebState;
+    use reborn_renamer::links::LinksState;
+    use reborn_renamer::roots::UploadRoots;
+    use reborn_testkit::alldebrid_mock::MockMagnet;
+
+    let temp = tempfile::tempdir().unwrap();
+    let ad = AllDebridMock::start().await;
+    let nntp = mock_nntp().await;
+    let origin = HttpOrigin::start().await;
+    let file = |n: u32| {
+        let name = format!("Dark.S01E0{n}.mkv");
+        let link = format!("https://alldebrid.com/f/e{n}");
+        let url = origin.add(&name, FileSpec::new(100_000, u64::from(n)));
+        ad.add_link(
+            &link,
+            MockLink {
+                filename: name.clone(),
+                size: 100_000,
+                download_urls: vec![url],
+                delayed_polls: 0,
+                error: None,
+            },
+        );
+        json!({"n": name, "s": 100_000, "l": link})
+    };
+    let magnet = |id, hash: &str, status_code, files| MockMagnet {
+        id,
+        hash: hash.repeat(20),
+        name: "Dark S01".into(),
+        size: 300_000,
+        status_code,
+        files,
+    };
+    ad.add_magnet(magnet(1, "ab", 4, json!([file(1), file(2), file(3)])));
+    ad.add_magnet(magnet(2, "cd", 1, json!([])));
+
+    let (service, _secrets) = service(&temp, &ad, &nntp).await;
+    let (endpoints, services) = link_services().await;
+    let mut state = WebState::new(service, UploadRoots::new(Vec::<std::path::PathBuf>::new()));
+    state.links = LinksState::new(endpoints);
+    let auth = AuthState::new(None, false, false, [HOST.to_owned()]).unwrap();
+    let mut client = Client::new(super::app_with(Arc::new(state), auth));
+    let search = json!({"query": "dark", "kind": "series"});
+    let (status, _) = client.command("lk_search", search.clone()).await;
+    assert_ne!(status, StatusCode::OK, "only for a signed-in session");
+    client.bootstrap().await;
+
+    let (status, titles) = client.command("lk_search", search).await;
+    assert_eq!(status, StatusCode::OK, "{titles}");
+    assert_eq!(titles[0]["id"], "tt5753856");
+    let address = json!({"query": "https://www.imdb.com/title/tt5753856/", "kind": "movie"});
+    let (_, by_id) = client.command("lk_search", address).await;
+    assert_eq!(by_id[0]["name"], "Dark");
+    assert_eq!(by_id[0]["kind"], "series");
+    let id = json!({"id": "tt5753856", "kind": "series"});
+    let (status, sheet) = client.command("lk_title", id).await;
+    assert_eq!(status, StatusCode::OK, "{sheet}");
+    assert_eq!(sheet["seasons"][0]["season"], 1);
+    assert_eq!(sheet["seasons"][0]["episodes"][1]["date"], "2017-12-01");
+    assert_eq!(sheet["seasons"][1]["season"], 0, "specials last");
+    let (_, poster) = client
+        .command("lk_poster", json!({"id": "tt5753856"}))
+        .await;
+    assert!(poster.as_str().unwrap().starts_with("data:image/gif"));
+
+    let mut ids = Vec::new();
+    for episode in [1, 2] {
+        let query = json!({"query": {
+            "id": "tt5753856", "kind": "series", "season": 1, "episode": episode,
+            // TMDB begins its second season with the second episode
+            "tmdb": [[episode, 1]],
+            "providers": ["torrentio", "peerflix", "addons"],
+        }});
+        let (status, found) = client.command("lk_versions", query).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["failed"], json!(["Peerflix"]));
+        assert!(!found.to_string().contains("abab"), "no hashes: {found}");
+        ids.extend(found["versions"].as_array().unwrap().iter().map(|v| {
+            assert_eq!(v["audio"], json!(["cast"]));
+            v["id"].as_u64().unwrap()
+        }));
+    }
+    assert_eq!(ids.len(), 3);
+    let (status, ready) = client.command("lk_check", json!({"ids": ids})).await;
+    assert_eq!(status, StatusCode::OK, "{ready}");
+    let ready: Vec<u64> = ids
+        .iter()
+        .copied()
+        .filter(|id| ready[id.to_string()] == true)
+        .collect();
+    assert_eq!(ready.len(), 2);
+    let mut removed = ad.state.deleted_magnets.lock().unwrap().clone();
+    removed.sort_unstable();
+    assert_eq!(removed, [1, 2], "nothing stays in the account");
+
+    // both episodes come from one pack; its third one is not touched
+    let send = json!({"ids": ready, "kind": "series", "tmdbId": 70523});
+    let (status, report) = client.command("lk_send", send).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["added"], 2, "{report}");
+    assert_eq!(report["failed"], json!([]));
+    assert_eq!(ad.unlock_count("https://alldebrid.com/f/e3"), 0);
+    let (_, list) = client.command("mr_state", json!({"scope": "upload"})).await;
+    let mut names: Vec<_> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["original"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Dark.S01E01.mkv", "Dark.S01E02.mkv"]);
+    assert_eq!(report["unsure"], 0);
+    for item in list["items"].as_array().unwrap() {
+        let season = if item["original"] == "Dark.S01E02.mkv" {
+            2
+        } else {
+            1
+        };
+        assert_eq!(item["season"], season, "{item}");
+        assert_eq!(item["episodes"], json!([1]), "{item}");
+    }
+
+    // an address to play it elsewhere, and the magnet of each version
+    let (status, direct) = client.command("lk_direct", json!({"id": ready[0]})).await;
+    assert_eq!(status, StatusCode::OK, "{direct}");
+    assert_eq!(direct["name"], "Dark.S01E01.mkv");
+    assert_eq!(direct["size"], 100_000);
+    assert!(
+        direct["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://127.0.0.1")
+    );
+    let missing = ids.iter().find(|id| !ready.contains(id)).unwrap();
+    let (_, body) = client.command("lk_direct", json!({"id": missing})).await;
+    assert_eq!(body["error"], "links_not_cached");
+    let (_, magnets) = client.command("lk_magnets", json!({"ids": ready})).await;
+    let magnet = magnets[ready[0].to_string()].as_str().unwrap();
+    assert_eq!(
+        magnet,
+        format!("magnet:?xt=urn:btih:{}&dn=Dark.S01E01.mkv", "ab".repeat(20))
+    );
+
+    // without its catalog Nebula says so, and only 1fichier is taken from it
+    let query = json!({"query": {"id": "tt5753856", "kind": "series", "season": 1, "episode": 1,
+        "tmdb_id": 70523, "tmdb": [[1, 1]], "providers": ["nebula"]}});
+    let (_, found) = client.command("lk_versions", query).await;
+    assert_eq!(found, json!({"versions": [], "failed": ["Nebula"]}));
+    let (_, status) = client.command("lk_nebula", json!({})).await;
+    assert_eq!(status["ready"], false);
+    let other = json!({"reference": "abcd", "url": "https://example.com/?abc"});
+    let (_, body) = client.command("lk_nebula_resolved", other).await;
+    assert_eq!(body["error"], "links_nebula_answer");
+
+    let (_, body) = client
+        .command("lk_send", json!({"ids": [999], "kind": "movie"}))
+        .await;
+    assert_eq!(body["error"], "links_version_gone");
+    // with everything down, each source is named and nothing breaks; the ones
+    // that go on failing are left alone
+    services.abort();
+    let _ = services.await;
+    let mut last = Value::Null;
+    for _ in 0..4 {
+        let query = json!({"query": {"id": "tt5753856", "kind": "series", "season": 1, "episode": 1,
+            "tmdb_id": 70523, "tmdb": [[1, 1]],
+            "providers": ["torrentio", "peerflix", "addons", "nebula"]}});
+        let (status, found) = client.command("lk_versions", query).await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        assert_eq!(found["versions"], json!([]));
+        last = found["failed"].clone();
+    }
+    assert_eq!(
+        last,
+        json!(["Torrentio:resting", "Peerflix:resting", "Nebula"])
+    );
+    let search = json!({"query": "dark", "kind": "series"});
+    let (_, body) = client.command("lk_search", search).await;
+    assert_eq!(body["error"], "links_titles_down");
+    let (status, _) = client.command("overview", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "the rest of Reborn does not notice");
 }

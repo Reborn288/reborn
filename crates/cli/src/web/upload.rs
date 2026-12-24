@@ -7,6 +7,7 @@
 use super::{ApiError, call};
 use reborn_renamer::RenamerState;
 use reborn_renamer::addons::{self, AddonState};
+use reborn_renamer::links::{self, LinksState};
 use reborn_renamer::preview::{self, PreviewStreams};
 use reborn_renamer::providers::{Candidate, MediaKind};
 use reborn_renamer::roots::UploadRoots;
@@ -34,6 +35,8 @@ pub struct WebState {
     pub previews: Arc<PreviewStreams>,
     /// «Addons»: one connected addon, shared by every open page.
     pub addons: AddonState,
+    /// «Buscar enlaces».
+    pub links: LinksState,
 }
 
 impl WebState {
@@ -49,6 +52,7 @@ impl WebState {
             download: DirectDownload::default(),
             previews: Arc::default(),
             addons: AddonState::new(SavedAddons::with_private_file()),
+            links: LinksState::default(),
         }
     }
 }
@@ -64,6 +68,41 @@ fn upload_scope(scope: Option<String>) -> Result<Option<String>, String> {
 
 #[derive(Deserialize)]
 struct Empty {}
+#[derive(Deserialize)]
+struct LinkSearch {
+    query: String,
+    kind: AddonKind,
+}
+#[derive(Deserialize)]
+struct LinkTitle {
+    id: String,
+    kind: AddonKind,
+}
+#[derive(Deserialize)]
+struct LinkVersions {
+    query: links::VersionsQuery,
+}
+#[derive(Deserialize)]
+struct LinkIds {
+    ids: Vec<u32>,
+}
+#[derive(Deserialize)]
+struct LinkResolved {
+    reference: String,
+    url: String,
+    previous: Option<String>,
+}
+#[derive(Deserialize)]
+struct LinkId {
+    id: u32,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkSend {
+    ids: Vec<u32>,
+    kind: AddonKind,
+    tmdb_id: Option<u64>,
+}
 #[derive(Deserialize)]
 struct Scope {
     scope: Option<String>,
@@ -446,6 +485,46 @@ pub async fn command(st: &WebState, command: &str, args: Value) -> Option<Result
         "up_add_browser" => {
             call::<BrowserFiles, _, _, _>(args, |a| {
                 upload::add_browser(app, r, a.files, a.mode, a.password)
+            })
+            .await
+        }
+        "lk_search" => {
+            call::<LinkSearch, _, _, _>(args, |a| links::search(app, r, &st.links, a.query, a.kind))
+                .await
+        }
+        "lk_title" => {
+            call::<LinkTitle, _, _, _>(args, |a| links::title(app, &st.links, a.id, a.kind)).await
+        }
+        "lk_poster" => call::<Id, _, _, _>(args, |a| links::poster(app, &st.links, a.id)).await,
+        "lk_versions" => {
+            call::<LinkVersions, _, _, _>(args, |a| {
+                links::versions(app, &st.addons, &st.links, a.query)
+            })
+            .await
+        }
+        "lk_check" => call::<LinkIds, _, _, _>(args, |a| links::check(app, &st.links, a.ids)).await,
+        "lk_send" => {
+            call::<LinkSend, _, _, _>(args, |a| {
+                links::send(app, r, &st.links, a.ids, a.kind, a.tmdb_id)
+            })
+            .await
+        }
+        "lk_direct" => call::<LinkId, _, _, _>(args, |a| links::direct(app, &st.links, a.id)).await,
+        "lk_magnets" => {
+            call::<LinkIds, _, _, _>(args, |a| async { links::magnets(&st.links, a.ids) }).await
+        }
+        "lk_nebula" => {
+            call::<Empty, _, _, _>(args, |_| async {
+                Ok::<_, String>(links::nebula_status(app, &st.links))
+            })
+            .await
+        }
+        "lk_nebula_update" => {
+            call::<Empty, _, _, _>(args, |_| links::nebula_update(app, &st.links)).await
+        }
+        "lk_nebula_resolved" => {
+            call::<LinkResolved, _, _, _>(args, |a| async move {
+                links::nebula_resolved(&st.links, a.reference, &a.url, a.previous)
             })
             .await
         }

@@ -21,6 +21,20 @@ const MISSING: &str = "addon_store_missing";
 pub struct SavedAddon {
     pub id: String,
     pub name: String,
+    /// The service of «Buscar enlaces» it belongs to, by its address: names
+    /// are free and may be alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+}
+
+fn service_of(manifest: &Secret) -> Option<String> {
+    let url = url::Url::parse(manifest.expose()).ok()?;
+    let service = match url.host_str()? {
+        "pelis-addon.com" => "pelis",
+        "addon.peerflix.mov" => "peerflix",
+        _ => return None,
+    };
+    Some(service.to_owned())
 }
 
 #[derive(Default)]
@@ -156,6 +170,7 @@ impl Registry<'_> {
         let item = SavedAddon {
             id: self.id(manifest),
             name: name.to_owned(),
+            service: service_of(manifest),
         };
         let key = secret_key(&item.id);
         let existing = items.iter().any(|entry| entry.id == item.id);
@@ -254,6 +269,28 @@ mod tests {
         assert_eq!(primary.load().unwrap(), [saved_b, saved_a.clone()]);
         assert_ne!(saved_a.id, unrelated.id);
         assert_eq!(secondary.url(&saved_a.id), Err(MISSING.into()));
+    }
+
+    #[test]
+    fn the_service_goes_by_the_address_and_not_by_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = MemorySecretStore::default();
+        // one saved by an older version has no service
+        let old = r#"[{"id": "1", "name": "Demo"}]"#;
+        std::fs::write(dir.path().join("saved-addons.json"), old).unwrap();
+        let registry = Registry {
+            dir: dir.path(),
+            secrets: &secrets,
+        };
+        assert_eq!(registry.load().unwrap()[0].service, None);
+        let save = |url: &str, name| {
+            let saved = registry.save(&Secret::new(url), name).unwrap();
+            saved.service
+        };
+        let pelis = save("https://pelis-addon.com/abcdefgh/manifest.json", "Demo");
+        assert_eq!(pelis.as_deref(), Some("pelis"));
+        let other = save("https://addon.example/manifest.json", "Mis Pelis");
+        assert_eq!(other, None);
     }
 
     fn without_keyring() -> LayeredStore {

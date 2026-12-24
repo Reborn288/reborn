@@ -77,12 +77,20 @@ export function installMocks() {
   const mrUpload = renamerMock(true);
   const uploadsMock = uploadMock(mrUpload, () => joined, q.get("upload"));
   const t0 = Date.now();
+  // Nebula is asked by the page itself: `?nebula=banned` for its refusal
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    if (!String(input).startsWith("https://nebula.dns.army/")) return realFetch(input, init);
+    return q.get("nebula") === "banned"
+      ? new Response(JSON.stringify({ status: "banned" }), { status: 403 })
+      : new Response(JSON.stringify({ url: "https://1fichier.com/?mock123", previous_url: null }), { status: 200 });
+  };
   mockIPC((cmd, args) => {
     if (cmd.startsWith("mr_") || cmd === "plugin:dialog|open") {
       const a = (args ?? {}) as Record<string, unknown>;
       return (a.scope === "upload" ? mrUpload : mr)(cmd, a);
     }
-    if (cmd.startsWith("up_") || cmd === "browser_status") return uploadsMock(cmd, (args ?? {}) as Record<string, unknown>);
+    if (cmd.startsWith("up_") || cmd.startsWith("lk_") || cmd === "browser_status") return uploadsMock(cmd, (args ?? {}) as Record<string, unknown>);
     if (cmd === "fs_browse") return fsMock((args ?? {}) as Record<string, unknown>);
     if (cmd.startsWith("tg_")) return telegramMock(cmd, (args ?? {}) as Record<string, unknown>);
     if (cmd.startsWith("catalog_")) return catalogMock(cmd, (args ?? {}) as Record<string, unknown>, () => joined, q.get("catalog"));
@@ -433,6 +441,38 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
   return (cmd: string, a: Record<string, unknown>) => {
     switch (cmd) {
       case "up_set_languages": return mr(cmd, a);
+      case "lk_search": return a.kind === "series"
+        ? [{ id: "tt5753856", kind: "series", name: "Dark", year: "2017–2020", poster: null }]
+        : [{ id: "tt0068646", kind: "movie", name: "El padrino", year: "1972", poster: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='3'%3E%3Crect width='2' height='3' fill='%23753'/%3E%3C/svg%3E" }];
+      case "lk_title": {
+        const tmdb = Number(String(a.id).replace("tmdb:", "")) || 0;
+        const known = requestsState.items.find((r) => r.tmdb_id === tmdb);
+        if (tmdb === 603) throw "links_no_details";
+        return a.kind === "series"
+          ? { id: "tt5753856", kind: "series", name: known?.title ?? "Dark", year: "2017–2020", tmdb_id: tmdb || 70523, overview: "Serie de prueba.", poster: null, seasons: [1, 2, 3].map((season) => ({ season, episodes: [1, 2, 3, 4, 5, 51, 52, 53, 57, 58].map((episode) => ({ episode, name: `Capítulo ${episode}`, date: episode === 58 ? "2999-01-01" : "2017-12-01", tmdb: [[season, episode]], in_reborn: season === 1 && episode < 4 })) })), renumbered: false }
+          : { id: "tt0068646", kind: "movie", name: known?.title ?? "El padrino", year: "1972", tmdb_id: tmdb || 238, overview: "Película de prueba.", poster: null, seasons: [], renumbered: false };
+      }
+      case "lk_poster": return null;
+      case "lk_versions": {
+        // every search gives new numbers; the 1080p one is never on AllDebrid
+        const n = (mockLinkId += 10);
+        const { episode } = a.query as { episode: number | null };
+        return later({
+          failed: [],
+          versions: episode === 3 ? [] : [
+            { id: n + 1, found_in: ["Torrentio"], release: "Prueba 2160p HDR Castellano", file: null, quality: "2160p HDR", resolution: 2160, audio: ["cast", "eng"], size: 21474836480, seeders: 12, torrent: true, cached: null, nebula: null, details: null, declared: false, warnings: [] },
+            { id: n + 2, found_in: ["Peerflix"], release: "Prueba 1080p", file: null, quality: "1080p", resolution: 1080, audio: ["esp"], size: 4294967296, seeders: 3, torrent: true, cached: null, nebula: null, details: null, declared: false, warnings: [] },
+            { id: n + 3, found_in: ["PeLis"], release: "Prueba 720p", file: null, quality: "720p", resolution: 720, audio: [], size: null, seeders: 0, torrent: false, cached: true, nebula: null, details: null, declared: false, warnings: [] },
+            { id: n + 4, found_in: ["Nebula"], release: "Prueba.1080p.Nebula.mkv", file: null, quality: "1080p", resolution: 1080, audio: ["cast"], size: 104857600, seeders: 0, torrent: false, cached: true, nebula: `mock${n}`, details: "Prueba (1999) · 1 h 40 min · audio spa", declared: true, warnings: [] },
+          ].filter((v) => (a.query as { providers: string[] }).providers.includes("nebula") || !v.nebula).filter((v) => v.found_in[0] !== "PeLis" || savedAddons.length > 0),
+        }, 150);
+      }
+      case "lk_check": return later(Object.fromEntries((a.ids as number[]).map((id) => [id, id % 10 !== 2])), 300);
+      case "lk_send": return { sent: a.ids, failed: [], added: (a.ids as number[]).length, identified: (a.ids as number[]).length, unsure: 0, skipped: [] };
+      case "lk_direct": return later({ url: `https://example.com/video-${a.id}.mkv`, name: `Prueba ${a.id}.mkv`, size: 4294967296 }, 200);
+      case "lk_magnets": return Object.fromEntries((a.ids as number[]).filter((id) => id % 10 < 3).map((id) => [id, `magnet:?xt=urn:btih:${String(id).padStart(40, "0")}`]));
+      case "lk_nebula": case "lk_nebula_update": return { ready: true, updating: false, links: 128060, updated: Math.floor(Date.now() / 1000) - 3600 };
+      case "lk_nebula_resolved": return null;
       case "up_addon_list": return structuredClone(savedAddons);
       case "up_addon_connect": {
         addonConnected = false;
@@ -444,7 +484,7 @@ function uploadMock(mr: (cmd: string, a: Record<string, unknown>) => unknown, jo
         const addon = connectAddon();
         return crypto.subtle.digest("SHA-256", new TextEncoder().encode(url)).then((digest) => {
           const id = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-          const saved = { id, name: addon.name };
+          const saved = { id, name: url.startsWith("https://pelis-addon.com/") ? "PeLis" : url.includes("peerflix") ? "Peerflix" : addon.name, ...(url.startsWith("https://pelis-addon.com/") ? { service: "pelis" as const } : url.startsWith("https://addon.peerflix.mov/") ? { service: "peerflix" as const } : {}) };
           if (!savedAddons.some((item) => item.id === id)) savedAddons.unshift(saved);
           localStorage.setItem(savedAddonKey, JSON.stringify(savedAddons));
           return { addon, saved };
@@ -739,6 +779,9 @@ function telegramMock(cmd: string, a: Record<string, unknown>) {
 }
 
 /** «Peticiones»: a few requests; `?requests=unauthorized` acts as an unknown worker. */
+let mockLinkId = 0;
+const later = <T,>(v: T, ms: number) => new Promise<T>((ok) => setTimeout(() => ok(v), ms));
+
 function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boolean, scenario: string | null) {
   const st = requestsState;
   if (!joined()) throw "requests_not_joined";
@@ -768,6 +811,9 @@ function requestsMock(cmd: string, a: Record<string, unknown>, joined: () => boo
       const items = [...groups.values()]
         .map((rs) => ({ type: rs[0]!.type, tmdb_id: rs[0]!.tmdb_id, title: rs[0]!.title, year: rs[0]!.year, poster: null, votes: rs.reduce((n, r) => n + r.votes, 0), requests: rs.sort((x, y) => (x.season ?? -1) - (y.season ?? -1) || (x.episode ?? -1) - (y.episode ?? -1)) }))
         .sort((x, y) => y.votes - x.votes);
+      // ?many=130 fills the list, to see its pages
+      const more = q.status === "open" && !q.q && !q.kind ? Number(new URLSearchParams(location.search).get("many")) || 0 : 0;
+      for (let n = 1; n <= more; n++) items.push({ ...items[0]!, tmdb_id: 900000 + n, title: `Título ${n}`, votes: 0, requests: items[0]!.requests.map((r) => ({ ...r, id: 900000 + n, tmdb_id: 900000 + n, title: `Título ${n}` })) });
       return structuredClone({ total: items.length, items: items.slice(q.offset ?? 0, (q.offset ?? 0) + 40) });
     }
     case "rq_title": {

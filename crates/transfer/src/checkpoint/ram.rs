@@ -1,4 +1,4 @@
-//! The checkpoint database, kept in RAM with a copy on disk (D48).
+//! The checkpoint database, kept in RAM with a copy on disk (D49).
 //!
 //! On a slow or shared disk, writing the progress of each article could stop
 //! an upload for seconds. The worker therefore reads and writes a SQLite
@@ -353,7 +353,7 @@ impl DiskCopy {
                     set_aside(&self.path);
                     empty()
                 }
-                // Healthy but not ours alone: a version from before D48, which
+                // Healthy but not ours alone: a version from before D49, which
                 // knows no lock, is open on it. Share the file as it does.
                 Err(e) => {
                     tracing::warn!(error = %e, "checkpoints stay on disk");
@@ -483,7 +483,7 @@ fn read_copy(path: &Path) -> Result<Connection, StoreError> {
     prepare(mem)
 }
 
-/// Versions before D48 work on the file with a WAL next to it. It must be
+/// Versions before D49 work on the file with a WAL next to it. It must be
 /// gone before the file is replaced, or SQLite would apply it to the new one.
 /// Fails while such a version has the file open.
 fn end_wal(disk: &Connection) -> Result<(), StoreError> {

@@ -68,6 +68,9 @@ pub struct AdState {
     pub magnet_error: Mutex<Option<String>>,
     /// The account is a free one: `user` says so.
     pub not_premium: AtomicBool,
+    /// Ids of the magnets already in the account's list (`magnet/status`
+    /// without an id).
+    pub account_magnets: Mutex<Vec<u64>>,
     /// Ids passed to `magnet/delete`.
     pub deleted_magnets: Mutex<Vec<u64>>,
 }
@@ -452,6 +455,15 @@ async fn magnet_status(
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     let map = st.magnets.lock().unwrap();
+    if id == 0 {
+        let listed = st.account_magnets.lock().unwrap();
+        let all: Vec<Value> = map
+            .values()
+            .filter(|m| listed.contains(&m.id))
+            .map(|m| json!({"id": m.id, "hash": m.hash, "filename": m.name, "statusCode": m.status_code}))
+            .collect();
+        return ok(json!({"magnets": all}));
+    }
     match map.values().find(|m| m.id == id) {
         Some(m) => {
             let status = match m.status_code {

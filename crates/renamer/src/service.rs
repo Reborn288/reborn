@@ -266,6 +266,49 @@ impl RenamerState {
         self.snapshot_of(scope.as_deref()).await
     }
 
+    /// Titles by name, on TMDB. Empty without its key or an answer.
+    pub(crate) async fn search_titles(&self, query: &str, kind: MediaKind) -> Vec<Candidate> {
+        if !self.keys_view().tmdb {
+            return Vec::new();
+        }
+        let Ok(client) = self.client().await else {
+            return Vec::new();
+        };
+        let found = match kind {
+            MediaKind::Movie => client.search_movie(query, 0, "", "").await,
+            MediaKind::Tv => client.search_tv(query, 0, "").await,
+        };
+        let mut found = found.unwrap_or_default();
+        found.retain(|c| c.tmdb_id.parse::<u64>().is_ok_and(|id| id > 0));
+        found
+    }
+
+    /// Identifies items of «Subir» as the TMDB title they were searched for.
+    /// Returns how many are; the rest are left as they were.
+    pub(crate) async fn identify_as(&self, ids: &[u32], kind: MediaKind, tmdb: u64) -> usize {
+        let scope = || Some("upload".to_owned());
+        let wanted = tmdb.to_string();
+        let Some(first) = ids.first() else {
+            return 0;
+        };
+        let query = format!("tmdb:{tmdb}");
+        let Ok(state) = self.search(*first, kind, query, None, scope()).await else {
+            return 0;
+        };
+        let candidate = state
+            .items
+            .into_iter()
+            .find(|i| i.id == *first)
+            .and_then(|i| i.candidates.into_iter().find(|c| c.tmdb_id == wanted));
+        let Some(candidate) = candidate else {
+            return 0;
+        };
+        match self.choose(ids.to_vec(), candidate, scope()).await {
+            Ok(_) => ids.len(),
+            Err(_) => 0,
+        }
+    }
+
     pub async fn set_episode(
         &self,
         id: u32,

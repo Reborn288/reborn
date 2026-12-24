@@ -14,6 +14,7 @@ mod direct_link_secret;
 pub mod hoster_ban;
 pub mod local_remote;
 pub mod local_upload;
+pub mod magnet_cache;
 mod nzb_repair;
 pub mod nzb_source;
 pub mod power;

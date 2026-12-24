@@ -1,6 +1,6 @@
 // The left menu: the pages, the update button, the settings and who you are.
 // On a narrow window only the icons show.
-import { Gauge, LayoutGrid, House, LogOut, MessageSquare, Settings2, Upload as UploadIcon } from "lucide-react";
+import { Gauge, LayoutGrid, House, Link2, LogOut, MessageSquare, Settings2, Upload as UploadIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import logo from "../assets/logo.png";
@@ -8,7 +8,7 @@ import type { Overview } from "../lib/ipc";
 import { SPEED_LABEL, setSpeedUnit, useSpeedUnit, type SpeedUnit } from "../lib/units";
 import UpdateButton from "./UpdateButton";
 
-export type Page = "collaborate" | "upload" | "catalog" | "requests" | "renamer" | "settings";
+export type Page = "collaborate" | "upload" | "links" | "catalog" | "requests" | "renamer" | "settings";
 
 export default function Sidebar({ page, onPage, ov, nick, onRecheck, onLogout }: {
   page: Page;
@@ -47,6 +47,7 @@ export default function Sidebar({ page, onPage, ov, nick, onRecheck, onLogout }:
         {item("upload", <UploadIcon size={18} />, t("renamer.tabs.upload"), page === "upload" || page === "renamer")}
         {item("catalog", <LayoutGrid size={18} />, t("renamer.tabs.catalog"))}
         {item("requests", <MessageSquare size={18} />, t("renamer.tabs.requests"))}
+        {item("links", <Link2 size={18} />, t("links.tab"))}
       </nav>
       <div className="mt-auto space-y-1.5">
         <div className="flex justify-center md:justify-start md:px-2 max-md:[&_button]:gap-1 max-md:[&_button]:px-1 max-md:[&_button]:text-[10px] max-md:[&_svg]:hidden">
