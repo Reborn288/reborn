@@ -276,6 +276,17 @@ pub async fn add_link(
     added.report(st).await
 }
 
+/// Adds the files of a listing already made («Buscar enlaces»).
+pub async fn add_prepared(
+    st: &RenamerState,
+    listing: RemoteListing,
+    mode: ScanMode,
+) -> Res<AddReport> {
+    let mut added = Added::default();
+    add_listing(st, listing, mode, &mut added).await?;
+    added.report(st).await
+}
+
 /// Adds the Stremio source via the direct HTTPS file probe and upload session.
 pub async fn add_addon_stream(
     app: &LocalService,

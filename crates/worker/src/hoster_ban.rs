@@ -290,6 +290,10 @@ mod tests {
         *ad.state.magnet_error.lock().unwrap() = Some("MAINTENANCE".into());
         assert_eq!(ban.check("ad1", &c, ACCOUNT_CHECK_MAGNET).await, None);
         assert!(!ban.is_banned("ad1"));
+        // the account's magnet list is full: it works again once emptied
+        *ad.state.magnet_error.lock().unwrap() = Some("MAGNET_TOO_MANY".into());
+        assert_eq!(ban.check("ad1", &c, ACCOUNT_CHECK_MAGNET).await, None);
+        assert!(!ban.is_banned("ad1"));
         // a code this client does not know is the account's
         *ad.state.magnet_error.lock().unwrap() = Some("MAGNET_SOMETHING_NEW".into());
         let reason = ban.check("ad1", &c, ACCOUNT_CHECK_MAGNET).await.unwrap();

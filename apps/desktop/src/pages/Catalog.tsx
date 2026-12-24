@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronLeft, ChevronRight, Download, Film, Loader2, Play, RotateCcw, Search, SlidersHorizontal, Tv } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Download, Film, Link2, Loader2, Play, RotateCcw, Search, SlidersHorizontal, Tv } from "lucide-react";
 import { Button, Input, Notice } from "../components/ui";
 import {
   catalog,
@@ -12,6 +12,9 @@ import {
   type CatalogTitle,
   type Overview,
 } from "../lib/ipc";
+import type { LinkTarget } from "./Links";
+import type { BatchTitle } from "../lib/linkGoals";
+import { batchOfCatalog } from "./LinksBatch";
 import { errorText, useProblem } from "./MediaRenamer";
 import { VersionDetails } from "./UploadCatalog";
 
@@ -37,6 +40,8 @@ const EMPTY: Filters = {
 
 // Kept between tab changes (the page unmounts when another tab is shown).
 let saved: { filters: Filters; page: number } = { filters: EMPTY, page: 0 };
+/** Titles ticked to look for their links together, from any page of results. */
+let ticked = new Map<string, BatchTitle>();
 
 function num(text: string, scale = 1): number | null {
   const n = Number(text.replace(",", "."));
@@ -76,8 +81,14 @@ function poster(path: string | null): string | null {
 type Status = { kind: "loading" } | { kind: "ready"; data: CatalogBrowseResponse; req: CatalogBrowseRequest } | { kind: "unsupported" } | { kind: "error"; error: string };
 type VersionAction = { kind: "play" | "download"; token: string };
 
-export default function Catalog({ ov }: { ov: Overview }) {
+export default function Catalog({ ov, onLinks, onLinksMany }: { ov: Overview; onLinks: (target: LinkTarget) => void; onLinksMany: (titles: BatchTitle[]) => void }) {
   const { t } = useTranslation();
+  const [marked, setMarkedState] = useState(ticked);
+  function mark(titles: BatchTitle[], on: boolean) {
+    const next = new Map(ticked);
+    for (const b of titles) on ? next.set(b.key, b) : next.delete(b.key);
+    setMarkedState((ticked = next));
+  }
   const [filters, setFilters] = useState<Filters>(saved.filters);
   const [page, setPage] = useState(saved.page);
   const [showFilters, setShowFilters] = useState(activeCount(saved.filters) > 0);
@@ -239,9 +250,18 @@ export default function Catalog({ ov }: { ov: Overview }) {
           ) : (
             <>
               <Pager page={page} pages={pages} total={data.total} loading={loading} onPage={setPage} />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="ghost" className="h-8 px-3 text-xs" onClick={() => mark(data.titles.flatMap((x) => batchOfCatalog(x) ?? []), true)}>{t("catalog.links.all")}</Button>
+                {marked.size > 0 && (
+                  <>
+                    <Button variant="ghost" className="h-8 px-3 text-xs" onClick={() => setMarkedState((ticked = new Map()))}>{t("requests.links.none")}</Button>
+                    <Button className="h-8 px-3 text-xs" icon={<Link2 size={14} />} onClick={() => onLinksMany([...marked.values()])}>{t("catalog.links.search", { count: marked.size })}</Button>
+                  </>
+                )}
+              </div>
               <ul className={`flex flex-col gap-2 transition-opacity ${loading ? "opacity-60" : ""}`}>
                 {data.titles.map((title) => (
-                  <TitleCard key={`${title.kind}:${title.tmdb_id ?? ""}:${title.tvdb_id ?? ""}`} title={title} filters={req} action={action} onPlay={play} onDownload={downloadNzb} />
+                  <TitleCard key={`${title.kind}:${title.tmdb_id ?? ""}:${title.tvdb_id ?? ""}`} title={title} filters={req} action={action} onPlay={play} onDownload={downloadNzb} marked={marked} onMark={mark} onLinks={onLinks} />
                 ))}
               </ul>
               <Pager page={page} pages={pages} total={data.total} loading={loading} onPage={(p) => { setPage(p); topRef.current?.scrollIntoView(); }} />
@@ -431,7 +451,8 @@ type SeasonLoad = { versions: CatalogBrowseVersion[]; hasMore: boolean; status: 
  * coordinator for that season's versions (the title's list comes newest
  * first, mixing seasons), shown by episode.
  */
-function SeasonBlock({ title, season, known, filters, render }: {
+function SeasonBlock({ title, season, known, filters, render, onLinks }: {
+  onLinks: ((season: number) => void) | null;
   title: CatalogTitle;
   season: number | null;
   known: CatalogBrowseVersion[];
@@ -466,7 +487,8 @@ function SeasonBlock({ title, season, known, filters, render }: {
   const name = season === null ? t("catalog.noSeason") : season === 0 ? t("catalog.specials") : t("catalog.season", { n: season });
   return (
     <li className="border-t border-line first:border-t-0">
-      <button type="button" className="flex w-full items-center gap-2 py-2 text-left text-ink" onClick={toggle} aria-expanded={open}>
+      <div className="flex items-center gap-2">
+      <button type="button" className="flex min-w-0 flex-1 items-center gap-2 py-2 text-left text-ink" onClick={toggle} aria-expanded={open}>
         {open ? <ChevronDown size={14} className="text-muted" /> : <ChevronRight size={14} className="text-muted" />}
         <span className="font-medium">{name}</span>
         <span className="text-muted">
@@ -474,6 +496,8 @@ function SeasonBlock({ title, season, known, filters, render }: {
         </span>
         {load?.status === "loading" && <Loader2 size={13} className="animate-spin text-muted" />}
       </button>
+      {onLinks && season !== null && <Button variant="ghost" className="h-7 px-2 text-xs" icon={<Link2 size={13} />} aria-label={`${t("links.tab")}: ${name}`} onClick={() => onLinks(season)}>{t("links.tab")}</Button>}
+      </div>
       {open && (
         <div className="pb-2 pl-5">
           <ul>{versions.map(render)}</ul>
@@ -489,7 +513,10 @@ function SeasonBlock({ title, season, known, filters, render }: {
   );
 }
 
-function TitleCard({ title, filters, action, onPlay, onDownload }: {
+function TitleCard({ title, filters, action, onPlay, onDownload, marked, onMark, onLinks }: {
+  marked: Map<string, BatchTitle>;
+  onMark: (titles: BatchTitle[], on: boolean) => void;
+  onLinks: (target: LinkTarget) => void;
   title: CatalogTitle;
   filters: CatalogBrowseRequest;
   action: VersionAction | null;
@@ -505,6 +532,7 @@ function TitleCard({ title, filters, action, onPlay, onDownload }: {
   const versions = [...title.versions, ...extra];
   const hasMore = versions.length < title.version_count;
   const [failed, setFailed] = useState<string | null>(null);
+  const batch = batchOfCatalog(title);
   const src = poster(title.poster_path);
   const img = src !== failed ? src : null;
   const qualities = [...new Set(title.versions.map((v) => [v.resolution, v.hdr].filter(Boolean).join(" ")).filter(Boolean))].slice(0, 4);
@@ -542,7 +570,10 @@ function TitleCard({ title, filters, action, onPlay, onDownload }: {
 
   return (
     <li className="rounded-2xl border border-line bg-card">
-      <button type="button" className="flex w-full items-start gap-3 p-3 text-left" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+      <div className="flex items-start">
+      {/* a title without TMDB number cannot be looked for */}
+      <label className="flex self-stretch py-3 pl-3"><input type="checkbox" className="mt-1 h-4 w-4 accent-violet-600" disabled={!batch} checked={!!batch && marked.has(batch.key)} aria-label={t("requests.links.mark", { name: title.title ?? t("catalog.untitled") })} onChange={(e) => batch && onMark([batch], e.target.checked)} /></label>
+      <button type="button" className="flex min-w-0 flex-1 items-start gap-3 p-3 text-left" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         {img
           ? <img src={img} alt="" onError={() => setFailed(img)} referrerPolicy="no-referrer" loading="lazy" className="h-[72px] w-12 shrink-0 rounded-md bg-field object-cover" />
           : <span className="flex h-[72px] w-12 shrink-0 items-center justify-center rounded-md bg-field text-muted">{title.kind === "tv" ? <Tv size={18} /> : <Film size={18} />}</span>}
@@ -570,12 +601,18 @@ function TitleCard({ title, filters, action, onPlay, onDownload }: {
         </span>
         <ChevronRight size={16} className={`mt-1 shrink-0 text-muted transition-transform ${open ? "rotate-90" : ""}`} />
       </button>
+      </div>
       {open && (
         <div className="border-t border-line px-3 pb-3 text-xs text-muted">
+          {batch && (
+            <div className="flex justify-end pt-2">
+              <Button variant="secondary" className="h-8 px-3 text-xs" icon={<Link2 size={14} />} onClick={() => onLinks({ kind: batch.kind, tmdbId: batch.tmdbId! })}>{t("links.tab")}</Button>
+            </div>
+          )}
           {title.kind === "tv" ? (
             <ul>
               {groups.map((g) => (
-                <SeasonBlock key={g ?? "none"} title={title} season={g} known={versions.filter((v) => v.season === g)} filters={filters} render={renderVersion} />
+                <SeasonBlock key={g ?? "none"} title={title} season={g} known={versions.filter((v) => v.season === g)} filters={filters} render={renderVersion} onLinks={batch && ((s) => onLinks({ kind: "series", tmdbId: batch.tmdbId!, season: s }))} />
               ))}
             </ul>
           ) : (

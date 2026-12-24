@@ -12,6 +12,7 @@ import { ScheduleForm, browserZone, scheduleDraft, schedulePolicy, type Schedule
 import { accountsFrom, accountsProblem, profilesFrom, UsenetAccounts, type AccountDraft } from "../components/UsenetAccounts";
 import { draftFrom } from "../components/UsenetForm";
 import AccountChoice from "../components/AccountChoice";
+import { ManifestCard, NebulaCard } from "../components/SourceCards";
 import TurboCard from "../components/TurboCard";
 import { Button, Field, Input, More, Notice, PasswordInput, Section } from "../components/ui";
 import { setTheme, theme, type Theme } from "../lib/theme";
@@ -39,7 +40,7 @@ function accountEdits(accounts: AccountDraft[]) {
 /** Runs `proceed` now, or after the user decides what to do with the changes. */
 export type LeaveGuard = (proceed: () => void) => void;
 
-const SECTIONS = ["accounts", "collaboration", "schedule", "speed", "network", "keys", "general"] as const;
+const SECTIONS = ["accounts", "collaboration", "schedule", "speed", "network", "keys", "links", "general"] as const;
 type SectionKey = (typeof SECTIONS)[number];
 const sectionOf: Record<Exclude<FixTarget, null>, SectionKey> = {
   alldebrid: "accounts", source: "accounts", destination: "accounts", telegram: "accounts",
@@ -600,6 +601,12 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
           <MetadataKeys open={section === "keys"} headless={headless} onRecheck={onRecheck} />
         </div>
 
+          </div>
+          <div hidden={section !== "links"} className="space-y-4">
+        <ManifestCard service="pelis" />
+        <ManifestCard service="peerflix" />
+        <NebulaCard />
+        <p className="px-1 text-xs text-muted">{t("links.manifest.more")}</p>
           </div>
           <div hidden={section !== "general"} className="space-y-4">
         <Section title={t("settings.general")} icon={<SlidersHorizontal size={16} />}>

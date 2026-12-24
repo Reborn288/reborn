@@ -3852,8 +3852,12 @@ dependencies = [
 name = "reborn-renamer"
 version = "0.1.56"
 dependencies = [
+ "aes",
  "axum",
  "bytes",
+ "ctr",
+ "data-encoding",
+ "flate2",
  "futures",
  "libc",
  "libloading",
@@ -3866,11 +3870,16 @@ dependencies = [
  "reborn-worker",
  "regex",
  "reqwest",
+ "ring",
+ "rusqlite",
  "serde",
  "serde_json",
+ "tar",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "windows-sys 0.61.2",
 ]
 

@@ -89,6 +89,15 @@ export async function openExternal(url: string): Promise<void> {
   await openUrl(url);
 }
 
+/** For a link with `target="_blank"`, which opens nothing in the desktop app:
+ * the system browser is asked through the opener instead. */
+export function externalLink(url: string) {
+  return (e: { preventDefault: () => void }) => {
+    e.preventDefault();
+    void openExternal(url);
+  };
+}
+
 export interface Progress {
   total_bytes: number;
   total_segments: number;
@@ -677,6 +686,8 @@ export interface StremioTitle {
 export interface StremioSavedAddon {
   id: string;
   name: string;
+  /** The service it belongs to, by its address. */
+  service?: "pelis" | "peerflix";
 }
 export interface StremioAddonConnection {
   addon: StremioAddon;
@@ -703,6 +714,81 @@ export const stremio = {
   poster: (posterId: number) => call<string | null>("up_addon_poster", { posterId }),
   episodes: (id: string) => call<StremioEpisode[]>("up_addon_episodes", { id }),
   streams: (kind: StremioKind, id: string) => call<StremioStreams>("up_addon_streams", { kind, id }),
+};
+
+export type LinkKind = "movie" | "series";
+export type LinkProvider = "torrentio" | "peerflix" | "addons" | "nebula";
+export interface LinkTitle {
+  id: string;
+  kind: LinkKind;
+  name: string;
+  year: string;
+  /** Only from TMDB; otherwise it is asked for by its id. */
+  poster: string | null;
+}
+export interface LinkSheet extends LinkTitle {
+  tmdb_id: number | null;
+  overview: string;
+  seasons: { season: number; episodes: LinkEpisode[] }[];
+  /** Some season is numbered in another way on TMDB. */
+  renumbered: boolean;
+}
+export interface LinkEpisode {
+  episode: number;
+  name: string;
+  date: string;
+  /** Season and number on TMDB: what requests and Reborn's catalog call it. */
+  tmdb: [number, number][];
+  in_reborn: boolean;
+}
+export interface LinkVersion {
+  id: number;
+  found_in: string[];
+  release: string;
+  file: string | null;
+  quality: string;
+  resolution: number;
+  audio: ("cast" | "lat" | "esp" | "eng" | "multi")[];
+  size: number | null;
+  seeders: number;
+  torrent: boolean;
+  /** Whether it can be downloaded at once; null: not asked yet. */
+  cached: boolean | null;
+  /** The Nebula reference to ask for before using it. */
+  nebula: string | null;
+  details: string | null;
+  /** The languages are what its uploader said. */
+  declared: boolean;
+  warnings: ("other_title" | "odd_length")[];
+}
+export interface LinkDirect { url: string; name: string; size: number }
+export interface LinkNebula { ready: boolean; updating: boolean; links: number; updated: number; error?: string }
+export interface LinkQuery {
+  id: string;
+  kind: LinkKind;
+  season: number | null;
+  episode: number | null;
+  tmdb_id: number | null;
+  tmdb: [number, number][];
+  any_language: boolean;
+  providers: LinkProvider[];
+}
+/** «Buscar enlaces». */
+export const links = {
+  search: (query: string, kind: LinkKind) => call<LinkTitle[]>("lk_search", { query, kind }),
+  title: (id: string, kind: LinkKind) => call<LinkSheet>("lk_title", { id, kind }),
+  poster: (id: string) => call<string | null>("lk_poster", { id }),
+  versions: (query: LinkQuery) =>
+    call<{ versions: LinkVersion[]; failed: string[] }>("lk_versions", { query }),
+  /** The ones that nobody can tell are left out. */
+  check: (ids: number[]) => call<Record<number, boolean>>("lk_check", { ids }),
+  send: (ids: number[], kind: LinkKind, tmdbId: number | null) =>
+    call<{ sent: number[]; failed: [number, string][]; added: number; identified: number; unsure: number; skipped: string[] }>("lk_send", { ids, kind, tmdbId }),
+  direct: (id: number) => call<LinkDirect>("lk_direct", { id }),
+  magnets: (ids: number[]) => call<Record<number, string>>("lk_magnets", { ids }),
+  nebula: () => call<LinkNebula>("lk_nebula"),
+  nebulaUpdate: () => call<LinkNebula>("lk_nebula_update"),
+  nebulaResolved: (reference: string, url: string, previous: string | null) => call<null>("lk_nebula_resolved", { reference, url, previous }),
 };
 
 export const uploads = {

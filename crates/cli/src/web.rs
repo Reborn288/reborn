@@ -465,9 +465,10 @@ async fn static_asset(request: Request<Body>) -> Response {
 }
 
 /// The image hosts must match the desktop app's (`csp` in `tauri.conf.json`):
-/// the posters of «Peticiones» and «Catálogo» come from TMDB.
+/// the posters of «Peticiones» and «Catálogo» come from TMDB. `connect-src`
+/// has the one service the page itself asks («Buscar enlaces» with Nebula).
 fn apply_security_headers(h: &mut axum::http::HeaderMap) {
-    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: https://image.tmdb.org; connect-src 'self'"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: https://image.tmdb.org; connect-src 'self' https://nebula.dns.army"));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
