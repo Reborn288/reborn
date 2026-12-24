@@ -1,4 +1,4 @@
-//! Hourly checkpoint retention: prunes finished jobs and reclaims disk.
+//! Periodic checkpoint retention: prunes finished jobs and reclaims disk.
 
 use crate::runner::WorkerContext;
 use std::sync::Arc;
@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 /// How often the background task prunes (first run is at startup).
-pub const PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
+pub const PRUNE_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Runs one prune on the blocking pool, logging at debug what was removed.
 /// In coordinated mode (using the internal default NZB cache dir), also
@@ -54,7 +54,7 @@ async fn prune_once_at(ctx: &Arc<WorkerContext>, now_secs: i64) -> Result<(), St
     Ok(())
 }
 
-/// Spawns the background retention task: prune at startup, then hourly until
+/// Spawns the background retention task: prune at startup, then every [`PRUNE_INTERVAL`] until
 /// `stop` is cancelled. Errors are logged, never fatal.
 pub fn spawn(ctx: &Arc<WorkerContext>, stop: &CancellationToken) -> tokio::task::JoinHandle<()> {
     let ctx = Arc::clone(ctx);

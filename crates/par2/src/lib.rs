@@ -24,8 +24,8 @@ pub use encoder::{
 };
 pub use packet::Par2Volume;
 pub use ram::{
-    AUTO_RAM_MAX_BYTES, AUTO_RAM_MIN_BYTES, AUTO_RAM_RAISED_MAX_BYTES, auto_ram_bytes,
-    default_ram_bytes,
+    AUTO_RAM_MAX_BYTES, AUTO_RAM_MIN_BYTES, AUTO_RAM_RAISED_MAX_BYTES, AUTO_RAM_SERVER_MAX_BYTES,
+    auto_ram_bytes, auto_ram_bytes_for, default_ram_bytes, detect_total_ram, release_freed_ram,
 };
 pub use repair::{RepairError, repair_files};
 

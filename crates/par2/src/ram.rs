@@ -10,7 +10,8 @@
 //! engine encodes at most one file at a time, so even a small host has the
 //! other 15/16 of RAM for the OS, buffers and GF worker threads.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Lower clamp of the automatic budget (also the fallback when the total RAM
 /// cannot be detected).
@@ -21,6 +22,16 @@ pub const AUTO_RAM_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub const AUTO_RAM_DIVISOR: u64 = 16;
 /// Most [`auto_ram_bytes`] ever takes: 5 % of a file of about 160 GiB.
 pub const AUTO_RAM_RAISED_MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// The same on a server (5 % of about 120 GiB): it is often shared, and its
+/// provider may limit the memory in ways this process cannot see.
+pub const AUTO_RAM_SERVER_MAX_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+/// A machine with more RAM than this is taken for a server.
+const SERVER_RAM_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+/// Free memory never taken: past it the system starts swapping to disk.
+const RAM_RESERVE_BYTES: u64 = 512 * 1024 * 1024;
+/// The same under a container limit, where going past it kills the process.
+#[cfg(target_os = "linux")]
+const CONTAINER_RESERVE_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Overridable total-system-RAM source (bytes), for tests: runtime input, so
 /// `OnceLock` (not `LazyLock`) is the right cell here.
@@ -160,18 +171,30 @@ fn read_linux_meminfo(key: &str) -> Option<u64> {
     Some(kib.saturating_mul(1024))
 }
 
-/// Tightest memory limit over the process's cgroup and its ancestors
-/// (cgroup v2 `memory.max`, or v1 `memory.limit_in_bytes`). `None` when
-/// unlimited or unknown.
+/// Names of the files of a memory cgroup.
 #[cfg(target_os = "linux")]
-fn read_linux_cgroup_limit() -> Option<u64> {
-    let cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-    let mut best: Option<u64> = None;
-    let mut keep = |v: Option<u64>| {
-        if let Some(v) = v {
-            best = Some(best.map_or(v, |b| b.min(v)));
-        }
+struct CgroupFiles {
+    limit: &'static str,
+    usage: &'static str,
+    cache: &'static str,
+}
+
+/// The memory limits over the process's cgroup and its ancestors, each with
+/// its folder and file names (v2 `memory.max`, v1 `memory.limit_in_bytes`).
+#[cfg(target_os = "linux")]
+fn linux_cgroup_limits() -> Vec<(std::path::PathBuf, &'static CgroupFiles, u64)> {
+    const V2: CgroupFiles = CgroupFiles {
+        limit: "memory.max",
+        usage: "memory.current",
+        cache: "inactive_file ",
     };
+    const V1: CgroupFiles = CgroupFiles {
+        limit: "memory.limit_in_bytes",
+        usage: "memory.usage_in_bytes",
+        cache: "total_inactive_file ",
+    };
+    let cgroups = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let mut found = Vec::new();
     for line in cgroups.lines() {
         // "hierarchy-id:controllers:path"
         let mut parts = line.splitn(3, ':');
@@ -179,24 +202,61 @@ fn read_linux_cgroup_limit() -> Option<u64> {
         else {
             continue;
         };
-        let (root, file) = if controllers.is_empty() {
-            ("/sys/fs/cgroup".to_string(), "memory.max")
+        let (root, files) = if controllers.is_empty() {
+            ("/sys/fs/cgroup", &V2)
         } else if controllers.split(',').any(|c| c == "memory") {
-            ("/sys/fs/cgroup/memory".to_string(), "memory.limit_in_bytes")
+            ("/sys/fs/cgroup/memory", &V1)
         } else {
             continue;
         };
         let mut dir = std::path::PathBuf::from(format!("{root}{path}"));
         loop {
-            keep(parse_cgroup_limit(
-                &std::fs::read_to_string(dir.join(file)).unwrap_or_default(),
-            ));
+            let raw = std::fs::read_to_string(dir.join(files.limit)).unwrap_or_default();
+            if let Some(limit) = parse_cgroup_limit(&raw) {
+                found.push((dir.clone(), files, limit));
+            }
             if dir.as_os_str().len() <= root.len() || !dir.pop() {
                 break;
             }
         }
     }
-    best
+    found
+}
+
+/// Tightest memory limit. `None` when unlimited or unknown.
+#[cfg(target_os = "linux")]
+fn read_linux_cgroup_limit() -> Option<u64> {
+    linux_cgroup_limits().iter().map(|(_, _, l)| *l).min()
+}
+
+/// What is left of the tightest limit; file cache counts as free. A limit
+/// whose usage cannot be read leaves nothing (the floor is kept).
+#[cfg(target_os = "linux")]
+fn read_linux_cgroup_room() -> Option<u64> {
+    let read = |dir: &std::path::Path, f| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    linux_cgroup_limits()
+        .iter()
+        .map(|(dir, files, limit)| {
+            cgroup_room(
+                *limit,
+                &read(dir, files.usage),
+                &read(dir, "memory.stat"),
+                files.cache,
+            )
+        })
+        .min()
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn cgroup_room(limit: u64, usage: &str, stat: &str, cache_key: &str) -> u64 {
+    let Ok(used) = usage.trim().parse::<u64>() else {
+        return 0;
+    };
+    let cache = stat
+        .lines()
+        .find_map(|l| l.strip_prefix(cache_key)?.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    limit.saturating_sub(used.saturating_sub(cache))
 }
 
 /// A cgroup memory limit file: `max` (v2) or a huge value (v1) means none.
@@ -215,20 +275,25 @@ pub fn default_ram_bytes() -> u64 {
 }
 
 /// The automatic budget for the file about to be encoded: at least
-/// [`default_ram_bytes`], and more when the machine has it free, up to a
-/// quarter of its RAM, half of what is free and 8 GiB. It is only a ceiling:
-/// a file takes what its redundancy needs. Call it once per file and keep the
-/// value: the PAR2 volumes of a retry must be planned with the same one.
+/// [`default_ram_bytes`], and up to all the free memory but a small reserve,
+/// with a ceiling ([`AUTO_RAM_RAISED_MAX_BYTES`], lower on servers). It is
+/// only a ceiling: a file takes what its redundancy needs, while it is being
+/// uploaded. Call it once per file and keep the value: the PAR2 volumes of a
+/// retry must be planned with the same one.
 pub fn auto_ram_bytes() -> u64 {
+    auto_ram_bytes_less(0)
+}
+
+fn auto_ram_bytes_less(promised: u64) -> u64 {
     let base = default_ram_bytes();
     // a test's own RAM source, or a 32-bit address space: nothing to raise
     if TOTAL_RAM_SOURCE.get().is_some() || cfg!(target_pointer_width = "32") {
         return base;
     }
-    let (Some(total), Some(available)) = (detect_total_ram(), detect_available_ram()) else {
+    let (Some(host), Some(spare)) = (detect_host_ram(), detect_spare_ram()) else {
         return base;
     };
-    let mut budget = raised_budget(base, total, available);
+    let mut budget = raised_budget(base, host, spare.saturating_sub(promised));
     // the system may still refuse that much in one piece: then settle for less
     while budget > base {
         let mut probe = Vec::<u8>::new();
@@ -241,24 +306,80 @@ pub fn auto_ram_bytes() -> u64 {
     budget
 }
 
-fn raised_budget(base: u64, total: u64, available: u64) -> u64 {
-    (total / 4)
-        .min(available / 2)
-        .min(AUTO_RAM_RAISED_MAX_BYTES)
-        .max(base)
+/// [`auto_ram_bytes`] for a file whose recovery data takes about `needed`
+/// bytes. Files that start together would all see the same free memory: what
+/// was just promised to another one is not offered again until it has had
+/// time to show as used.
+pub fn auto_ram_bytes_for(needed: u64) -> u64 {
+    const SETTLES: Duration = Duration::from_secs(60);
+    static PROMISED: Mutex<Vec<(Instant, u64)>> = Mutex::new(Vec::new());
+    let mut promised = PROMISED.lock().unwrap_or_else(PoisonError::into_inner);
+    promised.retain(|(at, _)| at.elapsed() < SETTLES);
+    let taken = promised.iter().map(|(_, bytes)| bytes).sum::<u64>();
+    let budget = auto_ram_bytes_less(taken);
+    promised.push((Instant::now(), needed.min(budget)));
+    budget
 }
 
-/// Memory that can be taken now without swapping. `None` when unknown, and
-/// inside a limited Linux cgroup (a container or a service with a memory
-/// limit), where the floor is kept.
-fn detect_available_ram() -> Option<u64> {
+/// `spare`: free memory without the reserve.
+fn raised_budget(base: u64, host: u64, spare: u64) -> u64 {
+    let most = if host > SERVER_RAM_BYTES {
+        AUTO_RAM_SERVER_MAX_BYTES
+    } else {
+        AUTO_RAM_RAISED_MAX_BYTES
+    };
+    spare.min(most).max(base)
+}
+
+/// RAM of the whole machine, even inside a limited container.
+fn detect_host_ram() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
-        if read_linux_cgroup_limit().is_some_and(|l| l < read_linux_memtotal().unwrap_or(0)) {
-            return None;
-        }
-        read_linux_meminfo("MemAvailable:")
+        read_linux_memtotal()
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        detect_total_ram()
+    }
+}
+
+/// Gives the memory of the recovery data back to the system once a file is
+/// done. glibc keeps freed blocks for itself (1.5 GB per worker seen on a
+/// server); the other allocators return them on their own.
+pub fn release_freed_ram() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: a thread-safe glibc call that takes no pointers and only
+        // returns unused pages.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}
+
+/// Memory that can be taken now without swapping, less the reserve. `None`
+/// when unknown. Under a cgroup limit (a container or a service with one),
+/// what is left of it.
+fn detect_spare_ram() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let host = read_linux_meminfo("MemAvailable:")?.saturating_sub(RAM_RESERVE_BYTES);
+        Some(match read_linux_cgroup_room() {
+            Some(room) => host.min(room.saturating_sub(CONTAINER_RESERVE_BYTES)),
+            None => host,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        detect_available_ram().map(|free| free.saturating_sub(RAM_RESERVE_BYTES))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_available_ram() -> Option<u64> {
     #[cfg(target_os = "windows")]
     {
         // free physical memory, and no more than can still be committed
@@ -270,7 +391,7 @@ fn detect_available_ram() -> Option<u64> {
         let level = read_macos_sysctl::<u32>(c"kern.memorystatus_level")?;
         Some(read_macos_total_ram()? / 100 * u64::from(level.min(100)))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         None
     }
@@ -335,13 +456,35 @@ mod tests {
     fn the_budget_is_raised_only_as_far_as_the_memory_is_free() {
         const MIB: u64 = 1 << 20;
         const GIB: u64 = 1024 * MIB;
-        // 16 GiB machine with 10 free: a quarter of it
-        assert_eq!(raised_budget(GIB, 16 * GIB, 10 * GIB), 4 * GIB);
-        // the same machine when busy: half of what is free, never below today's
-        assert_eq!(raised_budget(GIB, 16 * GIB, 5 * GIB), 5 * GIB / 2);
-        assert_eq!(raised_budget(GIB, 16 * GIB, 512 * MIB), GIB);
-        // a big server stops at 8 GiB
-        assert_eq!(raised_budget(GIB, 256 * GIB, 200 * GIB), 8 * GIB);
+        // a home computer: what is free without the reserve
+        assert_eq!(raised_budget(GIB, 16 * GIB, 5 * GIB), 5 * GIB);
+        assert_eq!(raised_budget(GIB, 64 * GIB, 40 * GIB), 8 * GIB);
+        // busy: never below the floor
+        assert_eq!(raised_budget(GIB, 16 * GIB, 100 * MIB), GIB);
+        // a server stops at 6 GiB
+        assert_eq!(raised_budget(GIB, 256 * GIB, 200 * GIB), 6 * GIB);
+        assert_eq!(raised_budget(GIB, 256 * GIB, 3 * GIB), 3 * GIB);
         assert!(auto_ram_bytes() >= default_ram_bytes());
+    }
+
+    #[test]
+    fn files_that_start_together_share_the_free_memory() {
+        let first = auto_ram_bytes_for(u64::MAX);
+        let second = auto_ram_bytes_for(u64::MAX);
+        assert!(second <= first);
+        assert!(second >= default_ram_bytes(), "never below the floor");
+    }
+
+    #[test]
+    fn room_under_a_container_limit() {
+        const MIB: u64 = 1 << 20;
+        let stat = format!("anon 5\ninactive_file {}\nactive_file 7\n", 100 * MIB);
+        let used = (600 * MIB).to_string();
+        assert_eq!(
+            cgroup_room(1024 * MIB, &used, &stat, "inactive_file "),
+            524 * MIB
+        );
+        assert_eq!(cgroup_room(100, "200\n", "", "inactive_file "), 0);
+        assert_eq!(cgroup_room(100, "", "", "inactive_file "), 0, "unknown");
     }
 }

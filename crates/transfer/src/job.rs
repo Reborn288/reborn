@@ -292,11 +292,25 @@ async fn transfer_job_inner(
     })
 }
 
+/// Posts the volumes and returns their memory to the system before the next
+/// file measures how much is free.
+async fn post_par2_volumes(
+    engine: &Engine,
+    job_id: &str,
+    items: Vec<(String, Par2Volume)>,
+    control: &TransferControl,
+    upload_sink: &Arc<Progress>,
+) -> Result<Vec<NzbFile>, TransferError> {
+    let posted = post_volumes(engine, job_id, items, control, upload_sink).await;
+    let _ = tokio::task::spawn_blocking(reborn_par2::release_freed_ram).await;
+    posted
+}
+
 /// Posts PAR 2.0 volumes over the engine's warm NNTP pool, scheduling volumes
 /// concurrently behind a `Semaphore(nntp_connections)` so small volumes never
 /// wait on slower siblings while total active posters strictly stay within the
 /// account's connection budget.
-async fn post_par2_volumes(
+async fn post_volumes(
     engine: &Engine,
     job_id: &str,
     items: Vec<(String, Par2Volume)>,

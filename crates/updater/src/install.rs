@@ -385,11 +385,22 @@ pub fn verify_staged_binary(
     }
 }
 
+static BEFORE_RESTART: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Runs `hook` right before the process is replaced or ended by an update:
+/// no destructor runs then. Only the first call counts.
+pub fn on_before_restart(hook: fn()) {
+    let _ = BEFORE_RESTART.set(hook);
+}
+
 /// Replaces the running binary and restarts the process in place.
 /// On Unix this calls `execv` (never returns on success).
 /// On Windows this spawns the updated binary (or a silent NSIS installer helper
 /// that waits for exit and relaunches the app) and exits.
 pub fn apply_and_restart(strategy: &InstallStrategy, staged: &Path) -> Result<(), std::io::Error> {
+    if let Some(hook) = BEFORE_RESTART.get() {
+        hook();
+    }
     match strategy {
         InstallStrategy::ReplaceBinary { target_path } => {
             replace_binary_on_disk(staged, target_path)?;

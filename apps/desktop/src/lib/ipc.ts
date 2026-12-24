@@ -336,6 +336,8 @@ export interface WorkerConfig {
   usenet_profiles: UsenetProfile[];
   active_usenet_profile: string | null;
   limits: { download: number; upload: number; buffer_budget: number; max_concurrent_jobs: number; download_connections?: number };
+  /** PAR2 policy; `max_ram_bytes` absent or null: automatic. */
+  par2?: { redundancy_percent: number; max_ram_bytes?: number | null };
   schedule: SchedulePolicy;
   coordinator: { enabled: boolean; url: string | null; worker_id: string | null; consent_at: number | null };
   output_dir: string | null;

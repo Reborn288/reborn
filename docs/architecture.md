@@ -174,11 +174,12 @@ también en docs/security.md):
 
 - Activada por defecto (**5 %**, techo de RAM del codificador
   **auto-dimensionado a la máquina** — al menos `clamp(RAM total / 16,
-  128 MiB, 1 GiB)` (*fallback* de 128 MiB), y más solo mientras haya memoria
-  libre: hasta 1/4 de la RAM total, la mitad de la libre y 8 GiB, para que los
-  archivos grandes no se queden en un 1–2 % de recuperación; en 32 bits y en
-  cgroups de Linux con límite de memoria no se sube; el valor se fija por
-  archivo y se guarda para regenerar los volúmenes en un reintento —
+  128 MiB, 1 GiB)` (*fallback* de 128 MiB), y hasta la memoria libre menos
+  512 MiB (1 GiB bajo un límite de cgroup, contado sobre lo que queda de él),
+  con un tope de 8 GiB, o de 6 GiB en máquinas con más de 64 GiB; en 32 bits no
+  se sube; el valor se fija por archivo y se guarda para regenerar los volúmenes
+  en un reintento; al terminar, en Linux se devuelve al sistema con
+  `malloc_trim` —
   por archivo para bloques de recuperación + metadatos IFSC/checksums, aparte
   del `buffer_budget` de 64 MiB del motor de streaming; 0 disco; desactivable
   con `--par2 0` o ajustable con `--par2` / `--par2-max-ram`, cuyo valor

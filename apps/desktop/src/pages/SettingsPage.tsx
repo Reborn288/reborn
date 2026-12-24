@@ -33,6 +33,13 @@ function downloadConnections(config: WorkerConfig) {
   return config.limits.download_connections ?? 3;
 }
 
+/** Most RAM for the PAR2 data of one file, in MB; 0: automatic. */
+function par2RamMb(config: WorkerConfig) {
+  return Math.round((config.par2?.max_ram_bytes ?? 0) / 1e6);
+}
+
+const PAR2_RAM_MIN_MB = 64;
+
 function accountEdits(accounts: AccountDraft[]) {
   return accounts.map(({ name, role, draft }) => ({ name, role, draft }));
 }
@@ -56,6 +63,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
   const unit = useSpeedUnit();
   const [upMbps, setUpMbps] = useState(0);
   const [connections, setConnections] = useState(3);
+  const [par2Ram, setPar2Ram] = useState(0);
   const [schedule, setSchedule] = useState<ScheduleDraft>(scheduleDraft(null));
   const [network, setNetwork] = useState<NetworkDraft>(networkDraft(null));
   const [proxyChecks, setProxyChecks] = useState<Partial<Record<ProxyProvider, ProxyCheck>>>({});
@@ -83,6 +91,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
     setNick(c.nick ?? "");
     setUpMbps(uploadLimitMbps(c));
     setConnections(downloadConnections(c));
+    setPar2Ram(par2RamMb(c));
     setSchedule(scheduleDraft(c.schedule));
     setNetwork(networkDraft(c.network));
     setLanguage(c.language);
@@ -126,6 +135,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
     || language !== cfg.language
     || upMbps !== uploadLimitMbps(cfg)
     || connections !== downloadConnections(cfg)
+    || par2Ram !== par2RamMb(cfg)
     || JSON.stringify(schedule) !== JSON.stringify(scheduleDraft(cfg.schedule))
     || JSON.stringify(accountEdits(accounts)) !== JSON.stringify(accountEdits(accountsFrom(cfg)));
   const networkChanged = JSON.stringify(networkEditable(network)) !== JSON.stringify(networkEditable(networkDraft(cfg.network)));
@@ -160,6 +170,8 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
       source_usenet_profile: src,
       checker: checkerRemoved ? { profile: null } : checker,
       limits: { ...cfg!.limits, upload: Math.max(0, Math.round((upMbps * 1e6) / 8)), download_connections: connections },
+      // untouched, it keeps the exact bytes set from the CLI
+      par2: par2Ram === par2RamMb(cfg!) ? cfg!.par2 : { redundancy_percent: 5, ...cfg!.par2, max_ram_bytes: par2Ram > 0 ? par2Ram * 1e6 : null },
       schedule: schedulePolicy(cfg!.schedule, schedule),
       network: networkSettings(network),
     };
@@ -209,6 +221,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
     setNick((value) => value === nick ? next.nick ?? "" : value);
     setUpMbps((value) => value === upMbps ? uploadLimitMbps(next) : value);
     setConnections((value) => value === connections ? downloadConnections(next) : value);
+    setPar2Ram((value) => value === par2Ram ? par2RamMb(next) : value);
     setSchedule((value) => value === schedule ? scheduleDraft(next.schedule) : value);
     setNetwork((value) => value === network ? networkDraft(next.network) : value);
     setAccounts((drafts) => drafts.map((a) => {
@@ -233,6 +246,13 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
     setSection("network");
     networkRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     setMsg({ tone: "bad", text: t(problem) });
+    return false;
+  }
+
+  function validatePar2Ram() {
+    if (par2Ram === 0 || par2Ram >= PAR2_RAM_MIN_MB || par2Ram === par2RamMb(cfg!)) return true;
+    setSection("speed");
+    setMsg({ tone: "bad", text: t("settings.par2RamLow", { min: PAR2_RAM_MIN_MB }) });
     return false;
   }
 
@@ -345,7 +365,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
       setSection("collaboration");
       return setMsg({ tone: "bad", text: t("err.nickMissing") });
     }
-    if (!validateAccounts() || !validateNetwork()) {
+    if (!validateAccounts() || !validateNetwork() || !validatePar2Ram()) {
       setConfirmClose(false);
       return;
     }
@@ -371,7 +391,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
   async function test(target: "alldebrid" | AccountDraft) {
     const side = target === "alldebrid" || !roleUploads(target.role) ? "source" : "destination";
     if (target !== "alldebrid" && !validateAccounts()) return;
-    if (!validateNetwork()) return;
+    if (!validateNetwork() || !validatePar2Ram()) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -575,6 +595,9 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
             </div>
           </Field>
           <Notice tone="warn">{t("settings.downloadConnectionsWarning")}</Notice>
+          <Field label={t("settings.par2Ram")} hint={t("settings.par2RamHint")}>
+            <Input type="number" min={0} step={1} value={par2Ram} onChange={(e) => setPar2Ram(Math.max(0, Math.round(Number(e.target.value) || 0)))} />
+          </Field>
         </Section>
           </div>
           <div hidden={section !== "network"} className="space-y-4">

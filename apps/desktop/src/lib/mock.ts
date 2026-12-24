@@ -67,6 +67,7 @@ export function installMocks() {
       : [],
     active_usenet_profile: joined ? "destino" : null,
     limits: { download: 0, upload: 0, buffer_budget: 67108864, max_concurrent_jobs: 1, download_connections: 3 },
+    par2: { redundancy_percent: 5 },
     schedule: forced === "cap" ? { stop_after_upload: 500e9 } : {}, coordinator: { enabled: joined, url: joined ? "https://coord.example" : null, worker_id: joined ? "w1" : null, consent_at: null },
     output_dir: null, nick: "zeta", source: joined ? "alldebrid" : null, source_usenet_profile: null,
   };
