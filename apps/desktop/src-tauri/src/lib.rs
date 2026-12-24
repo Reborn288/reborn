@@ -490,6 +490,12 @@ pub fn run() {
             turbo::turbo_status,
             turbo::turbo_set
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running reborn");
+        .build(tauri::generate_context!())
+        .expect("error while running reborn")
+        .run(|_, event| {
+            // The process ends without dropping the service.
+            if let tauri::RunEvent::Exit = event {
+                reborn_worker::flush_checkpoints();
+            }
+        });
 }

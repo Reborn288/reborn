@@ -1,4 +1,4 @@
-//! Local checkpoint store (SQLite, WAL).
+//! Local checkpoint store (SQLite; the worker's lives in RAM, see [`ram`]).
 //!
 //! Persists only metadata: file records, planned/confirmed segments with
 //! their Message-IDs, and the hash state at the last contiguous confirmed
@@ -19,7 +19,10 @@ use reborn_providers::Validators;
 use rusqlite::{Connection, OptionalExtension, params};
 use rusqlite_migration::{M, Migrations};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+
+mod ram;
+pub use ram::flush_all;
 
 const MIGRATIONS: &[&str] = &[
     r#"
@@ -274,51 +277,64 @@ impl PosterIdentity {
 /// [`CheckpointStore::run`] to execute them off the async runtime threads.
 #[derive(Clone)]
 pub struct CheckpointStore {
-    conn: Arc<Mutex<Connection>>,
+    db: Arc<ram::Db>,
 }
 
 fn now() -> i64 {
     reborn_core::now_unix()
 }
 
+/// Sets up a connection and brings its schema up to date.
+fn prepare(mut conn: Connection) -> Result<Connection, StoreError> {
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    // New DBs: enable incremental auto-vacuum BEFORE creating tables (the
+    // mode is only recordable in an empty database). Existing DBs in
+    // another mode are converted once; VACUUM rebuilds the file and may
+    // take a few seconds, acceptable at startup.
+    let schema_rows = conn.query_row("SELECT count(*) FROM sqlite_schema", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    let incremental = conn
+        .query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))
+        .map(|v| v == 2)?;
+    if !incremental || schema_rows == 0 {
+        // Must run before the WAL switch below: enabling WAL writes the
+        // header page, after which SQLite silently ignores the mode on a
+        // new database.
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        if schema_rows > 0 {
+            conn.execute("VACUUM", [])?;
+        }
+    }
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    let migrations = Migrations::new(MIGRATIONS.iter().map(|m| M::up(m)).collect());
+    migrations.to_latest(&mut conn)?;
+    Ok(conn)
+}
+
 impl CheckpointStore {
+    /// Works on the file at `path` directly.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        let conn = Connection::open(path)?;
-        Self::init(conn)
+        Self::init(Connection::open(path)?)
+    }
+
+    /// Works in RAM and keeps a copy at `path` (see [`ram`]). Shared by every
+    /// call with the same path in this process; loaded on first use.
+    pub fn open_in_ram(path: &Path) -> Self {
+        Self {
+            db: ram::Db::in_ram(path),
+        }
     }
 
     pub fn open_in_memory() -> Result<Self, StoreError> {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(mut conn: Connection) -> Result<Self, StoreError> {
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
-        // New DBs: enable incremental auto-vacuum BEFORE creating tables (the
-        // mode is only recordable in an empty database). Existing DBs in
-        // another mode are converted once; VACUUM rebuilds the file and may
-        // take a few seconds, acceptable at startup.
-        let schema_rows = conn.query_row("SELECT count(*) FROM sqlite_schema", [], |r| {
-            r.get::<_, i64>(0)
-        })?;
-        let incremental = conn
-            .query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))
-            .map(|v| v == 2)?;
-        if !incremental || schema_rows == 0 {
-            // Must run before the WAL switch below: enabling WAL writes the
-            // header page, after which SQLite silently ignores the mode on a
-            // new database.
-            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-            if schema_rows > 0 {
-                conn.execute("VACUUM", [])?;
-            }
-        }
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-        let migrations = Migrations::new(MIGRATIONS.iter().map(|m| M::up(m)).collect());
-        migrations.to_latest(&mut conn)?;
+    fn init(conn: Connection) -> Result<Self, StoreError> {
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            db: ram::Db::plain(prepare(conn)?),
         })
     }
 
@@ -336,7 +352,7 @@ impl CheckpointStore {
     /// Inserts the record if absent and returns the stored one. An existing
     /// record keeps its publish name (identifiers persist across retries).
     pub fn get_or_create_file(&self, rec: &FileRecord) -> Result<FileRecord, StoreError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.db.lock();
         let t = now();
         conn.execute(
             "INSERT INTO files (file_id, job_id, file_index, original_name, original_path, publish_name, size,
@@ -375,7 +391,7 @@ impl CheckpointStore {
         job_id: &str,
         candidate: &PosterIdentity,
     ) -> Result<PosterIdentity, StoreError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.db.lock();
         let seed_hex = candidate.obfuscation_seed.to_hex();
         conn.execute(
             "INSERT INTO job_identity (job_id, poster, message_id_domain, obfuscation_seed, created_at)
@@ -407,7 +423,7 @@ impl CheckpointStore {
 
     /// Reads an identity without creating it or updating checkpoint retention.
     pub fn saved_job_identity(&self, job_id: &str) -> Result<Option<PosterIdentity>, StoreError> {
-        Self::load_job_identity(&self.conn.lock().unwrap(), job_id)
+        Self::load_job_identity(&self.db.lock(), job_id)
     }
 
     fn load_job_identity(
@@ -460,7 +476,7 @@ impl CheckpointStore {
             // Bound the candidate scan and release the lock between jobs so
             // other checkpoint operations can proceed.
             let prunable: Vec<String> = {
-                let conn = self.conn.lock().unwrap();
+                let conn = self.db.lock();
                 let mut st = conn.prepare_cached(&format!(
                     "SELECT f.job_id FROM files f GROUP BY f.job_id {PRUNABLE_HAVING} LIMIT ?3"
                 ))?;
@@ -485,7 +501,7 @@ impl CheckpointStore {
             }
         }
         if stats.jobs > 0 || stats.files > 0 {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.db.lock();
             conn.execute_batch("PRAGMA incremental_vacuum;")?;
             // In WAL mode the freed pages only leave the main file (and the
             // WAL stops growing) once they are checkpointed back.
@@ -499,7 +515,7 @@ impl CheckpointStore {
     /// different size than provider metadata), so it does not keep its job from
     /// being pruned at the short completed-job retention window.
     pub fn delete_empty_in_progress_file(&self, file_id: &str) -> Result<bool, StoreError> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.db.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let eligible = tx
             .query_row(
@@ -529,11 +545,12 @@ impl CheckpointStore {
     /// Records that the coordinator accepted this job's result, making its
     /// checkpoint eligible for the short retention.
     pub fn mark_job_delivered(&self, job_id: &str, now_secs: i64) -> Result<(), StoreError> {
-        self.conn.lock().unwrap().execute(
+        self.db.lock().execute(
             "INSERT INTO jobs_delivered (job_id, delivered_at) VALUES (?1, ?2)
              ON CONFLICT (job_id) DO UPDATE SET delivered_at = excluded.delivered_at",
             params![job_id, now_secs],
         )?;
+        self.db.copy_soon();
         Ok(())
     }
 
@@ -547,7 +564,7 @@ impl CheckpointStore {
         cutoff_in_progress: i64,
         stats: &mut PruneStats,
     ) -> Result<bool, StoreError> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.db.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let still_prunable = tx
             .query_row(
@@ -586,11 +603,11 @@ impl CheckpointStore {
     }
 
     pub fn file(&self, file_id: &str) -> Result<Option<FileRecord>, StoreError> {
-        Self::load_file(&self.conn.lock().unwrap(), file_id)
+        Self::load_file(&self.db.lock(), file_id)
     }
 
     pub fn files_of_job(&self, job_id: &str) -> Result<Vec<FileRecord>, StoreError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.db.lock();
         let mut st =
             conn.prepare("SELECT file_id FROM files WHERE job_id = ?1 ORDER BY file_index")?;
         let ids: Vec<String> = st
@@ -665,7 +682,7 @@ impl CheckpointStore {
     }
 
     pub fn set_validators(&self, file_id: &str, v: &Validators) -> Result<(), StoreError> {
-        self.conn.lock().unwrap().execute(
+        self.db.lock().execute(
             "UPDATE files SET validators = ?2, updated_at = ?3 WHERE file_id = ?1",
             params![file_id, serde_json::to_string(v).unwrap(), now()],
         )?;
@@ -673,7 +690,7 @@ impl CheckpointStore {
     }
 
     pub fn segment(&self, file_id: &str, idx: u64) -> Result<Option<SegmentRecord>, StoreError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.db.lock();
         Ok(conn
             .query_row(
                 "SELECT idx, message_id, offset, len, crc32, article_bytes, status FROM segments
@@ -695,7 +712,7 @@ impl CheckpointStore {
         file_id: &str,
         start_idx: u64,
     ) -> Result<Vec<SegmentRecord>, StoreError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.db.lock();
         let mut st = conn.prepare_cached(
             "SELECT idx, message_id, offset, len, crc32, article_bytes, status FROM segments
              WHERE file_id = ?1 AND idx >= ?2 ORDER BY idx",
@@ -713,7 +730,7 @@ impl CheckpointStore {
         file_id: &str,
         seg: &SegmentRecord,
     ) -> Result<SegmentRecord, StoreError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.db.lock();
         let inserted = {
             let mut st = conn.prepare_cached(
                 "INSERT INTO segments (file_id, idx, message_id, offset, len, crc32, status, updated_at)
@@ -759,7 +776,7 @@ impl CheckpointStore {
         if segs.is_empty() {
             return Ok(Vec::new());
         }
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.db.lock();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let ts = now();
         let mut out = Vec::with_capacity(segs.len());
@@ -807,7 +824,7 @@ impl CheckpointStore {
         idx: u64,
         article_bytes: u64,
     ) -> Result<(), StoreError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.db.lock();
         let mut st = conn.prepare_cached(
             "UPDATE segments SET status = 'confirmed', article_bytes = ?3, updated_at = ?4
              WHERE file_id = ?1 AND idx = ?2",
@@ -832,7 +849,7 @@ impl CheckpointStore {
         if confirmed.is_empty() && checkpoint.is_none() {
             return Ok(());
         }
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.db.lock();
         let tx = conn.transaction()?;
         let t = now();
         if !confirmed.is_empty() {
@@ -875,7 +892,7 @@ impl CheckpointStore {
         sha: &Sha256State,
         crc: u32,
     ) -> Result<(), StoreError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.db.lock();
         let mut st = conn.prepare_cached(
             "UPDATE files SET confirmed_contiguous = ?2, sha_state = ?3, crc_state = ?4, updated_at = ?5
              WHERE file_id = ?1 AND confirmed_contiguous <= ?2",
@@ -897,7 +914,7 @@ impl CheckpointStore {
         file_id: &str,
         media_info_json: &str,
     ) -> Result<(), StoreError> {
-        self.conn.lock().unwrap().execute(
+        self.db.lock().execute(
             "UPDATE files SET media_info = ?2, updated_at = ?3 WHERE file_id = ?1",
             params![file_id, media_info_json, now()],
         )?;
@@ -938,7 +955,7 @@ impl CheckpointStore {
         par2: Option<(u32, &Par2SetRecord)>,
         media_info_json: Option<&str>,
     ) -> Result<(), StoreError> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.db.lock();
         let tx = conn.transaction()?;
         let (total, confirmed): (i64, i64) = tx.query_row(
             "SELECT total_segments, (SELECT COUNT(*) FROM segments WHERE file_id = ?1 AND status = 'confirmed')
@@ -984,11 +1001,13 @@ impl CheckpointStore {
             )?;
         }
         tx.commit()?;
+        drop(conn);
+        self.db.copy_soon();
         Ok(())
     }
 
     pub fn fail_file(&self, file_id: &str) -> Result<(), StoreError> {
-        self.conn.lock().unwrap().execute(
+        self.db.lock().execute(
             "UPDATE files SET status = 'failed', updated_at = ?2 WHERE file_id = ?1",
             params![file_id, now()],
         )?;
@@ -999,7 +1018,7 @@ impl CheckpointStore {
     /// Message-IDs as orphans and start the file over with fresh IDs.
     /// Returns the number of orphaned segments.
     pub fn reset_file(&self, file_id: &str, reason: &str) -> Result<u64, StoreError> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.db.lock();
         let tx = conn.transaction()?;
         let t = now();
         let n = tx.execute(
@@ -1051,7 +1070,7 @@ impl CheckpointStore {
     ) -> Result<(), StoreError> {
         let json = serde_json::to_string(&set.volume_file_ids)
             .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        self.conn.lock().unwrap().execute(
+        self.db.lock().execute(
             "INSERT INTO par2_sets
                 (parent_file_id, parent_resets, volume_file_ids, state, capped, redundancy_percent, max_ram_bytes, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -1081,7 +1100,7 @@ impl CheckpointStore {
         parent_file_id: &str,
         parent_resets: u32,
     ) -> Result<(), StoreError> {
-        self.conn.lock().unwrap().execute(
+        self.db.lock().execute(
             "UPDATE par2_sets SET state = 'complete' WHERE parent_file_id = ?1 AND parent_resets = ?2",
             params![parent_file_id, parent_resets as i64],
         )?;
@@ -1095,7 +1114,7 @@ impl CheckpointStore {
         parent_file_id: &str,
         parent_resets: u32,
     ) -> Result<Option<Par2SetRecord>, StoreError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.db.lock();
         let row: Option<(String, String, i64, i64, i64)> = conn
             .query_row(
                 "SELECT volume_file_ids, state, capped, redundancy_percent, max_ram_bytes
@@ -1129,7 +1148,7 @@ impl CheckpointStore {
         if file_ids.is_empty() {
             return Ok(false);
         }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.db.lock();
         for vid in file_ids {
             let status: Option<String> = conn
                 .query_row("SELECT status FROM files WHERE file_id = ?1", [vid], |r| {
@@ -1144,7 +1163,7 @@ impl CheckpointStore {
     }
 
     pub fn orphan_message_ids(&self, file_id: &str) -> Result<Vec<String>, StoreError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.db.lock();
         let mut st = conn.prepare("SELECT message_id FROM orphan_segments WHERE file_id = ?1")?;
         Ok(st
             .query_map([file_id], |r| r.get(0))?
@@ -1320,7 +1339,7 @@ mod tests {
             )
             .unwrap();
             let s = CheckpointStore {
-                conn: Arc::new(Mutex::new(conn)),
+                db: ram::Db::plain(conn),
             };
             s.plan_segment("f1", &seg(0, "m0@x")).unwrap();
         }
@@ -1446,7 +1465,7 @@ mod tests {
     }
 
     fn count(s: &CheckpointStore, sql: &str) -> i64 {
-        let conn = s.conn.lock().unwrap();
+        let conn = s.db.lock();
         conn.query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
@@ -1537,9 +1556,7 @@ mod tests {
         s.get_or_create_file(&rec2("f1", "j1")).unwrap();
         s.plan_segment("f1", &seg(0, "m0@x")).unwrap();
         let old = reborn_core::now_unix() - PRUNE_IN_PROGRESS_AFTER_SECS as i64 - 100;
-        s.conn
-            .lock()
-            .unwrap()
+        s.db.lock()
             .execute("UPDATE files SET updated_at = ?1", [old])
             .unwrap();
         // a resume starts the job again
@@ -1581,9 +1598,7 @@ mod tests {
             },
         )
         .unwrap();
-        s.conn
-            .lock()
-            .unwrap()
+        s.db.lock()
             .execute(
                 "INSERT INTO orphan_segments (file_id, idx, message_id, status, reason, created_at)
                  VALUES ('fa', 0, 'orphan@x', 'planned', 'test', ?1)",
@@ -1600,9 +1615,7 @@ mod tests {
 
         let t = reborn_core::now_unix();
         // Move only job A past the cutoff by backdating its updated_at.
-        s.conn
-            .lock()
-            .unwrap()
+        s.db.lock()
             .execute(
                 "UPDATE files SET updated_at = ?1 WHERE file_id = 'fa'",
                 [t - PRUNE_COMPLETED_AFTER_SECS as i64 - 1],
@@ -1659,9 +1672,7 @@ mod tests {
         let mut file = rec2("f1", "j1");
         file.total_segments = 5_001;
         s.get_or_create_file(&file).unwrap();
-        s.conn
-            .lock()
-            .unwrap()
+        s.db.lock()
             .execute_batch(
                 "WITH RECURSIVE sequence(i) AS (
                      SELECT 0 UNION ALL SELECT i + 1 FROM sequence WHERE i < 5000
@@ -1733,7 +1744,7 @@ mod tests {
             assert_eq!(mode, 0);
         }
         let s = CheckpointStore::open(&p).unwrap();
-        let conn = s.conn.lock().unwrap();
+        let conn = s.db.lock();
         let mode: i64 = conn
             .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
             .unwrap();
@@ -1763,20 +1774,16 @@ mod tests {
             .unwrap();
         }
         let s = CheckpointStore::open(&p).unwrap();
-        let mode: i64 = s
-            .conn
-            .lock()
-            .unwrap()
-            .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
-            .unwrap();
+        let mode: i64 =
+            s.db.lock()
+                .query_row("PRAGMA auto_vacuum", [], |r| r.get(0))
+                .unwrap();
         assert_eq!(mode, 2, "auto_vacuum must be INCREMENTAL (2)");
         // Data survived the conversion (plus migrations' new tables).
-        let v: String = s
-            .conn
-            .lock()
-            .unwrap()
-            .query_row("SELECT v FROM t WHERE id = 1", [], |r| r.get(0))
-            .unwrap();
+        let v: String =
+            s.db.lock()
+                .query_row("SELECT v FROM t WHERE id = 1", [], |r| r.get(0))
+                .unwrap();
         assert_eq!(v, "hello");
         // Prune works on the converted DB.
         complete_file_simple(&s, "f1");

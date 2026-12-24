@@ -326,8 +326,8 @@ impl WorkerContext {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&paths.data_dir, std::fs::Permissions::from_mode(0o700))?;
         }
-        let store = CheckpointStore::open(&paths.checkpoint_db())
-            .map_err(|e| WorkerError::Other(e.to_string()))?;
+        let store = CheckpointStore::open_in_ram(&paths.checkpoint_db());
+        reborn_updater::install::on_before_restart(reborn_transfer::checkpoint::flush_all);
         let limits = Arc::new(Limits::new(config.limits.download, config.limits.upload));
         let scheduler = Scheduler::load(config.schedule.clone(), &paths.counters_file());
         let slots = config.limits.max_concurrent_jobs.max(1);

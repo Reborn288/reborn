@@ -137,6 +137,19 @@ impl Par2Config {
         self.max_ram_bytes.unwrap_or_else(default_ram_bytes)
     }
 
+    /// Sets a fixed ceiling, or `None` for auto. Exactly
+    /// [`DEFAULT_MAX_RAM_BYTES`] is read back from the config file as auto, so
+    /// that value is stored a hair lower.
+    pub fn set_max_ram(&mut self, bytes: Option<u64>) {
+        self.max_ram_bytes = bytes.map(|b| {
+            if b == DEFAULT_MAX_RAM_BYTES {
+                b - MIN_MAX_RAM_BYTES
+            } else {
+                b
+            }
+        });
+    }
+
     /// Whether `max_ram_bytes` is auto (not explicitly configured).
     pub const fn is_ram_auto(&self) -> bool {
         self.max_ram_bytes.is_none()
@@ -1215,6 +1228,18 @@ mod tests {
         assert!(!plan.is_capped());
         assert_eq!(plan.recovery_slices, plan.requested_recovery_slices);
         assert!(plan.estimated_ram_bytes() <= auto.effective_max_ram_bytes());
+    }
+
+    #[test]
+    fn a_chosen_128_mib_ceiling_survives_the_config_file() {
+        let mut cfg = Par2Config::default();
+        cfg.set_max_ram(Some(DEFAULT_MAX_RAM_BYTES));
+        let saved = serde_json::to_string(&cfg).unwrap();
+        let loaded: Par2Config = serde_json::from_str(&saved).unwrap();
+        assert!(!loaded.is_ram_auto());
+        assert!(loaded.effective_max_ram_bytes() < DEFAULT_MAX_RAM_BYTES);
+        cfg.set_max_ram(None);
+        assert!(cfg.is_ram_auto());
     }
 
     #[test]

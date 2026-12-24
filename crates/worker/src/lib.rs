@@ -35,4 +35,5 @@ pub use config::{
     NetworkSettings, Paths, ProviderProxy, ProxyProvider, UsenetProfile, WorkerConfig,
 };
 pub use power::{AfterAction, AfterPlan, AfterScope, ScheduledStop, ScheduledStopMode};
+pub use reborn_transfer::checkpoint::flush_all as flush_checkpoints;
 pub use runner::{ProxyCheck, WorkerContext, WorkerError};

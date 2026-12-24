@@ -86,7 +86,11 @@ pub async fn serve(
     let service_shutdown_token = shutdown.clone();
     let shutdown_task = tokio::spawn(async move {
         service_shutdown_token.cancelled().await;
+        // Docker kills the process after 10 s, whatever is still open.
+        let flush = || tokio::task::spawn_blocking(reborn_transfer::checkpoint::flush_all);
+        let _ = flush().await;
         service_shutdown.shutdown().await;
+        let _ = flush().await;
     });
     let result = axum::serve(
         listener,

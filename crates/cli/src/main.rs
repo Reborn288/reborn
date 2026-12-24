@@ -187,6 +187,11 @@ enum Cmd {
         /// Connections per file downloaded from AllDebrid (1-10, default 3).
         #[arg(long)]
         download_connections: Option<usize>,
+        /// Most RAM the PAR2 recovery data of one file may take, e.g. "1 GB"
+        /// ("auto": decided from the machine's free memory). For servers
+        /// whose provider limits your memory from outside.
+        #[arg(long, value_parser = parse_par2_ram)]
+        par2_ram: Option<Par2Ram>,
     },
     /// Check for updates or apply a signed release update immediately.
     Update {
@@ -201,6 +206,21 @@ enum Cmd {
         #[command(subcommand)]
         what: Option<ScheduleCmd>,
     },
+}
+
+/// `--par2-ram`: a size, or `None` for "auto".
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Par2Ram(Option<u64>);
+
+fn parse_par2_ram(s: &str) -> Result<Par2Ram, String> {
+    if s.eq_ignore_ascii_case("auto") {
+        return Ok(Par2Ram(None));
+    }
+    let bytes = s.parse::<ByteSize>().map_err(|e| e.to_string())?.0;
+    if bytes < 64_000_000 {
+        return Err("at least 64 MB, or \"auto\"".into());
+    }
+    Ok(Par2Ram(Some(bytes)))
 }
 
 #[derive(Subcommand)]
@@ -469,8 +489,9 @@ async fn run_upload(args: upload::UploadArgs) -> Result<(), String> {
     let mut out = upload::Stdout;
     let result = tokio::select! {
         r = upload::run_upload(&app, &renamer, args, &mut out) => r,
-        _ = tokio::signal::ctrl_c() => Err("stopped; run the same command again to resume".into()),
+        _ = stop_signal() => Err("stopped; run the same command again to resume".into()),
     };
+    let _ = tokio::task::spawn_blocking(reborn_transfer::checkpoint::flush_all).await;
     app.shutdown().await;
     // This process ends now: do not leave it to the cleaner's thread.
     let copies = app.copies();
@@ -906,6 +927,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             let finished_cleanly = drained_cleanly.load(Ordering::Acquire)
                 || (max_jobs.is_some() && !stop.is_cancelled());
             if poweroff && finished_cleanly {
+                reborn_transfer::checkpoint::flush_all();
                 reborn_worker::power::poweroff_host()?;
             }
         }
@@ -916,6 +938,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             upload,
             buffer,
             download_connections,
+            par2_ram,
         } => {
             if let Some(d) = download {
                 config.limits.download = d;
@@ -929,13 +952,20 @@ async fn run(cli: Cli) -> Result<(), String> {
             if let Some(c) = download_connections {
                 config.limits.download_connections = c;
             }
+            if let Some(Par2Ram(ram)) = par2_ram {
+                config.par2.set_max_ram(ram);
+            }
             config.save(&paths.config_file).map_err(|e| e.to_string())?;
             println!(
-                "download: {}  upload: {}  buffers: {}  connections per file: {}",
+                "download: {}  upload: {}  buffers: {}  connections per file: {}  PAR2 RAM: {}",
                 config.limits.download,
                 config.limits.upload,
                 config.limits.buffer_budget,
-                config.limits.download_connections
+                config.limits.download_connections,
+                config
+                    .par2
+                    .max_ram_bytes
+                    .map_or("auto".into(), |b| ByteSize(b).to_string())
             );
         }
         Cmd::Schedule { what } => {
@@ -1138,11 +1168,13 @@ async fn run(cli: Cli) -> Result<(), String> {
             {
                 let c = control.clone();
                 tokio::spawn(async move {
-                    if tokio::signal::ctrl_c().await.is_ok() {
+                    if stop_signal().await {
                         eprintln!(
                             "\nStopping… progress is saved; run the same command again to resume."
                         );
                         c.cancel();
+                        let _ = tokio::task::spawn_blocking(reborn_transfer::checkpoint::flush_all)
+                            .await;
                     }
                 });
             }
@@ -1768,12 +1800,27 @@ fn ctrl_c_token() -> tokio_util::sync::CancellationToken {
     let t = tokio_util::sync::CancellationToken::new();
     let t2 = t.clone();
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
+        if stop_signal().await {
             eprintln!("\nStopping…");
             t2.cancel();
+            // Whoever asked may not wait for the end of the transfer.
+            let _ = tokio::task::spawn_blocking(reborn_transfer::checkpoint::flush_all).await;
         }
     });
     t
+}
+
+/// Ctrl-C, or the SIGTERM of `docker stop` and systemd.
+async fn stop_signal() -> bool {
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        return tokio::select! {
+            r = tokio::signal::ctrl_c() => r.is_ok(),
+            r = term.recv() => r.is_some(),
+        };
+    }
+    tokio::signal::ctrl_c().await.is_ok()
 }
 
 async fn run_update(check_only: bool, action: Option<&UpdateAction>) -> Result<(), String> {
@@ -1866,7 +1913,10 @@ async fn main() -> ExitCode {
         )
         .with_writer(std::io::stderr)
         .init();
-    match run(Cli::parse()).await {
+    let result = run(Cli::parse()).await;
+    // Tasks still alive may hold the checkpoints: do not count on their drop.
+    let _ = tokio::task::spawn_blocking(reborn_transfer::checkpoint::flush_all).await;
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {}", reborn_core::redact(&e));

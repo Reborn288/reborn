@@ -963,7 +963,8 @@ impl Engine {
         // Decided once per file, so that the planned set and the one recorded
         // for a retry use the same budget.
         if cfg.par2.is_enabled() && cfg.par2.max_ram_bytes.is_none() {
-            cfg.par2.max_ram_bytes = Some(reborn_par2::auto_ram_bytes());
+            let needed = rec.size / 100 * u64::from(cfg.par2.redundancy_percent);
+            cfg.par2.max_ram_bytes = Some(reborn_par2::auto_ram_bytes_for(needed));
         }
         if !allow_par2 {
             cfg.obfuscation.sanitize_media = false;
@@ -1670,16 +1671,21 @@ async fn read_loop(
                 let (tx, mut rx) = mpsc::channel::<Bytes>(16);
                 let stop_par2 = ctx.stop.clone();
                 let handle = tokio::task::spawn_blocking(move || {
-                    while let Some(chunk) = rx.blocking_recv() {
-                        if stop_par2.is_cancelled() {
-                            return Ok(Vec::new());
-                        }
+                    while !stop_par2.is_cancelled()
+                        && let Some(chunk) = rx.blocking_recv()
+                    {
                         enc.push_bytes(chunk);
                     }
-                    if stop_par2.is_cancelled() {
-                        return Ok(Vec::new());
+                    let volumes = if stop_par2.is_cancelled() {
+                        drop(enc);
+                        Ok(Vec::new())
+                    } else {
+                        enc.finish()
+                    };
+                    if volumes.as_ref().map_or(true, Vec::is_empty) {
+                        reborn_par2::release_freed_ram();
                     }
-                    enc.finish()
+                    volumes
                 });
                 (Some(tx), Some(handle), false, capped)
             } else {

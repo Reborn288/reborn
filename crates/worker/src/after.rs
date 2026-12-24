@@ -735,9 +735,12 @@ impl AfterStop {
         };
         self.save_paused(&paused);
         let run = self.poweroff.lock().unwrap().clone();
-        let result = tokio::task::spawn_blocking(move || run())
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
+        let result = tokio::task::spawn_blocking(move || {
+            reborn_transfer::checkpoint::flush_all();
+            run()
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
         if let Err(e) = &result {
             let error = reborn_core::redact(e);
             tracing::error!(%error, "host poweroff failed");

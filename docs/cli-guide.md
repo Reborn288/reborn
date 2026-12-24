@@ -348,6 +348,18 @@ reborn limits --download "20 MB/s" --upload "100 Mbps" --buffer "64 MiB"
 `MB/s` son bytes (1 MB = 1 000 000 B); `Mbps` son bits (100 Mbps = 12,5 MB/s).
 `unlimited` = sin límite.
 
+RAM de los datos de reparación (PAR2). Por defecto es automática: cada archivo
+coge la que necesita mientras se sube, sin pasar de la que haya libre ni de
+8 GB (6 GB en máquinas con más de 64 GB de RAM), y la devuelve al terminar.
+Fíjala solo si tu proveedor te limita la memoria por fuera y Reborn no puede
+verlo (una seedbox, por ejemplo). Cuenta por cada worker, y con menos RAM los
+archivos grandes llevan menos reparación:
+
+```sh
+reborn limits --par2-ram "4 GB"
+reborn limits --par2-ram auto
+```
+
 Horario, días, cuotas diarias, tope total y descansos se pueden configurar tanto desde la interfaz (`reborn web` → Ajustes → «Horario y límites») como directamente desde la CLI con `reborn schedule`:
 
 ```sh
