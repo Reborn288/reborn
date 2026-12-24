@@ -130,7 +130,7 @@ const PRUNABLE_HAVING: &str = "HAVING (max(f.updated_at) < ?1
 /// Retention: a job with only `complete` files is pruned once untouched this
 /// long. Completed files may be re-run to rebuild the NZB without re-posting,
 /// so they are kept long enough for prompt retries/coordinator reconciles.
-pub const PRUNE_COMPLETED_AFTER_SECS: u64 = 6 * 3600;
+pub const PRUNE_COMPLETED_AFTER_SECS: u64 = 15 * 60;
 /// Retention: a job with any `in_progress` file is pruned only once untouched
 /// this long, so a worker restart can still resume it.
 pub const PRUNE_IN_PROGRESS_AFTER_SECS: u64 = 72 * 3600;
