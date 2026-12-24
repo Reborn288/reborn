@@ -8,9 +8,9 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > **Mejor en servidores y seedbox (2026-12-24)** — **Implementado y simulado; pendiente de
 > validar en una seedbox real y en Windows**. La huella SHA-256 del archivo se calcula en su
 > propio hilo mientras se lee el trozo siguiente; los checkpoints viven en RAM con copia en
-> disco (D47); los de trabajos entregados se borran a los 15 min en vez de a las 6 h; y PAR2
+> disco (D48); los de trabajos entregados se borran a los 15 min en vez de a las 6 h; y PAR2
 > usa la memoria libre que necesite cada archivo, la devuelve al terminar y se puede fijar
-> a mano (D48). Límites: tras un corte de luz se repite como mucho lo subido desde la última
+> a mano (D49). Límites: tras un corte de luz se repite como mucho lo subido desde la última
 > copia (unos 5 min); una versión anterior abierta a la vez sobre la misma carpeta no
 > respeta `checkpoints.lock`.
 
