@@ -19,6 +19,7 @@ mod telegram;
 mod turbo;
 mod upload;
 mod upload_addons;
+mod upload_links;
 
 use reborn_worker::service::{LocalService, Overview, Res};
 use reborn_worker::{AfterAction, AfterPlan, ScheduledStop, WorkerConfig};
@@ -285,6 +286,7 @@ pub fn run() {
         .manage(Arc::clone(&state))
         .manage(upload::DirectDownload::default())
         .manage(reborn_renamer::addons::AddonState::default())
+        .manage(reborn_renamer::links::LinksState::default())
         .manage(reborn_renamer::preview::PreviewServer::default())
         .manage(renamer)
         .setup(move |app| {
@@ -446,6 +448,22 @@ pub fn run() {
             upload::up_fresh,
             upload::up_add_link,
             upload::up_add_addon_stream,
+            upload_links::lk_search,
+            upload_links::lk_title,
+            upload_links::lk_poster,
+            upload_links::lk_versions,
+            upload_links::lk_check,
+            upload_links::lk_send,
+            upload_links::lk_direct,
+            upload_links::lk_magnets,
+            upload_links::lk_nebula,
+            upload_links::lk_nebula_update,
+            upload_links::lk_nebula_resolved,
+            upload_links::lk_listener,
+            upload_links::lk_listener_install,
+            upload_links::lk_listener_remove,
+            upload_links::lk_listen,
+            upload_links::lk_clip,
             upload_addons::up_addon_connect,
             upload_addons::up_addon_list,
             upload_addons::up_addon_open,

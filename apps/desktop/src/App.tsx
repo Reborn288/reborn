@@ -9,6 +9,7 @@ import ServerPicker from "./components/ServerPicker";
 import Dashboard from "./pages/Dashboard";
 import MediaRenamer from "./pages/MediaRenamer";
 import Catalog from "./pages/Catalog";
+import Links, { type LinkBatch, type LinkTarget } from "./pages/Links";
 import Requests from "./pages/Requests";
 import SettingsPage, { type LeaveGuard } from "./pages/SettingsPage";
 import Upload from "./pages/Upload";
@@ -19,6 +20,11 @@ export default function App() {
   useSpeedUnit(); // every speed on screen follows the chosen unit
   const { i18n, t } = useTranslation();
   const [page, setPage] = useState<Page>("collaborate");
+  // the title «Peticiones» asks to look for
+  const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
+  // or the several ticked there
+  const [linkBatch, setLinkBatch] = useState<LinkBatch | null>(null);
+  const openLinks = (target: LinkTarget | null, batch: LinkBatch | null) => { setLinkTarget(target); setLinkBatch(batch); go("links"); };
   const [ov, setOv] = useState<Overview | null>(null);
   const [setup, setSetup] = useState(false);
   const [focus, setFocus] = useState<FixTarget>(null);
@@ -155,8 +161,9 @@ export default function App() {
   if (page === "settings") body = <SettingsPage ov={ov} focus={focus} onRecheck={refresh} leaveGuard={leaveGuard} />;
   else if (page === "renamer" && !isWeb()) body = <MediaRenamer onSettings={openSettings} settingsVersion={settingsVersion} />;
   else if (page === "upload") body = <Upload ov={ov} onSettings={openSettings} onChanged={refresh} settingsVersion={settingsVersion} onRenamer={webUi() ? undefined : () => go("renamer")} />;
-  else if (page === "catalog") body = <Catalog ov={ov} />;
-  else if (page === "requests") body = <Requests />;
+  else if (page === "catalog") body = <Catalog ov={ov} onLinks={(target) => openLinks(target, null)} onLinksMany={(titles) => openLinks(null, { titles, origin: "catalog" })} />;
+  else if (page === "requests") body = <Requests onLinks={(target) => openLinks(target, null)} onLinksMany={(titles) => openLinks(null, { titles, origin: "requests" })} />;
+  else if (page === "links") body = <Links target={linkTarget} batch={linkBatch} onBack={go} onUpload={() => go("upload")} onListenSettings={() => openSettings("listening")} />;
   else if (setup)
     body = (
       <Setup
@@ -171,7 +178,7 @@ export default function App() {
   else body = <Dashboard ov={ov} onSettings={(target) => openSettings(target ?? null)} onChanged={refresh} />;
   return (
     <div className="flex h-screen overflow-hidden">
-      <Sidebar page={page} onPage={go} ov={ov} nick={nick} onRecheck={refresh} onLogout={isWeb() && passwordRequired ? logOut : null} />
+      <Sidebar page={page} onPage={(next) => { setLinkTarget(null); setLinkBatch(null); go(next); }} ov={ov} nick={nick} onRecheck={refresh} onLogout={isWeb() && passwordRequired ? logOut : null} />
       <main className="min-w-0 flex-1 overflow-y-auto">
         <StopBanner ov={ov} onChanged={refresh} />
         {body}

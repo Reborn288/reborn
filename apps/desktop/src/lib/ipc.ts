@@ -705,6 +705,105 @@ export const stremio = {
   streams: (kind: StremioKind, id: string) => call<StremioStreams>("up_addon_streams", { kind, id }),
 };
 
+export type LinkKind = "movie" | "series";
+export type LinkProvider = "torrentio" | "peerflix" | "addons" | "nebula";
+export interface LinkTitle {
+  id: string;
+  kind: LinkKind;
+  name: string;
+  year: string;
+  /** Only from TMDB; otherwise it is asked for by its id. */
+  poster: string | null;
+}
+export interface LinkSheet extends LinkTitle {
+  tmdb_id: number | null;
+  overview: string;
+  seasons: { season: number; episodes: LinkEpisode[] }[];
+  /** Some season is numbered in another way on TMDB. */
+  renumbered: boolean;
+}
+export interface LinkEpisode {
+  episode: number;
+  name: string;
+  date: string;
+  /** Season and number on TMDB: what requests and Reborn's catalog call it. */
+  tmdb: [number, number][];
+  in_reborn: boolean;
+}
+export interface LinkVersion {
+  id: number;
+  found_in: string[];
+  release: string;
+  file: string | null;
+  quality: string;
+  resolution: number;
+  audio: ("cast" | "lat" | "esp" | "eng" | "multi")[];
+  size: number | null;
+  seeders: number;
+  torrent: boolean;
+  /** Whether it can be downloaded at once; null: not asked yet. */
+  cached: boolean | null;
+  /** The Nebula reference to ask for before using it. */
+  nebula: string | null;
+  details: string | null;
+  /** The languages are what its uploader said. */
+  declared: boolean;
+  warnings: ("other_title" | "odd_length")[];
+}
+export interface LinkDirect { url: string; name: string; size: number }
+export interface LinkNebula { ready: boolean; updating: boolean; links: number; updated: number; error?: string }
+export interface LinkQuery {
+  id: string;
+  kind: LinkKind;
+  season: number | null;
+  episode: number | null;
+  tmdb_id: number | null;
+  tmdb: [number, number][];
+  any_language: boolean;
+  providers: LinkProvider[];
+}
+export interface LinkTrack {
+  track: number;
+  tag: string;
+  codec: string;
+  channels: number;
+  language: string | null;
+  probability: number;
+  votes: number;
+  samples: number;
+}
+export interface LinkHeard { tracks: LinkTrack[]; duration: number }
+export interface LinkClip extends LinkHeard { audio: string }
+export interface LinkListener {
+  state: "unsupported" | "absent" | "installing" | "ready";
+  download: number;
+  disk: number;
+  done: number;
+  error?: string;
+}
+
+/** «Buscar enlaces». */
+export const links = {
+  search: (query: string, kind: LinkKind) => call<LinkTitle[]>("lk_search", { query, kind }),
+  title: (id: string, kind: LinkKind) => call<LinkSheet>("lk_title", { id, kind }),
+  poster: (id: string) => call<string | null>("lk_poster", { id }),
+  versions: (query: LinkQuery) =>
+    call<{ versions: LinkVersion[]; failed: string[] }>("lk_versions", { query }),
+  check: (ids: number[]) => call<Record<number, boolean>>("lk_check", { ids }),
+  send: (ids: number[], kind: LinkKind, tmdbId: number | null) =>
+    call<{ sent: number[]; failed: [number, string][]; added: number; identified: number; skipped: string[] }>("lk_send", { ids, kind, tmdbId }),
+  direct: (id: number) => call<LinkDirect>("lk_direct", { id }),
+  magnets: (ids: number[]) => call<Record<number, string>>("lk_magnets", { ids }),
+  nebula: () => call<LinkNebula>("lk_nebula"),
+  nebulaUpdate: () => call<LinkNebula>("lk_nebula_update"),
+  nebulaResolved: (reference: string, url: string, previous: string | null) => call<null>("lk_nebula_resolved", { reference, url, previous }),
+  listener: () => call<LinkListener>("lk_listener"),
+  listenerInstall: () => call<LinkListener>("lk_listener_install"),
+  listenerRemove: () => call<LinkListener>("lk_listener_remove"),
+  listen: (id: number) => call<LinkHeard>("lk_listen", { id }),
+  clip: (id: number, track: number, fromSecs: number) => call<LinkClip>("lk_clip", { id, track, fromSecs }),
+};
+
 export const uploads = {
   start: (ids: number[], account: string | null) => call<{ started: number[]; failed: [number, string][]; state: RenamerState }>("up_start", { ids, account }),
   list: () => call<LocalUpload[]>("up_list"),

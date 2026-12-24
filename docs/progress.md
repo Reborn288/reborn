@@ -1220,3 +1220,55 @@ y preparar fuentes de archivos HTTPS en la lista de revisión de «Subir».
 HTTP de las fuentes directas. **Simulado:** importación y flujo de publicación, y toda la
 parte web (API con un addon local y pantalla en tamaño móvil con `VITE_MOCK=1`).
 **Pendiente:** probar la web con un addon real y en un Docker real.
+
+## «Buscar enlaces»
+
+**Implementado en escritorio y en la interfaz web.** Busca una película o serie por título
+(Cinemeta, o TMDB si hay clave) o por su enlace de TMDB o IMDb, y reúne las versiones de
+Torrentio, Peerflix, los addons guardados y Nebula. Ordena primero el castellano, filtra por calidad,
+tamaño e idioma, y envía las elegidas a la lista de «Subir» sin empezar la subida. De un pack
+solo se añade el capítulo elegido. «Peticiones» y «Catálogo» abren el título con un botón.
+
+- **Qué tiene AllDebrid** (`crates/worker/src/magnet_cache.rs`): su API solo lo dice después
+  de añadir el magnet a la cuenta. Los que no tiene se quitan enseguida, y nunca los que ya
+  estaban en la cuenta. Se pregunta al pulsar el botón y en los lotes, 40 versiones cada vez.
+- **Uno o varios a la vez** (`apps/desktop/src/pages/LinksBatch.tsx`): un título (entero, una
+  temporada o un capítulo) o los marcados en «Peticiones» o «Catálogo». De cada capítulo elige la mejor
+  versión que AllDebrid ya tiene, en una línea con su proveedor y lo que se está haciendo con ella; la deja
+  cambiar, puede escuchar las dudosas y las envía juntas, como magnets (o Nebula) o como enlaces directos; al enviar, las peticiones pendientes pueden quedar «En curso». De lo pedido
+  por temporada o serie se salta lo que Reborn ya tiene. Si un capítulo pedido no
+  existe, lo dice.
+- **Numeración** (`crates/renamer/src/links/numbers.rs`): los buscadores usan la de Cinemeta y
+  las peticiones, el catálogo y Nebula la de TMDB. Una temporada con los mismos capítulos en las
+  dos es la misma; las demás se emparejan por la fecha de emisión (un día arriba o abajo).
+  Un título sin id de IMDb se busca solo en los addons y en Nebula.
+- **Nebula** (`crates/renamer/src/links/nebula.rs`): catálogo público de enlaces de 1fichier.
+  Se comprueba la firma del índice y la huella de cada parte, se guarda en SQLite (unos 60 MB en
+  la carpeta de datos) y cada 3 horas se baja solo lo que cambia. La dirección de cada enlace la
+  pide la interfaz desde el equipo del usuario, una cada dos segundos; si el servicio la rechaza,
+  no se insiste hasta pasado un rato. Solo se aceptan direcciones de 1fichier.
+- **PeLis**: su manifiesto personal se guarda en «Ajustes → Buscar enlaces» como un addon más. Lo que
+  no marca con ⚡ no se elige solo, y su vídeo de aviso no se toma por la película. El enlace directo
+  de un addon es el del archivo final, porque su propia dirección puede llevar claves.
+- **Peerflix**: se consulta sin configuración y se dejan las versiones con audio en español. Un manifiesto
+  propio, en los mismos ajustes, la sustituye; tiene que dar magnets, así que se crea sin debrid.
+- **Enlaces directos y magnets**: se copian o se guardan en `.m3u` o `.txt`. El enlace directo
+  es de la cuenta y de la conexión del equipo donde corre Reborn: la interfaz avisa antes de
+  abrirlo en otro.
+- **Escucha opcional** (`crates/renamer/src/links/listen.rs`): detecta el idioma de cada pista
+  y reproduce fragmentos de 30 segundos. El botón de los auriculares detecta y el de ▶ reproduce. No va dentro de la app:
+  se descarga en «Ajustes → Buscar enlaces», que dice cuánto se
+  descarga y cuánto ocupa (282 MB y 368 MB en Windows de 64 bits) antes de empezar, y permite
+  cancelar y quitarlo. Las descargas tienen versión y SHA-256 fijos. Lo escuchado se recuerda
+  30 días en el navegador.
+- Las direcciones de las fuentes y los hashes solo salen del backend al pedir un enlace directo
+  o un magnet.
+
+**Validado (Windows):** Cinemeta, Torrentio, Peerflix y el catálogo de Nebula reales; descarga, detección, reproducción
+y borrado de la escucha con un vídeo de prueba y las etiquetas de idioma cambiadas.
+**Validado (Linux x64, Docker, cuenta real):** la comprobación en AllDebrid (se quitan los que no
+tiene y no se toca ningún magnet anterior), el envío a «Subir», la instalación de la escucha y la
+reproducción de un fragmento. `whisper-cli` usa `libgomp` del sistema: si falta, la interfaz pide
+instalar `libgomp1`. **Pendiente:** PeLis con un manifiesto real y el envío de Nebula con una cuenta real; el resultado de la detección en Linux (arranca, pero la prueba
+se cortó antes de terminar) y su lentitud con varias pistas; la imagen oficial de Docker, Linux y
+Windows ARM, y macOS, donde hay que instalar antes `ffmpeg` y `whisper-cpp`.
