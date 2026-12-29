@@ -14,7 +14,7 @@ import { draftFrom } from "../components/UsenetForm";
 import AccountChoice from "../components/AccountChoice";
 import { ManifestCard, NebulaCard } from "../components/SourceCards";
 import TurboCard from "../components/TurboCard";
-import { Button, Field, Input, More, Notice, PasswordInput, Section } from "../components/ui";
+import { Button, Field, Input, More, Notice, PasswordInput, Section, Switch } from "../components/ui";
 import { setTheme, theme, type Theme } from "../lib/theme";
 import { SPEED_LABEL, useSpeedUnit } from "../lib/units";
 import TelegramSettings from "../components/TelegramSettings";
@@ -524,6 +524,13 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
                 </div>
               )}
             </div>
+            <Switch
+              checked={cfg.coordinator.copy_to_1fichier === true}
+              onChange={(on) => void saveImmediate((current) => ({ ...current, coordinator: { ...current.coordinator, copy_to_1fichier: on } }), t(on ? "settings.copiesOn" : "settings.copiesOff"))}
+              label={t("settings.copies")}
+              hint={t("settings.copiesHint")}
+              disabled={busy}
+            />
             {newUrl !== null && (
               <Field label={t("settings.newUrl")} hint={t("settings.newUrlHint")}>
                 <div className="flex gap-2">

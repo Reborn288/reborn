@@ -4,14 +4,16 @@
 
 use bytes::Bytes;
 use data_encoding::HEXLOWER;
-use futures::{StreamExt, stream};
+use futures::{Stream, StreamExt, stream};
 use reborn_core::ids::random_token;
 use reborn_providers::net_guard::{NetPolicy, guarded_client, guarded_upload_client};
 use reborn_providers::{ByteSource, SourceError};
+use reborn_transfer::Progress;
 use reborn_transfer::limiter::Limits;
 use reqwest::header;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -67,7 +69,7 @@ impl From<SourceError> for UploadError {
 }
 
 /// A file 1Fichier has stored.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Uploaded {
     pub download: String,
     pub remove_code: String,
@@ -110,7 +112,7 @@ struct Turn {
 }
 
 impl Pace {
-    fn paused(&self) -> bool {
+    pub(crate) fn paused(&self) -> bool {
         let until = self.0.lock().unwrap().paused_until;
         until.is_some_and(|t| t > Instant::now())
     }
@@ -142,6 +144,12 @@ pub struct OneFichier {
     limits: Arc<Limits>,
     stall: Duration,
     pace: Arc<Pace>,
+    /// Traffic of every upload, for the quotas.
+    pub progress: Arc<Progress>,
+    /// The current upload was sent to the end: cutting it saves nothing.
+    pub(crate) whole: Arc<AtomicBool>,
+    /// When the current upload began.
+    pub(crate) began: Mutex<Instant>,
 }
 
 impl OneFichier {
@@ -156,6 +164,9 @@ impl OneFichier {
             limits,
             stall: STALL,
             pace,
+            progress: Arc::default(),
+            whole: Arc::default(),
+            began: Mutex::new(Instant::now()),
         })
     }
 
@@ -219,6 +230,18 @@ impl OneFichier {
         sha256: Option<&str>,
         name: &str,
     ) -> Result<Uploaded, UploadError> {
+        let end = self.send(source, size, sha256, name).await?;
+        self.link(&end, size).await.map_err(UploadError::spent)
+    }
+
+    /// Uploads the file and returns the address that tells its link.
+    pub(crate) async fn send(
+        &self,
+        source: &dyn ByteSource,
+        size: u64,
+        sha256: Option<&str>,
+        name: &str,
+    ) -> Result<reqwest::Url, UploadError> {
         let request = self
             .api
             .post(format!("{}/upload/get_upload_server.cgi", self.base))
@@ -233,26 +256,35 @@ impl OneFichier {
 
         // The file as the only multipart part. What ends the body early is
         // kept apart: reqwest only says that sending it failed.
+        *self.began.lock().unwrap() = Instant::now();
         let boundary = format!("----reborn{}", random_token());
         let head = format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"file[]\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
         );
         let tail = format!("\r\n--{boundary}--\r\n");
         let length = head.len() as u64 + size + tail.len() as u64;
-        let moved = Arc::new(Mutex::new(Instant::now()));
         let hash = Arc::new(Mutex::new(Sha256::new()));
         let cut: Arc<Mutex<Option<UploadError>>> = Arc::default();
         let opened = source.open(0).await;
         let opened = opened.map_err(|e| UploadError::from(e).spent())?;
-        let content = opened.stream.then({
+        let moved = Arc::new(Mutex::new(Instant::now()));
+        // Who a stall is to blame on: Usenet, while a read of it is waiting.
+        let reading = Arc::new(AtomicBool::new(false));
+        let read = watched(opened.stream, Arc::clone(&reading));
+        let content = read.then({
             let (moved, hash) = (Arc::clone(&moved), Arc::clone(&hash));
-            let limits = Arc::clone(&self.limits);
+            let (limits, progress) = (Arc::clone(&self.limits), Arc::clone(&self.progress));
             move |chunk| {
                 let (moved, hash, limits) = (moved.clone(), hash.clone(), limits.clone());
+                let progress = Arc::clone(&progress);
                 async move {
                     let chunk = chunk?;
                     limits.download.acquire(chunk.len() as u64).await;
                     limits.upload.acquire(chunk.len() as u64).await;
+                    let len = chunk.len() as u64;
+                    progress.bytes_downloaded.fetch_add(len, Ordering::Relaxed);
+                    progress.bytes_uploaded.fetch_add(len, Ordering::Relaxed);
+                    progress.bytes_confirmed.fetch_add(len, Ordering::Relaxed);
                     hash.lock().unwrap().update(&chunk);
                     *moved.lock().unwrap() = Instant::now();
                     Ok(chunk)
@@ -260,7 +292,7 @@ impl OneFichier {
             }
         });
         let want = sha256.map(str::to_ascii_lowercase);
-        let sent_all = Arc::clone(&moved);
+        let (sent_all, whole) = (Arc::clone(&moved), Arc::clone(&self.whole));
         let last = stream::once(async move {
             *sent_all.lock().unwrap() = Instant::now() + ANSWER;
             let got = HEXLOWER.encode(&hash.lock().unwrap().clone().finalize());
@@ -269,7 +301,10 @@ impl OneFichier {
                 Some(want) if want != got => Err(UploadError::Task(
                     "the content on Usenet is not the catalog's (SHA-256)".into(),
                 )),
-                _ => Ok(Bytes::from(tail)),
+                _ => {
+                    whole.store(true, Ordering::Relaxed);
+                    Ok(Bytes::from(tail))
+                }
             }
         });
         let body = stream::once(async move { Ok(Bytes::from(head)) })
@@ -297,7 +332,13 @@ impl OneFichier {
             .body(reqwest::Body::wrap_stream(body));
         let sent = tokio::select! {
             sent = self.ask(request) => sent,
-            _ = stalled(&moved, self.stall) => Err(UploadError::Task("the upload stalled".into())),
+            _ = stalled(&moved, self.stall) => {
+                if reading.load(Ordering::Relaxed) {
+                    let usenet = UploadError::Task("Usenet stopped answering".into());
+                    cut.lock().unwrap().get_or_insert(usenet);
+                }
+                Err(UploadError::Task("the upload stalled".into()))
+            }
         };
         let headers = match sent {
             Ok((headers, _)) => headers,
@@ -307,16 +348,26 @@ impl OneFichier {
             }
         };
 
-        // The file is there and only its link is missing: ask again rather
-        // than upload it twice.
-        let end = match headers.get(header::LOCATION).map(|l| l.to_str()) {
+        match headers.get(header::LOCATION).map(|l| l.to_str()) {
             Some(Ok(location)) => url.join(location),
             _ => url.join(&format!("/end.pl?xid={}", server.id)),
         }
-        .map_err(|_| UploadError::Task("1fichier: bad end.pl address".into()))?;
+        .map_err(|_| UploadError::Task("1fichier: bad end.pl address".into()))
+    }
+
+    /// The link of a file that is already there. `Worker`: 1Fichier did not
+    /// answer, so ask again later rather than upload it twice.
+    pub(crate) async fn link(
+        &self,
+        end: &reqwest::Url,
+        size: u64,
+    ) -> Result<Uploaded, UploadError> {
+        let mut answered = false;
         for attempt in 1..=5 {
             let request = self.api.get(end.clone()).header("JSON", "1");
-            if let Ok((_, text)) = self.ask(request).await
+            let answer = self.ask(request).await;
+            answered = answer.is_ok();
+            if let Ok((_, text)) = answer
                 && let Ok(report) = serde_json::from_str::<Report>(&text)
                 && let Some(link) = report.links.into_iter().next()
             {
@@ -328,8 +379,12 @@ impl OneFichier {
             }
             tokio::time::sleep(Duration::from_millis(1500) * attempt).await;
         }
-        let no_link = "1fichier: no link for the uploaded file";
-        Err(self.failing(UploadError::Task(no_link.into())))
+        let no_link = String::from("1fichier: no link for the uploaded file");
+        Err(self.failing(if answered {
+            UploadError::Task(no_link)
+        } else {
+            UploadError::Worker(no_link)
+        }))
     }
 
     /// Files only go to 1Fichier's own servers (or to the local mock, the
@@ -364,6 +419,16 @@ fn stored(link: Link, size: u64) -> Result<Uploaded, UploadError> {
     })
 }
 
+/// `stream`, with `reading` set while the next chunk is being waited for.
+fn watched<S: Stream + Unpin>(stream: S, reading: Arc<AtomicBool>) -> impl Stream<Item = S::Item> {
+    stream::unfold((stream, reading), |(mut stream, reading)| async {
+        reading.store(true, Ordering::Relaxed);
+        let chunk = stream.next().await;
+        reading.store(false, Ordering::Relaxed);
+        Some((chunk?, (stream, reading)))
+    })
+}
+
 /// Ends `limit` after `moved`, which may be in the future.
 async fn stalled(moved: &Mutex<Instant>, limit: Duration) {
     loop {
@@ -395,6 +460,15 @@ fn refusal(status: u16, text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Else the silence of 1Fichier after the last chunk is Usenet's fault.
+    #[tokio::test]
+    async fn nothing_is_being_read_once_the_file_ends() {
+        let reading = Arc::new(AtomicBool::new(false));
+        let mut read = Box::pin(watched(stream::iter([1]), Arc::clone(&reading)));
+        assert_eq!((read.next().await, read.next().await), (Some(1), None));
+        assert!(!reading.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn tells_a_refusal_from_an_answer() {

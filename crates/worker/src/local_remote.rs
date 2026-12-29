@@ -292,7 +292,7 @@ impl RemoteListing {
     }
 }
 
-const VIDEO_EXTENSIONS: &[&str] = &[
+pub(crate) const VIDEO_EXTENSIONS: &[&str] = &[
     "3gp", "avi", "divx", "flv", "m2ts", "m4v", "mk3d", "mkv", "mov", "mp4", "mpeg", "mpg", "mts",
     "ogm", "rmvb", "ts", "vob", "webm", "wmv", "xvid",
 ];

@@ -10,7 +10,7 @@
 //! * joining requires the user's explicit consent and can be undone at any
 //!   time ([`leave`]).
 
-use crate::copy::CopyRunner;
+use crate::copy::{CopyAssignment, CopyRoom, CopyRunner, Ran};
 use crate::nzb_source::{DEFAULT_PIPELINE, NzbFetch};
 use crate::onefichier::OneFichier;
 use crate::runner::{JobResult, RunObserver, WorkerContext, WorkerError};
@@ -64,6 +64,26 @@ fn validate_url(raw: &str) -> Result<url::Url, CoordError> {
         "http" if loopback => Ok(u),
         _ => Err(CoordError::Insecure),
     }
+}
+
+/// The one claim of every kind of work. The protocol crate does not have the
+/// fields of the copies yet: older coordinators ignore them.
+#[derive(serde::Serialize)]
+struct ClaimBody {
+    #[serde(flatten)]
+    base: proto::ClaimRequest,
+    supports_copy: bool,
+    #[serde(flatten)]
+    room: CopyRoom,
+}
+
+/// Its answer: a job, a copy or nothing.
+#[derive(serde::Deserialize)]
+pub struct Claim {
+    #[serde(flatten)]
+    pub base: proto::ClaimResponse,
+    #[serde(default)]
+    pub copy: Option<CopyAssignment>,
 }
 
 pub struct CoordinatorClient {
@@ -174,12 +194,6 @@ impl CoordinatorClient {
 
     // ───── Copy (Usenet -> 1Fichier) ─────
 
-    pub(crate) async fn copy_claim(&self) -> Result<crate::copy::CopyClaimResponse, CoordError> {
-        self.post("copy/claim", &serde_json::json!({}), true)
-            .await?
-            .ok_or_else(|| CoordError::Http("no copy claim response".into()))
-    }
-
     pub(crate) async fn copy_nzb(
         &self,
         task_id: i64,
@@ -210,11 +224,13 @@ impl CoordinatorClient {
         &self,
         task_id: i64,
         lease_token: &str,
+        file: Option<(u64, Option<&str>)>,
     ) -> Result<i64, CoordError> {
+        let (size, name) = file.unzip();
         let v: serde_json::Value = self
             .post(
                 &format!("copy/{task_id}/renew"),
-                &serde_json::json!({ "lease_token": lease_token }),
+                &serde_json::json!({ "lease_token": lease_token, "size": size, "name": name.flatten() }),
                 true,
             )
             .await?
@@ -240,14 +256,14 @@ impl CoordinatorClient {
         lease_token: &str,
         error: &str,
         release: bool,
+        paused: Option<serde_json::Value>,
     ) -> Result<(), CoordError> {
-        self.post::<_, serde_json::Value>(
-            &format!("copy/{task_id}/fail"),
-            &serde_json::json!({ "lease_token": lease_token, "error": error, "release": release }),
-            true,
-        )
-        .await
-        .map(|_| ())
+        let body = serde_json::json!({
+            "lease_token": lease_token, "error": error, "release": release, "paused": paused,
+        });
+        self.post::<_, serde_json::Value>(&format!("copy/{task_id}/fail"), &body, true)
+            .await
+            .map(|_| ())
     }
 
     pub async fn overview(&self) -> Result<proto::NetworkOverview, CoordError> {
@@ -316,21 +332,24 @@ impl CoordinatorClient {
         hoster: bool,
         prefetch: bool,
         source_account: Option<String>,
-    ) -> Result<proto::ClaimResponse, CoordError> {
-        self.post(
-            "claim",
-            &proto::ClaimRequest {
-                protocol_version: proto::PROTOCOL_VERSION,
-                supports_nzb_source: nzb,
-                supports_hoster_source: hoster,
-                supports_replica_generation: true,
-                prefetch,
-                source_account,
-            },
-            true,
-        )
-        .await?
-        .ok_or_else(|| CoordError::Http("empty claim response".into()))
+        copy: Option<CopyRoom>,
+    ) -> Result<Claim, CoordError> {
+        let base = proto::ClaimRequest {
+            protocol_version: proto::PROTOCOL_VERSION,
+            supports_nzb_source: nzb,
+            supports_hoster_source: hoster,
+            supports_replica_generation: true,
+            prefetch,
+            source_account,
+        };
+        let body = ClaimBody {
+            base,
+            supports_copy: copy.is_some(),
+            room: copy.unwrap_or_default(),
+        };
+        self.post("claim", &body, true)
+            .await?
+            .ok_or_else(|| CoordError::Http("empty claim response".into()))
     }
 
     /// Heartbeat with an explicit deadline (shorter than the remaining lease).
@@ -760,7 +779,10 @@ pub(crate) fn nick_identity(config: &crate::config::CoordinatorSettings) -> Opti
 /// Leaves coordinated mode: forgets the token and disables the mode.
 pub fn leave(ctx: &mut WorkerContext) -> Result<(), WorkerError> {
     ctx.secrets.delete(names::COORDINATOR_TOKEN)?;
-    ctx.config.coordinator = Default::default();
+    ctx.config.coordinator = crate::config::CoordinatorSettings {
+        copy_to_1fichier: ctx.config.coordinator.copy_to_1fichier,
+        ..Default::default()
+    };
     Ok(())
 }
 
@@ -952,6 +974,11 @@ pub async fn run_loop_with_updates(
         crate::replica::run(&replica_ctx, &replica_client, &replica_stop).await;
     }));
     let _poller = AbortOnDrop(poller);
+    let _links = AbortOnDrop(tokio::spawn(deliver_links(
+        Arc::clone(&ctx),
+        Arc::clone(&client),
+        stop.clone(),
+    )));
     let _retention = AbortOnDrop(crate::retention::spawn(&ctx, &stop));
     let mut last_claim_woken: Option<String> = None;
     // Assignment claimed with `prefetch: true` and resolved in the
@@ -1186,15 +1213,13 @@ const DELIVERY_LIMIT: Duration = Duration::from_secs(2 * 60);
 /// (AllDebrid unlocks expire).
 const MAX_PREFETCH_AGE: Duration = Duration::from_secs(10 * 60);
 
-/// Copies Usenet files to 1Fichier, if the user turned it on and there is an
-/// account to download from.
 fn copy_runner(ctx: &WorkerContext, client: &Arc<CoordinatorClient>) -> Option<CopyRunner> {
-    if !ctx.config.coordinator.copy_to_1fichier {
-        return None;
-    }
     let (nntp, fallbacks) = ctx.download_nntp().ok()?;
     let (limits, pace) = (Arc::clone(&ctx.limits), Arc::clone(&ctx.onefichier_pace));
-    let mut onefichier = OneFichier::new(ctx.overrides.policy, limits, pace).ok()?;
+    let onefichier = OneFichier::new(ctx.overrides.policy, limits, pace);
+    let mut onefichier = onefichier
+        .inspect_err(|e| tracing::error!(error = %e, "cannot copy to 1Fichier"))
+        .ok()?;
     if let Some(base) = &ctx.overrides.onefichier_api_base {
         onefichier = onefichier.with_base(base);
     }
@@ -1213,6 +1238,108 @@ fn copy_runner(ctx: &WorkerContext, client: &Arc<CoordinatorClient>) -> Option<C
     })
 }
 
+/// How long a worker with other jobs takes no copy after a failed one.
+const COPY_REST: Duration = Duration::from_secs(60);
+
+/// What a copy may use, or `None` when this worker cannot take one now.
+/// `busy`: asked in the middle of a job that holds a slot itself.
+async fn copy_room(ctx: &WorkerContext, busy: bool) -> Option<CopyRoom> {
+    if !ctx.takes_copies()
+        || ctx.copy_slot.quit().is_cancelled()
+        || ctx.copy_slot.rejected.load(std::sync::atomic::Ordering::Relaxed)
+        || (ctx.copy_slot.rest_until.lock().unwrap())
+            .is_some_and(|until| std::time::Instant::now() < until)
+        || ctx.onefichier_pace.paused()
+        || (!busy && ctx.job_slots.available_permits() == 0)
+        // Nothing else is copied until that link is delivered.
+        || ctx.paths.copy_link_file().exists()
+    {
+        return None;
+    }
+    let (bytes, secs) = ctx.scheduler.lock().await.room(jiff::Timestamp::now());
+    Some(CopyRoom { bytes, secs })
+}
+
+/// Delivers the link of a finished copy that could not be delivered, beside
+/// the jobs: its lease ends while the queue keeps the loop busy.
+async fn deliver_links(
+    ctx: Arc<WorkerContext>,
+    client: Arc<CoordinatorClient>,
+    stop: CancellationToken,
+) {
+    let kept = ctx.paths.copy_link_file();
+    while !stop.is_cancelled() {
+        if kept.exists()
+            && let Ok(_free) = ctx.copy_slot.running.try_lock()
+            && let Some(runner) = copy_runner(&ctx, &client)
+        {
+            runner.deliver_kept(&stop, &kept).await;
+        }
+        sleep_or_stop(Duration::from_secs(60), &stop).await;
+    }
+}
+
+/// Runs one copy under the pause, schedule and quotas of any other job.
+async fn run_copy(
+    ctx: &WorkerContext,
+    client: &Arc<CoordinatorClient>,
+    task: &CopyAssignment,
+    stop: &CancellationToken,
+    current: &Option<Arc<tokio::sync::Mutex<Option<Arc<RunObserver>>>>>,
+) -> Result<(), WorkerError> {
+    let Some(runner) = copy_runner(ctx, client) else {
+        let why = "this worker cannot copy";
+        let _ = client
+            .copy_fail(task.task_id, &task.lease_token, why, true, None)
+            .await;
+        return Err(WorkerError::Other(why.into()));
+    };
+    let _running = ctx.copy_slot.running.lock().await;
+    let copy = Arc::clone(&runner.onefichier.progress);
+    copy.total_bytes
+        .store(task.size, std::sync::atomic::Ordering::Relaxed);
+    let progress = vec![copy];
+    let observer = RunObserver::default();
+    *observer.files.lock().unwrap() = vec![(task.publish_name.clone(), Some(task.size))];
+    *observer.progress.lock().unwrap() = progress.clone();
+    if let Some(current) = current {
+        *current.lock().await = Some(Arc::new(observer));
+    }
+    let control = TransferControl::new();
+    let accounted = Arc::default();
+    let started = std::time::Instant::now();
+    let supervisor = ctx.spawn_supervisor(
+        control.clone(),
+        progress.clone(),
+        Arc::clone(&accounted),
+        None,
+    );
+    let stop = stop.child_token();
+    let turn = async {
+        let slot = ctx.job_slots.acquire().await;
+        // The idle connections of the last job count for the same account.
+        ctx.nntp_pool.close_all().await;
+        (slot, ctx.replica.begin_transfer().await)
+    };
+    let kept = ctx.paths.copy_link_file();
+    let ran = tokio::select! {
+        ran = runner.run_assigned(task, &stop, &control, Some(&kept), turn) => ran,
+        _ = async {
+            ctx.copy_slot.quit().cancelled().await;
+            stop.cancel();
+            std::future::pending::<()>().await
+        } => unreachable!(),
+    };
+    supervisor.abort();
+    if let Some(current) = current {
+        *current.lock().await = None;
+    }
+    let copied = matches!(ran, Ok(Ran::Copied));
+    ctx.settle_accounting(&progress, &accounted, started, copied)
+        .await;
+    ran.map(|_| ())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_inner(
     ctx: Arc<WorkerContext>,
@@ -1227,7 +1354,8 @@ async fn run_inner(
 ) -> Result<LoopExit, WorkerError> {
     let to_err = |e: CoordError| WorkerError::Other(e.to_string());
     let can_upload = ctx.config.active_profile().is_some();
-    let copy_runner = copy_runner(&ctx, &client);
+    let rejected = &ctx.copy_slot.rejected;
+    rejected.store(false, std::sync::atomic::Ordering::Relaxed);
     let mut prev_tail = None;
     let mut jobs_run = 0u64;
     loop {
@@ -1286,26 +1414,8 @@ async fn run_inner(
             idle_sleep(timing.idle_poll, &stop, &updates).await;
             continue;
         }
-        if !can_upload {
-            if let Some(runner) = &copy_runner
-                && !runner.onefichier.paused()
-                && ctx.availability().await.is_available()
-                && !updates.is_ready()
-            {
-                let _turn = tokio::select! {
-                    turn = async {
-                        (ctx.job_slots.acquire().await, ctx.replica.begin_transfer().await)
-                    } => turn,
-                    _ = stop.cancelled() => continue,
-                };
-                match runner.run_once(&stop).await {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(e) if e.is_account_problem() => return Err(e),
-                    // Parked below, like any other wait: an update may restart.
-                    Err(e) => tracing::warn!(error = %e, "copy to 1Fichier not finished"),
-                }
-            }
+        let room = copy_room(&ctx, false).await;
+        if !can_upload && room.is_none() {
             // Keep the replica loop available without leasing any upload jobs.
             let _ = client
                 .status(
@@ -1337,7 +1447,7 @@ async fn run_inner(
         // An account that is not premium cannot download: noticed before
         // taking a job. NZB jobs do not need it and go on.
         ctx.refresh_premium().await;
-        if ctx.account_not_premium() && !ctx.takes_nzb_jobs() {
+        if can_upload && ctx.account_not_premium() && !ctx.takes_nzb_jobs() {
             release_prefetched(&client, prefetched).await;
             let tail_result = drain_tail(&mut prev_tail).await;
             completions.wait_idle(None).await;
@@ -1426,10 +1536,16 @@ async fn run_inner(
         if !ctx.availability().await.is_available() || stop.is_cancelled() || updates.is_ready() {
             continue;
         }
-        let (nzb, hoster) = ctx.source_capabilities();
+        // Without an upload account there are only copies.
+        let (nzb, hoster) = if can_upload {
+            ctx.source_capabilities()
+        } else {
+            (false, false)
+        };
         // The lease is granted after the request leaves: measure from here.
         let claim_sent = std::time::Instant::now();
-        let claim = match client.claim(nzb, hoster, false, ctx.source_account()).await {
+        let account = ctx.source_account();
+        let claim = match client.claim(nzb, hoster, false, account, room).await {
             Ok(c) => {
                 ctx.status.coordinator_ok();
                 c
@@ -1458,6 +1574,7 @@ async fn run_inner(
                 continue;
             }
         };
+        let Claim { base: claim, copy } = claim;
         if claim.update_required {
             ctx.status
                 .set_update_required(claim.min_worker_version.clone());
@@ -1481,6 +1598,52 @@ async fn run_inner(
             *last_claim_woken = None;
         }
         apply_recommended(&ctx, &claim.recommended_limits);
+        if let Some(task) = copy {
+            tracing::info!(task = task.task_id, "copy received");
+            match run_copy(&ctx, &client, &task, &stop, &current).await {
+                Ok(()) => {}
+                Err(e) if e.is_account_problem() && !can_upload => return Err(e),
+                Err(e) => {
+                    tracing::warn!(error = %e, "copy to 1Fichier not finished");
+                    if e.is_account_problem() {
+                        rejected.store(true, std::sync::atomic::Ordering::Relaxed);
+                        ctx.status.record_error(
+                            crate::status::ErrorKind::Usenet,
+                            &e.to_string(),
+                            false,
+                        );
+                    } else if can_upload {
+                        let until = std::time::Instant::now() + COPY_REST;
+                        *ctx.copy_slot.rest_until.lock().unwrap() = Some(until);
+                    } else {
+                        let _parked = ParkGuard::enter(&updates.parked);
+                        idle_sleep(timing.idle_poll, &stop, &updates).await;
+                    }
+                }
+            }
+            jobs_run += 1;
+            if maybe_drain_after_job(
+                &ctx,
+                &client,
+                prefetched,
+                &mut prev_tail,
+                &completions,
+                &updates,
+                &current,
+                jobs_run,
+            )
+            .await?
+            {
+                return Ok(LoopExit::Stopped);
+            }
+            continue;
+        }
+        if let Some(a) = claim.assignment.as_ref().filter(|_| !can_upload) {
+            // Left from before the upload account was removed.
+            release_assignment(&client, a).await;
+            idle_sleep(timing.idle_poll, &stop, &updates).await;
+            continue;
+        }
         let Some(a) = claim.assignment else {
             ctx.nntp_pool.close_all().await;
             let wait = Duration::from_secs(claim.retry_after_secs)
@@ -1648,7 +1811,8 @@ async fn run_one(
             }
             // Once it starts, always await the task so a claimed assignment
             // is either handed to the foreground or explicitly released.
-            prefetch_next(&ctx, &client, timing, &stop, &updates).await
+            // Without overlap the job holds a slot, free when it ends.
+            prefetch_next(&ctx, &client, timing, &stop, &updates, !can_overlap).await
         })
     };
     let mut run = {
@@ -1899,6 +2063,7 @@ async fn prefetch_next(
     timing: LoopTiming,
     stop: &CancellationToken,
     updates: &UpdateHooks,
+    busy: bool,
 ) -> Option<Prefetched> {
     for _ in 0..10 {
         if !ctx.availability().await.is_available()
@@ -1917,10 +2082,16 @@ async fn prefetch_next(
         // Unreachable, busy or older coordinator (answers Empty): no
         // prefetch this time.
         let claim = client
-            .claim(nzb, hoster, true, ctx.source_account())
+            .claim(
+                nzb,
+                hoster,
+                true,
+                ctx.source_account(),
+                copy_room(ctx, busy).await,
+            )
             .await
             .ok()?;
-        let a = claim.assignment?;
+        let a = claim.base.assignment?;
         tracing::info!(job = %a.job_id, attempt = a.attempt, "prefetching next assignment");
         let control = TransferControl::new();
         let stop_reason = Arc::new(std::sync::Mutex::new(None::<proto::StopReason>));
@@ -1954,7 +2125,7 @@ async fn prefetch_next(
                     lease,
                     resolved,
                     resolved_at: std::time::Instant::now(),
-                    accepts_par2: claim.accepts_par2_companions,
+                    accepts_par2: claim.base.accepts_par2_companions,
                     heartbeats,
                     stop_reason,
                     control,

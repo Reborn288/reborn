@@ -214,6 +214,10 @@ export interface Overview {
   source_configured: boolean;
   destination_configured: boolean;
   coordinator_joined: boolean;
+  /** It takes copies from Usenet to 1Fichier. */
+  copies?: boolean;
+  /** The job in progress is one of those copies. */
+  copying?: boolean;
   keyring_available: boolean;
   coordinator_url: string | null;
   default_coordinator_url: string | null;
@@ -339,7 +343,7 @@ export interface WorkerConfig {
   /** PAR2 policy; `max_ram_bytes` absent or null: automatic. */
   par2?: { redundancy_percent: number; max_ram_bytes?: number | null };
   schedule: SchedulePolicy;
-  coordinator: { enabled: boolean; url: string | null; worker_id: string | null; consent_at: number | null };
+  coordinator: { enabled: boolean; url: string | null; worker_id: string | null; consent_at: number | null; copy_to_1fichier?: boolean };
   output_dir: string | null;
   /** Upload folders on a server (web/CLI «Subir»). */
   upload_dirs?: string[];

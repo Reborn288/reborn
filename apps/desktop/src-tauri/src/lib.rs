@@ -362,7 +362,13 @@ pub fn run() {
                             show_window(&app);
                         });
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        let (s, app) = (Arc::clone(&tray_state), app.clone());
+                        tauri::async_runtime::spawn(async move {
+                            s.give_back_copy().await;
+                            app.exit(0);
+                        });
+                    }
                     _ => {}
                 });
             if let Some(icon) = app.default_window_icon() {

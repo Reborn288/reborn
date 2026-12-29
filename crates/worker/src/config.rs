@@ -128,7 +128,8 @@ pub struct CoordinatorSettings {
     pub worker_id: Option<String>,
     /// Explicit consent recorded when joining (timestamp).
     pub consent_at: Option<i64>,
-    /// Opt-in: also copy Usenet files to 1Fichier (off by default).
+    /// Opt-in: also copy Usenet files to 1Fichier, like any other job. Off by
+    /// default, as 1Fichier sees the user's IP.
     #[serde(default)]
     pub copy_to_1fichier: bool,
 }
@@ -210,6 +211,11 @@ pub struct NetworkSettings {
 impl NetworkSettings {
     pub fn is_default(&self) -> bool {
         !self.enabled && self.alldebrid.is_default() && self.direct.is_default()
+    }
+
+    /// Whether anything goes through a proxy.
+    pub fn in_use(&self) -> bool {
+        self.enabled && (self.alldebrid.enabled || self.direct.enabled)
     }
 
     pub fn provider(&self, provider: ProxyProvider) -> &ProviderProxy {
@@ -378,6 +384,11 @@ impl Paths {
 
     pub fn counters_file(&self) -> PathBuf {
         self.data_dir.join("usage.json")
+    }
+
+    /// A file uploaded to 1Fichier whose link was not delivered yet.
+    pub fn copy_link_file(&self) -> PathBuf {
+        self.data_dir.join("copy-link.json")
     }
 
     pub fn default_output_dir(&self) -> PathBuf {
@@ -620,6 +631,15 @@ impl WorkerConfig {
 #[allow(clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+
+    /// Nobody starts to copy by updating: 1Fichier sees the user's IP.
+    #[test]
+    fn copies_are_off_unless_turned_on() {
+        assert!(!CoordinatorSettings::default().copy_to_1fichier);
+        let read = |s: &str| serde_json::from_str::<CoordinatorSettings>(s).unwrap();
+        assert!(!read(r#"{"enabled":true}"#).copy_to_1fichier);
+        assert!(read(r#"{"enabled":true,"copy_to_1fichier":true}"#).copy_to_1fichier);
+    }
 
     fn profile() -> UsenetProfile {
         UsenetProfile {

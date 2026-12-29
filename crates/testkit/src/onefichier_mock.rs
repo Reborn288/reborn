@@ -148,7 +148,7 @@ async fn end_pl(
             "filename": s.names.lock().unwrap().get(&id),
             "remove": format!("https://1fichier.com/remove/{id}/rm{id}"),
             "size": size.to_string(),
-            "whirlpool": "0".repeat(64),
+            "whirlpool": "0".repeat(128),
         }]
     }))
     .into_response()

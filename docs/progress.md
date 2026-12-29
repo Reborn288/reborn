@@ -1285,14 +1285,13 @@ propuesta, queda para otro cambio.
 
 ## Copia de Usenet a 1Fichier
 
-**Implementado** en el worker (D51), apagado por defecto y sin pantalla: se activa con
-`"copy_to_1fichier": true` dentro de `coordinator` en `worker.json`. Necesita un coordinador con cola de
-copias y una cuenta de descarga de Usenet; no hace falta cuenta de 1Fichier. Respeta los límites de velocidad.
+**Implementado** en el worker (D51), apagado por defecto; se enciende en Ajustes › Colaboración. Necesita un
+coordinador con cola de copias y una cuenta de descarga de Usenet; no hace falta cuenta de 1Fichier. Las copias
+se piden como cualquier otro trabajo, también con cuenta de subida, y cumplen los límites, la pausa, el horario
+y las cuotas.
 
 **Simulado** con dobles de Usenet, 1Fichier y coordinador: varios archivos en un NZB, artículo que falta (con y
 sin PAR2), contenido distinto al del catálogo, IP bloqueada, 1Fichier caído, lease perdido, parada a mitad y
 coordinador que se reinicia. El recorrido entero (publicar en Usenet, copiar y verificar en la cuenta central)
 se probó además contra el coordinador real en local.
-**Pendiente:** probarlo con 1Fichier de verdad; el interruptor en Ajustes; que las copias cuenten para la cuota
-diaria y que la pausa y el horario actúen a mitad de una copia (hoy, entre copia y copia); que un worker con
-cuenta de subida también copie cuando no tenga otro trabajo.
+**Pendiente:** probarlo con un archivo grande en 1Fichier de verdad.

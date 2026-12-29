@@ -314,7 +314,7 @@ fn discard(copy: &Path, before: Option<&Use>) -> Option<PathBuf> {
 }
 
 /// Nothing inside was written for `age`. Unknown dates count as recent.
-fn is_older(copy: &Path, age: Duration) -> bool {
+pub(crate) fn is_older(copy: &Path, age: Duration) -> bool {
     fn newest(path: &Path) -> std::io::Result<SystemTime> {
         let meta = std::fs::symlink_metadata(path)?;
         let mut latest = meta.modified()?;

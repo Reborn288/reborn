@@ -67,6 +67,13 @@ impl TransferControl {
         }
     }
 
+    /// Resolves when paused.
+    pub async fn paused(&self) {
+        let mut rx = self.paused_rx.clone();
+        // It cannot fail: `self` keeps the sender.
+        let _ = rx.wait_for(|paused| *paused).await;
+    }
+
     /// Resolves when not paused (or when cancelled).
     pub async fn wait_while_paused(&self) {
         let mut rx = self.paused_rx.clone();

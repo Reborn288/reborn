@@ -56,7 +56,12 @@ struct Inner {
     copy_tasks: Vec<CopyTask>,
     copy_reports: Vec<(i64, serde_json::Value)>,
     copy_fails: Vec<(i64, String, bool)>,
+    copy_pauses: Vec<serde_json::Value>,
     copy_renewals: u32,
+    /// Sizes told before each upload, and the one that is already copied.
+    copy_sizes: Vec<i64>,
+    copy_names: Vec<String>,
+    copy_known: Option<i64>,
     copy_claims: u32,
     /// Requests about a copy task still to answer with 404.
     proxy_404: u32,
@@ -142,11 +147,13 @@ impl CoordinatorMock {
                 "/local-publication",
                 post(local_publication).layer(DefaultBodyLimit::max(proto::MAX_NZB_BYTES * 2)),
             )
-            .route("/copy/claim", post(copy_claim))
             .route("/copy/{task_id}/nzb", get(copy_nzb))
             .route("/copy/{task_id}/report", post(copy_report))
             .route("/copy/{task_id}/fail", post(copy_fail))
-            .route("/copy/{task_id}/renew", post(copy_renew))
+            .route(
+                "/copy/{task_id}/renew",
+                post(copy_renew).layer(axum::extract::DefaultBodyLimit::max(1024)),
+            )
             .route("/replica/poll", post(replica_poll))
             .route("/replica/report", post(ok_empty))
             .route("/overview", get(overview))
@@ -492,8 +499,11 @@ async fn replica_poll(State(st): State<Shared>, headers: HeaderMap) -> Response 
 async fn claim(
     State(st): State<Shared>,
     headers: HeaderMap,
-    Json(req): Json<proto::ClaimRequest>,
+    Json(body): Json<serde_json::Value>,
 ) -> Response {
+    let Ok(req) = serde_json::from_value::<proto::ClaimRequest>(body.clone()) else {
+        return StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    };
     let mut s = st.lock().unwrap();
     let Some(worker) = worker_of(&s, &headers) else {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -524,15 +534,24 @@ async fn claim(
             replica_generation: 0,
         }
     });
-    Json(proto::ClaimResponse {
+    let copy = if assignment.is_none() && !req.prefetch {
+        next_copy(&mut s, &body)
+    } else {
+        None
+    };
+    let base = proto::ClaimResponse {
         assignment,
         recommended_limits: Default::default(),
         retry_after_secs: 1,
         accepts_par2_companions: true,
         update_required: false,
         min_worker_version: None,
-    })
-    .into_response()
+    };
+    let mut answer = serde_json::to_value(base).expect("plain data");
+    if let Some(copy) = copy {
+        answer["copy"] = copy;
+    }
+    Json(answer).into_response()
 }
 
 /// Checks the bearer token and the assignment's fencing token.
@@ -763,6 +782,26 @@ impl CoordinatorMock {
         self.state.lock().unwrap().copy_fails.clone()
     }
 
+    /// What was said of each copy given back because of a pause.
+    pub fn copy_pauses(&self) -> Vec<serde_json::Value> {
+        self.state.lock().unwrap().copy_pauses.clone()
+    }
+
+    /// Exact sizes received before each upload.
+    pub fn copy_sizes(&self) -> Vec<i64> {
+        self.state.lock().unwrap().copy_sizes.clone()
+    }
+
+    /// Names received of the files that were inside volumes.
+    pub fn copy_names(&self) -> Vec<String> {
+        self.state.lock().unwrap().copy_names.clone()
+    }
+
+    /// A file of this size is already on 1Fichier.
+    pub fn know_copy(&self, size: i64) {
+        self.state.lock().unwrap().copy_known = Some(size);
+    }
+
     pub fn copy_renewals(&self) -> u32 {
         self.state.lock().unwrap().copy_renewals
     }
@@ -791,36 +830,27 @@ impl CoordinatorMock {
     }
 }
 
-async fn copy_claim(State(st): State<Shared>, headers: HeaderMap) -> Response {
-    let mut s = st.lock().unwrap();
-    if !s.copy_enabled {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if worker_of(&s, &headers).is_none() {
-        return StatusCode::UNAUTHORIZED.into_response();
+/// Hands out the next copy that fits, if the worker takes copies.
+fn next_copy(s: &mut Inner, body: &serde_json::Value) -> Option<serde_json::Value> {
+    if !s.copy_enabled || body["supports_copy"] != true {
+        return None;
     }
     s.copy_claims += 1;
-    let Some(i) = s.copy_tasks.iter().position(|t| t.lease_token.is_none()) else {
-        return Json(serde_json::json!({ "assignment": null, "retry_after_secs": 1 }))
-            .into_response();
-    };
-    let token = format!("lse_mock{}", s.copy_tasks[i].task_id);
-    s.copy_tasks[i].lease_token = Some(token.clone());
-    let t = &s.copy_tasks[i];
-    Json(serde_json::json!({
-        "assignment": {
-            "task_id": t.task_id,
-            "catalog_file_id": t.catalog_file_id,
-            "nzb_id": t.nzb_id,
-            "lease_token": token,
-            "lease_expires_at": now() + LEASE_SECS,
-            "publish_name": t.publish_name,
-            "size": t.size,
-            "sha256": t.sha256,
-        },
-        "retry_after_secs": 1,
+    let max = body["copy_max_bytes"].as_i64().unwrap_or(i64::MAX);
+    let mut tasks = s.copy_tasks.iter_mut();
+    let t = tasks.find(|t| t.lease_token.is_none() && t.size <= max)?;
+    let token = format!("lse_mock{}", t.task_id);
+    t.lease_token = Some(token.clone());
+    Some(serde_json::json!({
+        "task_id": t.task_id,
+        "catalog_file_id": t.catalog_file_id,
+        "nzb_id": t.nzb_id,
+        "lease_token": token,
+        "lease_expires_at": now() + LEASE_SECS,
+        "publish_name": t.publish_name,
+        "size": t.size,
+        "sha256": (!t.sha256.is_empty()).then_some(&t.sha256),
     }))
-    .into_response()
 }
 
 async fn copy_nzb(
@@ -915,6 +945,9 @@ async fn copy_fail(
     }
     let error = body["error"].as_str().unwrap_or("").to_string();
     s.copy_fails.push((task_id, error, release));
+    if !body["paused"].is_null() {
+        s.copy_pauses.push(body["paused"].clone());
+    }
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -942,6 +975,15 @@ async fn copy_renew(
     if s.proxy_404 > 0 {
         s.proxy_404 -= 1;
         return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Some(name) = body["name"].as_str() {
+        s.copy_names.push(name.into());
+    }
+    if let Some(size) = body["size"].as_i64() {
+        s.copy_sizes.push(size);
+        if s.copy_known == Some(size) {
+            return StatusCode::CONFLICT.into_response();
+        }
     }
     s.copy_renewals += 1;
     Json(serde_json::json!({ "lease_expires_at": now() + LEASE_SECS })).into_response()

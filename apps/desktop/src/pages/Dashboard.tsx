@@ -124,11 +124,15 @@ function useWhy(ov: Overview) {
   }
 }
 
+/** Set once the user has read that this computer also copies to 1Fichier. */
+const COPIES_SEEN = "reborn.copies.seen";
+
 export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview; onSettings: (focus?: FixTarget) => void; onChanged?: () => unknown }) {
   const { t } = useTranslation();
   const speed = useSpeeds(ov);
   const perAccount = useAccountSpeeds(ov);
   const state = stateOf(ov, speed.up);
+  const [copiesSeen, setCopiesSeen] = useState(() => localStorage.getItem(COPIES_SEEN) !== null);
   const [busy, setBusy] = useState(false);
   const [updating, setUpdating] = useState(false);
   // «Subir» uploads in progress that must be paused before «Colaborar» works.
@@ -192,7 +196,7 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
   const problem = ov.account_suspended || latest?.key === "alldebridSuspended" || (ov.account_not_premium && latest?.key === "alldebridPremium") ? null : latest;
 
   const resting = state === "resting" && (ov.availability.state === "outside_schedule" || ov.availability.state === "quota_reached");
-  const stateName = resting ? t(`dash.title.${ov.availability.state as "outside_schedule"}`) : t(`dash.states.${state}`);
+  const stateName = ov.copying && state === "uploading" ? t("dash.copying") : resting ? t(`dash.title.${ov.availability.state as "outside_schedule"}`) : t(`dash.states.${state}`);
   const showJob = !!job && job.total_bytes > 0;
   const community = useCommunity();
   // while recovering, what is measured is the check, not the upload
@@ -276,6 +280,26 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
           }
         >
           {t("dash.update", { v: ov.update_available })}
+        </Notice>
+      )}
+
+      {ov.copies && !copiesSeen && (
+        <Notice
+          tone="info"
+          action={
+            <Button
+              variant="secondary"
+              className="h-8 shrink-0 px-3 text-xs"
+              onClick={() => {
+                localStorage.setItem(COPIES_SEEN, "1");
+                setCopiesSeen(true);
+              }}
+            >
+              {t("dash.copiesOk")}
+            </Button>
+          }
+        >
+          {t("dash.copiesNotice")}
         </Notice>
       )}
 

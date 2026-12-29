@@ -273,6 +273,13 @@ impl LocalService {
         Ok(())
     }
 
+    /// Before the program ends at once: a copy cannot be resumed, and leaving it
+    /// to its lease would spend one of its attempts.
+    pub async fn give_back_copy(&self) {
+        let slot = Arc::clone(&self.ctx.read().await.copy_slot);
+        slot.give_back().await;
+    }
+
     pub async fn shutdown(&self) {
         let mut lifecycle = self.operations.lock().await;
         lifecycle.closed = true;
@@ -870,6 +877,15 @@ impl LocalService {
     }
 
     pub async fn update_apply(&self) -> Res<reborn_updater::UpdateStatus> {
+        // A download that fails must not cost the copy in progress.
+        self.updater.download_and_stage().await.map_err(err)?;
+        self.give_back_copy().await;
+        let ctx = self.ctx.read().await.clone();
+        tokio::spawn(async move {
+            // Still here: the program could not be replaced.
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            ctx.copy_slot.reopen();
+        });
         self.updater
             .prepare_and_schedule_restart(std::time::Duration::from_millis(350))
             .await
@@ -985,6 +1001,7 @@ impl LocalService {
         ctx.telegram = Arc::clone(&old.telegram);
         ctx.hoster_ban = Arc::clone(&old.hoster_ban);
         ctx.onefichier_pace = Arc::clone(&old.onefichier_pace);
+        ctx.copy_slot = Arc::clone(&old.copy_slot);
         ctx.browser = Arc::clone(&old.browser);
         ctx.scheduler.lock().await.policy = ctx.config.schedule.clone();
         // a new nick is shared with the coordinator on the next contact
@@ -1029,7 +1046,7 @@ impl LocalService {
             source_usenet,
             destination,
             joined,
-            copy: ctx.config.coordinator.copy_to_1fichier,
+            copy: ctx.takes_copies(),
             no_upload_account: ctx.config.active_profile().is_none(),
         })
     }
@@ -1092,6 +1109,10 @@ impl LocalService {
             source_configured: ready.source,
             destination_configured: ready.destination,
             coordinator_joined: ready.joined,
+            copies: ready.joined && ready.copy,
+            // The same lock is held to deliver a link left from before.
+            copying: ctx.copy_slot.running.try_lock().is_err()
+                && !ctx.paths.copy_link_file().exists(),
             keyring_available: self.secrets.keyring_available(),
             coordinator_url: ctx.config.coordinator.url.clone(),
             default_coordinator_url: DEFAULT_COORDINATOR,
@@ -1245,10 +1266,10 @@ impl LocalService {
         if kind == "usenet"
             && let Some(profile) = profile
         {
-            self.ctx
-                .read()
-                .await
-                .invalidate_usenet_fingerprint(&profile);
+            let ctx = self.ctx.read().await;
+            ctx.invalidate_usenet_fingerprint(&profile);
+            // It may be the download account that stopped the copies.
+            (ctx.copy_slot.rejected).store(false, std::sync::atomic::Ordering::Relaxed);
         }
         result
     }
@@ -1481,7 +1502,7 @@ struct Readiness {
     source_usenet: bool,
     destination: bool,
     joined: bool,
-    /// The worker opted in to copying Usenet files to 1Fichier.
+    /// It copies Usenet files to 1Fichier.
     copy: bool,
     /// No Usenet upload account: the copy loop is the only worker mode.
     no_upload_account: bool,
@@ -1514,6 +1535,10 @@ pub struct Overview {
     source_configured: bool,
     destination_configured: bool,
     coordinator_joined: bool,
+    /// It takes copies from Usenet to 1Fichier.
+    copies: bool,
+    /// The job in progress is one of those copies.
+    copying: bool,
     keyring_available: bool,
     coordinator_url: Option<String>,
     default_coordinator_url: Option<&'static str>,

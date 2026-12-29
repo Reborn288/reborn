@@ -202,6 +202,11 @@ pub struct UsageCounters {
     pub recent_uploads: Vec<(i64, u64)>,
 }
 
+/// How far [`Scheduler::room`] looks for the end of the schedule: 4 hours,
+/// the longest an upload to 1Fichier may take.
+const ROOM_STEP_MINUTES: i64 = 5;
+const ROOM_STEPS: i64 = 48;
+
 /// Length of each entry of `recent_uploads`, in seconds.
 const RECENT_SLOT: i64 = 600;
 const DAY_SECS: i64 = 24 * 60 * 60;
@@ -322,6 +327,40 @@ impl Scheduler {
             }
         }
         None
+    }
+
+    /// What is left for one upload that cannot be paused, as `(bytes, secs)`:
+    /// until a quota, a break or the end of the schedule. `None` is no limit,
+    /// or one farther than any upload.
+    pub fn room(&self, now: Timestamp) -> (Option<u64>, Option<u64>) {
+        let (p, c) = (&self.policy, &self.counters);
+        let left = |limit: Option<ByteSize>, used: u64| limit.map(|l| l.0.saturating_sub(used));
+        let minutes =
+            |limit: Option<u32>, used: u64| limit.map(|m| (u64::from(m) * 60).saturating_sub(used));
+        let breaks = p.break_minutes.is_some_and(|m| m > 0);
+        let bytes = [
+            left(p.daily_download_limit, c.downloaded_today),
+            left(p.daily_upload_limit, c.uploaded_today),
+            left(
+                p.stop_after_upload.filter(|l| l.0 > 0),
+                c.uploaded_since_reset,
+            ),
+            // It counts what is downloaded and what is uploaded.
+            left(p.break_after_bytes.filter(|_| breaks), c.bytes_since_break).map(|b| b / 2),
+        ];
+        let secs = [
+            minutes(p.max_active_minutes_per_day, c.active_secs_today),
+            minutes(
+                p.break_after_active_minutes.filter(|_| breaks),
+                c.active_secs_since_break,
+            ),
+            (1..=ROOM_STEPS)
+                .find(|step| !self.in_schedule(plus_minutes(now, step * ROOM_STEP_MINUTES)))
+                .map(|step| ((step - 1) * ROOM_STEP_MINUTES * 60) as u64),
+        ];
+        // The traffic has some overhead.
+        let bytes = bytes.into_iter().flatten().min().map(|b| b / 10 * 9);
+        (bytes, secs.into_iter().flatten().min())
     }
 
     fn next_midnight(&self, now: Timestamp) -> Timestamp {
@@ -451,6 +490,38 @@ mod tests {
 
     fn at(s: &str) -> Timestamp {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn room_is_what_is_left_until_the_nearest_limit() {
+        let t = at("2026-12-29T20:00:00Z");
+        let room = |policy, counters| {
+            let mut s = Scheduler::new(policy, counters);
+            s.availability(t);
+            s.room(t)
+        };
+        assert_eq!(room(Default::default(), Default::default()), (None, None));
+        let policy = SchedulePolicy {
+            daily_upload_limit: Some(ByteSize(1_000)),
+            break_after_bytes: Some(ByteSize(400)),
+            break_minutes: Some(30),
+            max_active_minutes_per_day: Some(90),
+            allowed_windows: vec!["18:00-21:00".parse().unwrap()],
+            timezone: Some("UTC".into()),
+            ..Default::default()
+        };
+        // 400 before the break are 200 down and 200 up, less the margin.
+        assert_eq!(
+            room(policy.clone(), Default::default()),
+            (Some(180), Some(55 * 60))
+        );
+        let used = UsageCounters {
+            day: Some("2026-12-29".parse().unwrap()),
+            uploaded_today: 900,
+            active_secs_today: 80 * 60,
+            ..Default::default()
+        };
+        assert_eq!(room(policy, used), (Some(90), Some(600)));
     }
 
     fn madrid(p: SchedulePolicy) -> SchedulePolicy {

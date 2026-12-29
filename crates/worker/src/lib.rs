@@ -20,6 +20,7 @@ mod nzb_repair;
 pub mod nzb_source;
 pub mod onefichier;
 pub mod power;
+mod repair_dir;
 pub mod replica;
 pub mod requests;
 pub mod retention;
