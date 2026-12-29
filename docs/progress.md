@@ -1285,7 +1285,7 @@ propuesta, queda para otro cambio.
 
 ## Copia de Usenet a 1Fichier
 
-**Implementado** en el worker (D51), activado por defecto; se apaga en Ajustes › Colaboración. Necesita un
+**Implementado** en el worker (D51), apagado por defecto; se enciende en Ajustes › Colaboración. Necesita un
 coordinador con cola de copias y una cuenta de descarga de Usenet; no hace falta cuenta de 1Fichier. Las copias
 se piden como cualquier otro trabajo, también con cuenta de subida, y cumplen los límites, la pausa, el horario
 y las cuotas.

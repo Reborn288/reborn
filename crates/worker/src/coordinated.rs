@@ -3,7 +3,7 @@
 //! What the coordinator can and cannot do (by construction of the protocol):
 //! * it sends links and *recommended* limits; the worker applies
 //!   `min(local, recommended)`, so a coordinator can only lower limits;
-//! * unless the user turned copies off, it sends NZBs whose files the worker
+//! * only if the user turned copies on, it sends NZBs whose files the worker
 //!   uploads to 1Fichier, and nowhere else (see [`crate::copy`]);
 //! * it never receives AllDebrid/Usenet credentials, download URLs or local
 //!   paths, and has no way to make the worker run commands or read files;

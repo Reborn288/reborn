@@ -124,7 +124,7 @@ export function installMocks() {
         return {
           account_suspended: q.has("suspended"),
           account_not_premium: noPremium, nzb_jobs: q.get("nopremium") === "nzb",
-          alldebrid_configured: sourceOk, proxy_passwords_configured: { alldebrid: false, direct: false }, source: cfg.source, source_configured: sourceOk, destination_configured: destination, coordinator_joined: joined, copies: joined, copying: q.has("copying"),
+          alldebrid_configured: sourceOk, proxy_passwords_configured: { alldebrid: false, direct: false }, source: cfg.source, source_configured: sourceOk, destination_configured: destination, coordinator_joined: joined, copies: joined && cfg.coordinator.copy_to_1fichier === true, copying: q.has("copying"),
           upload_from_link: sourceOk, upload_from_nzb: destination,
           keyring_available: true, coordinator_url: joined ? coordUrl : null, default_coordinator_url: "https://coord.example",
           worker_running: running && destination, worker_error: forced === "problem" ? "worker: usenet: authentication failed (481): Authentication failed" : null,

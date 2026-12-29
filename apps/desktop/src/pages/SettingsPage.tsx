@@ -525,7 +525,7 @@ export default function SettingsPage({ ov, focus, onRecheck, leaveGuard }: { ov:
               )}
             </div>
             <Switch
-              checked={cfg.coordinator.copy_to_1fichier !== false}
+              checked={cfg.coordinator.copy_to_1fichier === true}
               onChange={(on) => void saveImmediate((current) => ({ ...current, coordinator: { ...current.coordinator, copy_to_1fichier: on } }), t(on ? "settings.copiesOn" : "settings.copiesOff"))}
               label={t("settings.copies")}
               hint={t("settings.copiesHint")}

@@ -75,9 +75,9 @@ Puedes inventarte uno o dejarlo vacío para salir como «Anónimo». Si usas el
 mismo apodo en varios equipos, cuentas como una sola persona. En la CLI:
 `reborn coordinator nick tu_apodo` (`--clear` para quitarlo).
 
-**Copiar también a 1Fichier** (Ajustes → Colaboración, activado al empezar):
+**Copiar también a 1Fichier** (Ajustes → Colaboración, apagado al empezar):
 tu equipo copia a 1Fichier archivos que ya están en Usenet, si el coordinador se
-lo pide. También empieza por sí solo aunque no tengas cuenta de subida a Usenet,
+lo pide. Si lo enciendes, funciona aunque no tengas cuenta de subida a Usenet,
 o la hayas desactivado: basta con una de descarga. Usa tu cuenta de descarga y tu conexión, y
 cuenta para tus límites, tu horario y tus cuotas. No necesitas cuenta de
 1Fichier, pero 1Fichier ve tu IP. No se copia nada si usas un proxy o si solo

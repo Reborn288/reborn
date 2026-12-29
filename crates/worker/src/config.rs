@@ -121,32 +121,17 @@ impl Default for ResourceLimits {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct CoordinatorSettings {
     pub enabled: bool,
     pub url: Option<String>,
     pub worker_id: Option<String>,
     /// Explicit consent recorded when joining (timestamp).
     pub consent_at: Option<i64>,
-    /// Also copy Usenet files to 1Fichier, like any other job.
-    #[serde(default = "yes")]
+    /// Opt-in: also copy Usenet files to 1Fichier, like any other job. Off by
+    /// default, as 1Fichier sees the user's IP.
+    #[serde(default)]
     pub copy_to_1fichier: bool,
-}
-
-fn yes() -> bool {
-    true
-}
-
-impl Default for CoordinatorSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            url: None,
-            worker_id: None,
-            consent_at: None,
-            copy_to_1fichier: true,
-        }
-    }
 }
 
 /// Checker profile selection. `None` uses the legacy role=checker profile;
@@ -647,13 +632,13 @@ impl WorkerConfig {
 mod tests {
     use super::*;
 
-    /// Like any other job, also for who updates with an older file.
+    /// Nobody starts to copy by updating: 1Fichier sees the user's IP.
     #[test]
-    fn copies_are_on_unless_turned_off() {
-        assert!(CoordinatorSettings::default().copy_to_1fichier);
+    fn copies_are_off_unless_turned_on() {
+        assert!(!CoordinatorSettings::default().copy_to_1fichier);
         let read = |s: &str| serde_json::from_str::<CoordinatorSettings>(s).unwrap();
-        assert!(read(r#"{"enabled":true}"#).copy_to_1fichier);
-        assert!(!read(r#"{"enabled":true,"copy_to_1fichier":false}"#).copy_to_1fichier);
+        assert!(!read(r#"{"enabled":true}"#).copy_to_1fichier);
+        assert!(read(r#"{"enabled":true,"copy_to_1fichier":true}"#).copy_to_1fichier);
     }
 
     fn profile() -> UsenetProfile {

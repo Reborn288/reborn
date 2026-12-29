@@ -115,7 +115,7 @@ regresión:
   nombres de equipo, ids, enlaces ni cuentas. El apodo lo elige cada uno y
   puede no ponerlo. Cualquiera puede usar el mismo apodo que otro (no es una
   identidad verificada). El administrador lo apaga en Ajustes.
-- Con la copia a 1Fichier activada (D51, activada por defecto), el coordinador
+- Con la copia a 1Fichier activada (D51, apagada por defecto), el coordinador
   elige qué archivos de Usenet publica el worker en 1Fichier, siempre como
   invitado y desde la IP del usuario. Los archivos solo se envían a servidores
   de `1fichier.com`.
