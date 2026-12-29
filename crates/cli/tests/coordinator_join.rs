@@ -192,6 +192,31 @@ async fn cli_joins_with_existing_environment_worker_token_and_runs_without_worke
 }
 
 #[tokio::test]
+async fn join_reports_a_mistyped_worker_token_file() {
+    let home = tempfile::tempdir().unwrap();
+    let mut join = cli(home.path());
+    join.args(["coordinator", "join", "http://127.0.0.1:9", "--i-consent"])
+        .env(FILE_ENV, home.path().join("elsewhere"));
+    let result = run(join).await;
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success());
+    assert!(stderr.contains(FILE_ENV), "{stderr}");
+}
+
+#[tokio::test]
+async fn join_explains_an_enrollment_token_given_as_worker_token() {
+    let home = tempfile::tempdir().unwrap();
+    let mut join = cli(home.path());
+    join.args(["coordinator", "join", "http://127.0.0.1:9", "--i-consent"])
+        .env(TOKEN_ENV, "enr_mock_enrollment");
+    let result = run(join).await;
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success());
+    assert!(stderr.contains("is an enrollment token"), "{stderr}");
+    assert!(!stderr.contains("enr_mock_enrollment"));
+}
+
+#[tokio::test]
 async fn token_file_failure_after_registration_identifies_worker_without_showing_token() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join(names::COORDINATOR_TOKEN);

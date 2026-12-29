@@ -130,6 +130,21 @@ async fn coordinator() -> CoordinatorMock {
     CoordinatorMock::start().await
 }
 
+/// `compose.worker.yaml` names the token file before enrollment creates it.
+#[test]
+fn only_the_missing_file_enrollment_creates_is_pending() {
+    let home = tempfile::tempdir().unwrap();
+    let config = Paths::under(home.path()).config_file;
+    let file = config.with_file_name(names::COORDINATOR_TOKEN);
+    assert!(crate::is_pending_token_file(&file, &config));
+    assert!(!crate::is_pending_token_file(
+        &home.path().join("elsewhere"),
+        &config
+    ));
+    std::fs::write(&file, "wkr_mock").unwrap();
+    assert!(!crate::is_pending_token_file(&file, &config));
+}
+
 #[tokio::test]
 async fn cli_enrollment_without_keyring_persists_private_token_and_config() {
     let coord = coordinator().await;

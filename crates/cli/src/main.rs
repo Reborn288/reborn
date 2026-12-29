@@ -10,7 +10,7 @@ use reborn_obfuscate::{ObfuscationProfile, ObfuscationSeed};
 use reborn_transfer::TransferControl;
 use reborn_worker::secrets::{EnvSecretStore, LayeredStore, SecretStore, names};
 use reborn_worker::{Paths, UsenetProfile, WorkerConfig, WorkerContext, coordinated, runner};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -425,6 +425,23 @@ fn save_secret(store: &LayeredStore, name: &str, value: &Secret) -> Result<(), S
     }
 }
 
+/// `REBORN_COORDINATOR_TOKEN_FILE` already names the file enrollment is about
+/// to create, as `compose.worker.yaml` does: not joined yet, rather than a
+/// worker token that cannot be read.
+fn awaits_token_file(config_file: &Path) -> bool {
+    let var = EnvSecretStore::var_name(names::COORDINATOR_TOKEN);
+    std::env::var_os(&var).is_none_or(|v| v.is_empty())
+        && std::env::var_os(format!("{var}_FILE"))
+            .is_some_and(|file| is_pending_token_file(Path::new(&file), config_file))
+}
+
+/// Any other missing file is a mistyped path, not a pending enrollment.
+fn is_pending_token_file(file: &Path, config_file: &Path) -> bool {
+    let created = std::path::absolute(config_file.with_file_name(names::COORDINATOR_TOKEN));
+    let same = matches!((std::path::absolute(file), created), (Ok(a), Ok(b)) if a == b);
+    same && std::fs::symlink_metadata(file).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 async fn enroll_coordinator(
     ctx: &mut WorkerContext,
     secrets: &LayeredStore,
@@ -433,7 +450,10 @@ async fn enroll_coordinator(
     token: &Secret,
     force: bool,
 ) -> Result<(), String> {
-    let token_file = if secrets.keyring_available() {
+    // With the variable set, the worker will read the file, not the keyring.
+    let token_file = if secrets.keyring_available()
+        && !EnvSecretStore::is_configured(names::COORDINATOR_TOKEN)
+    {
         None
     } else {
         let path = ctx
@@ -763,12 +783,21 @@ async fn run(cli: Cli) -> Result<(), String> {
             }
             let mut ctx =
                 WorkerContext::open(paths.clone(), config, secrets.clone()).map_err(e2s)?;
-            if EnvSecretStore::is_configured(names::COORDINATOR_TOKEN) {
+            if EnvSecretStore::is_configured(names::COORDINATOR_TOKEN)
+                && !awaits_token_file(&paths.config_file)
+            {
                 let token = secrets
                     .env
                     .get(names::COORDINATOR_TOKEN)
                     .map_err(|e| reborn_core::redact(&e.to_string()))?
                     .ok_or("set REBORN_COORDINATOR_TOKEN or REBORN_COORDINATOR_TOKEN_FILE with your worker token (wkr_…)")?;
+                if token.expose().trim_start().starts_with("enr_") {
+                    return Err("that is an enrollment token (enr_…), but REBORN_COORDINATOR_TOKEN and \
+                         REBORN_COORDINATOR_TOKEN_FILE are for the worker token (wkr_…) you get after \
+                         joining. The enrollment token was not used: run join again without setting it \
+                         there and paste it when asked for «Enrollment token»"
+                        .into());
+                }
                 coordinated::join_with_worker_token(&mut ctx, &url, token, consent)
                     .await
                     .map_err(e2s)?;

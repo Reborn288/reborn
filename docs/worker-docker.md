@@ -26,11 +26,20 @@ mkdir -m 700 secrets
 ## 2. Guardar las claves
 
 Cada comando pide el valor sin mostrarlo y lo guarda en `secrets/`, sin que
-quede en el historial de la terminal:
+quede en el historial de la terminal. **Pega las líneas de una en una**: si las
+pegas todas de golpe, puede guardarse como clave el texto de la línea
+siguiente. Tras cada una, escribe o pega el valor (no se ve nada, es normal) y
+pulsa Intro.
 
 ```sh
 printf 'Contraseña Usenet: ';   IFS= read -rs v && printf '%s' "$v" > secrets/usenet;    unset v; echo
+```
+
+```sh
 printf 'Clave de AllDebrid: ';  IFS= read -rs v && printf '%s' "$v" > secrets/alldebrid; unset v; echo
+```
+
+```sh
 chmod 644 secrets/*
 ```
 
@@ -58,8 +67,10 @@ conexiones de `setup usenet` están en la
 docker compose run --rm worker coordinator join https://COORDINADOR --name nombre-de-tu-equipo
 ```
 
-Te explica qué implica colaborar, te pide que lo aceptes y luego el token de
-alta, que no se muestra al pegarlo. El token del worker se guarda en el
+Te explica qué implica colaborar, te pide que lo aceptes (`y`) y luego el token
+de alta (`enr_…`), que no se muestra al pegarlo. No lo pongas en
+`REBORN_COORDINATOR_TOKEN`: esa variable es para el token definitivo del worker
+(`wkr_…`), que se crea en este paso. El token del worker se guarda en el
 volumen de Docker (`/data/coordinator.token`).
 
 Al terminar verás este mensaje. **Es normal y no tienes que hacer nada**:
@@ -95,11 +106,23 @@ pausar, límites, horarios…), puedes arrancarlo en modo web. Hace el mismo
 trabajo que el worker y además sirve la interfaz, así que lo **sustituye**:
 no hace falta arrancar los dos.
 
-Haz antes los pasos 1 a 4. Luego, en la misma carpeta:
+Haz antes los pasos 1 a 4. Luego, en la misma carpeta, descarga el archivo de
+la web:
 
 ```sh
 curl -fsSLo compose.web.yaml https://raw.githubusercontent.com/Reborn288/reborn/main/deploy/compose.worker-web.yaml
+```
+
+Elige la contraseña para entrar. **Pega esta línea sola**, escribe la
+contraseña (no se ve nada, es normal) y pulsa Intro:
+
+```sh
 printf 'Contraseña para la web: '; IFS= read -rs v && printf '%s' "$v" > secrets/web-password; unset v; echo
+```
+
+Y arráncalo:
+
+```sh
 chmod 644 secrets/web-password
 echo 'COMPOSE_FILE=compose.yaml:compose.web.yaml' >> .env
 docker compose up -d
@@ -133,10 +156,14 @@ Para volver al modo sin web, borra la línea `COMPOSE_FILE` de `.env` y haz
 
 **TMDB y TheTVDB** (para que «Subir» identifique películas y series): crea
 el archivo con la clave y quita el `#` de las líneas de `tmdb` (y `tvdb`, si
-la tienes) en `compose.web.yaml`:
+la tienes) en `compose.web.yaml`. Pega la primera línea sola, escribe la clave
+y pulsa Intro antes de seguir con las otras dos:
 
 ```sh
 printf 'Clave de TMDB: '; IFS= read -rs v && printf '%s' "$v" > secrets/tmdb; unset v; echo
+```
+
+```sh
 chmod 644 secrets/tmdb
 docker compose up -d --force-recreate
 ```
@@ -196,6 +223,9 @@ Tu configuración y tu alta se conservan. Si tienes un `.env` con
 | `not joined to a coordinator` (y el contenedor se reinicia) | Falta el paso 4. Haz `docker compose down`, el alta y vuelve a arrancar |
 | `AUTH_BAD_APIKEY` | La clave de `secrets/alldebrid` no es válida: corrígela |
 | `Usenet: ✗ not configured` | Repite el paso 3; `setup usenet` debe terminar sin error |
+| `REBORN_COORDINATOR_TOKEN_FILE: No such file or directory` al darte de alta | Versión 0.1.57 o anterior. Haz el alta con `docker run --rm -it -v reborn-worker:/data nosoymaniac/reborn-worker:latest coordinator join https://COORDINADOR --name nombre-de-tu-equipo` y sigue en el paso 5 |
+| `coordinator rejected the credentials` al darte de alta | Si pusiste el token `enr_…` en `REBORN_COORDINATOR_TOKEN`, quítalo de ahí y repite el paso 4: te lo pedirá él |
+| La web no acepta la contraseña | Vuelve a guardarla pegando la línea sola y haz `docker compose up -d --force-recreate`: solo se lee al arrancar |
 | `permission denied` al leer `/run/secrets/…` | Ejecuta `chmod 644 secrets/*` |
 | `network error` en `setup usenet` | Revisa el servidor y el puerto (563 con TLS por defecto) |
 | `invalid Host or Origin` en la web | Entra por `http://localhost:PUERTO` (con el túnel SSH si es otro equipo), no por la IP ni por otro nombre |
