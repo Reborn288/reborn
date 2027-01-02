@@ -202,9 +202,9 @@ async fn notify_account(app: tauri::AppHandle, service: Arc<LocalService>, engli
             })
         } else if service.stopped_without_premium().await {
             Some(if english {
-                "Your AllDebrid account is not premium. Open the app to fix it."
+                "AllDebrid says your account is not premium: expired or suspended. Open the app."
             } else {
-                "Tu cuenta de AllDebrid no es premium. Abre la app para solucionarlo."
+                "AllDebrid dice que tu cuenta no es premium: caducada o suspendida. Abre la app."
             })
         } else {
             None

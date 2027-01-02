@@ -53,7 +53,10 @@ Leyenda: **Implementado** · **Simulado** (probado con mocks) · **Validado real
 > premium (cada hora; cada 5 min si no lo es). Si no lo es, no se cogen trabajos de AllDebrid
 > y Inicio lo dice, con «Volver a comprobar»; los de Usenet siguen. Se reanuda solo al ser
 > premium. Un trabajo rechazado por eso vuelve a la cola sin gastar intento y no se comunica
-> como cuenta vetada. Si AllDebrid no contesta, no se para nada.
+> como cuenta vetada. Si AllDebrid no contesta, no se para nada. Si no es
+> premium se pregunta además si está suspendida, y si AllDebrid lo dice sale «Cuenta
+> suspendida» (simulado). No siempre lo dice: una cuenta real que su dueño da por suspendida
+> contestó `MAGNET_MUST_BE_PREMIUM` (2027-01-02); por eso el otro aviso nombra las dos causas.
 
 > **La red Reborn (2026-12-23)** — **Implementado y simulado**: datos por hora, 24 h y 7
 > días al ritmo actual, solo quien está subiendo, barra con el progreso de cada archivo, y

@@ -537,6 +537,7 @@ impl WorkerContext {
     /// Asks AllDebrid whether the account is premium when it is time to. No
     /// answer changes nothing: a network problem never stops the work.
     pub async fn refresh_premium(&self) {
+        use reborn_provider_alldebrid::{ACCOUNT_CHECK_MAGNET, AccountCheck};
         if !self.config.accepts_hoster_links() {
             return;
         }
@@ -549,8 +550,21 @@ impl WorkerContext {
         let Ok(provider) = self.alldebrid() else {
             return;
         };
-        match provider.client().account().await {
-            Ok(info) => self.record_premium(&account, &info),
+        let client = provider.client();
+        match client.account().await {
+            Ok(info) => {
+                // A suspended account can also say it is not premium. The
+                // check magnet sometimes tells them apart; when it does not
+                // (`MAGNET_MUST_BE_PREMIUM`), the notice names both causes.
+                if !info.is_premium
+                    && let AccountCheck::Suspended(_) =
+                        client.check_account(ACCOUNT_CHECK_MAGNET).await
+                {
+                    self.hoster_ban.suspend(&account);
+                    return;
+                }
+                self.record_premium(&account, &info);
+            }
             Err(SourceError::Auth(m)) if reborn_provider_alldebrid::is_suspension(&m) => {
                 self.hoster_ban.suspend(&account);
             }

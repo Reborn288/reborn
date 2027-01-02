@@ -1447,6 +1447,10 @@ async fn run_inner(
         // An account that is not premium cannot download: noticed before
         // taking a job. NZB jobs do not need it and go on.
         ctx.refresh_premium().await;
+        if ctx.account_suspended() {
+            // Just found out: the start of the loop stops the work.
+            continue;
+        }
         if can_upload && ctx.account_not_premium() && !ctx.takes_nzb_jobs() {
             release_prefetched(&client, prefetched).await;
             let tail_result = drain_tail(&mut prev_tail).await;
@@ -3535,6 +3539,42 @@ mod tests {
         let _ = tokio::time::timeout(Duration::from_secs(10), task)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_suspended_account_is_not_called_one_without_premium() {
+        // AllDebrid can say "not premium" of a suspended account too.
+        let (coordinator, ad, mut ctx, stop) = dead_links_ctx(Some("ACCOUNT_INVALID")).await;
+        ad.state
+            .not_premium
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // with Usenet jobs at hand, as with any other suspension
+        ctx.config.usenet_profiles[0].role = Some(crate::config::UsenetRole::Both);
+        assert!(ctx.takes_nzb_jobs());
+        let ctx = Arc::new(ctx);
+        let task = spawn_loop(&coordinator, &ctx, &stop);
+        until(async || ctx.status.snapshot().last_error.is_some()).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(ctx.account_suspended());
+        assert!(!ctx.account_not_premium());
+        assert!(coordinator.claims().is_empty(), "nothing is even claimed");
+        let error = ctx.status.snapshot().last_error.unwrap();
+        assert_eq!(error.message, crate::hoster_ban::SUSPENDED_MESSAGE);
+        stop.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_free_account_that_refuses_magnets_is_not_suspended() {
+        let (_coordinator, ad, ctx, _stop) = dead_links_ctx(Some("MAGNET_MUST_BE_PREMIUM")).await;
+        ad.state
+            .not_premium
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        ctx.refresh_premium().await;
+        assert!(ctx.account_not_premium());
+        assert!(!ctx.account_suspended());
     }
 
     #[tokio::test]
