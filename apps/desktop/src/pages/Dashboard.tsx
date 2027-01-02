@@ -231,7 +231,7 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
               <Button
                 variant="secondary"
                 className="h-8 shrink-0 px-3 text-xs"
-                onClick={() => void openExternal(ov.update_status?.release_url ?? "https://github.com/Reborn288/reborn/releases/latest")}
+                onClick={() => void openExternal(ov.update_status?.release_url ?? "https://github.com/Nebula-Reborn/nebula-reborn-worker/releases/latest")}
               >
                 {t("dash.download")}
               </Button>
@@ -273,7 +273,7 @@ export default function Dashboard({ ov, onSettings, onChanged }: { ov: Overview;
                 {t("dash.updateNow")}
               </Button>
             ) : (
-              <Button variant="secondary" className="h-8 shrink-0 px-3 text-xs" onClick={() => void openExternal("https://github.com/Reborn288/reborn/releases/latest")}>
+              <Button variant="secondary" className="h-8 shrink-0 px-3 text-xs" onClick={() => void openExternal("https://github.com/Nebula-Reborn/nebula-reborn-worker/releases/latest")}>
                 {t("dash.download")}
               </Button>
             )

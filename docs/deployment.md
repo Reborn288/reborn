@@ -208,6 +208,11 @@ reintenta los jobs fallidos de la misma ejecución.
 
 ### Firmas Ed25519 del auto-updater y firma de sistema
 
+- **Desde la 0.3.0** los programas miran `reborn.json` en
+  `Nebula-Reborn/nebula-reborn-worker` (el mismo contenido que `latest.json`) y
+  llevan escrita en el código la clave pública nueva (`BUILTIN_PUBLIC_KEY_HEX`),
+  común con Nebula. La 0.3.0 se publica además aquí, firmada con la clave
+  antigua, para que las versiones anteriores la acepten; no se borra nunca.
 - **Ed25519 (`latest.json`)**: el workflow admite los secretos de repositorio
   `REBORN_UPDATE_PUBKEY` (clave pública hex de 32 bytes embebida en compilación)
   y `REBORN_SIGNING_KEY` (clave privada PKCS#8 hex usada sólo en el paso de

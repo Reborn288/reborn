@@ -1,7 +1,7 @@
 //! Signed, atomic self-updater shared by CLI, Web, Desktop App and Coordinator.
 //!
-//! All components consume the same `latest.json` manifest published on GitHub
-//! Releases (`Reborn288/reborn`), verified with SHA-256 + Ed25519 (`ring`) and
+//! All components consume the same `reborn.json` manifest published on GitHub
+//! Releases (`Nebula-Reborn/nebula-reborn-worker`), verified with SHA-256 + Ed25519 (`ring`) and
 //! fetched through `reborn_providers::net_guard` (SSRF protection).
 
 pub mod crypto;
@@ -21,13 +21,19 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-/// Default release manifest published on GitHub Releases.
-pub const DEFAULT_MANIFEST_URL: &str =
-    "https://github.com/Reborn288/reborn/releases/latest/download/latest.json";
+/// Where releases are published since 0.3.0, next to those of Nebula.
+pub const RELEASES_URL: &str = "https://github.com/Nebula-Reborn/nebula-reborn-worker/releases";
 
-/// Optional build-time Ed25519 public key (hex, 64 chars).
-/// Set `REBORN_UPDATE_PUBKEY` at compile time or runtime to enforce Ed25519 signatures.
-pub const BUILTIN_PUBLIC_KEY_HEX: Option<&str> = option_env!("REBORN_UPDATE_PUBKEY");
+/// Default release manifest: every release there has one per program.
+pub const DEFAULT_MANIFEST_URL: &str =
+    "https://github.com/Nebula-Reborn/nebula-reborn-worker/releases/latest/download/reborn.json";
+
+/// Ed25519 public key (hex) that every release since 0.3.0 is signed with. It is
+/// written here, not taken from the build, so no build can go out with the key
+/// of the old repository or without one. `REBORN_UPDATE_PUBKEY` replaces it at
+/// run time (tests).
+pub const BUILTIN_PUBLIC_KEY_HEX: Option<&str> =
+    Some("099f8653f18584bcf19f7dc9c9543a556a78cf44f1d1483d01df0e520a279af3");
 
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_BINARY_BYTES: u64 = 512 * 1024 * 1024;
@@ -294,7 +300,7 @@ impl Updater {
                 g.status.latest_version = Some(manifest.version.clone());
                 g.status.release_url = manifest.release_url.clone().or_else(|| {
                     Some(format!(
-                        "https://github.com/Reborn288/reborn/releases/tag/v{}",
+                        "{RELEASES_URL}/tag/v{}",
                         manifest.version.trim_start_matches('v')
                     ))
                 });
@@ -1044,6 +1050,18 @@ mod tests {
         assert!(bad_updater.download_and_stage().await.is_err());
 
         srv.abort();
+    }
+
+    #[test]
+    fn looks_for_updates_in_the_new_place_with_its_own_key() {
+        assert_eq!(
+            DEFAULT_MANIFEST_URL,
+            format!("{RELEASES_URL}/latest/download/reborn.json")
+        );
+        assert!(RELEASES_URL.contains("/Nebula-Reborn/nebula-reborn-worker/"));
+        let key = resolve_public_key(None, BUILTIN_PUBLIC_KEY_HEX).expect("never without a key");
+        let bytes = data_encoding::HEXLOWER.decode(key.as_bytes()).unwrap();
+        assert_eq!(bytes.len(), 32);
     }
 
     /// Runs on every platform: the signature is checked before anything is
